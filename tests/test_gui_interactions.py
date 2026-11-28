@@ -1,5 +1,6 @@
 """Interaction regressions for the Windows desktop client, using an isolated user data directory."""
 
+import ctypes as ct
 import os
 import socket
 import sys
@@ -9,6 +10,7 @@ import time
 import tkinter as tk
 import unittest
 from collections.abc import Callable
+from ctypes import wintypes as wt
 from pathlib import Path
 from tkinter import ttk
 from unittest.mock import patch
@@ -20,6 +22,7 @@ from route_manager.config import TRANSPORTS, load_settings  # noqa: E402
 from route_manager.form_view import FormView  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, template  # noqa: E402
+from route_manager.theme import NeonFrame  # noqa: E402
 
 
 class DesktopTests(unittest.TestCase):
@@ -90,6 +93,46 @@ class DesktopTests(unittest.TestCase):
         self.click_top_tab("Каскады")
         self.click_top_tab("Подключение")
 
+    def test_restored_window_clips_native_corners_and_keeps_resize_targets(self) -> None:
+        """Compare native clipping and client bounds after resizing and restoring the window."""
+        u, g = ct.windll.user32, ct.windll.gdi32
+        g.CreateRectRgn.restype = wt.HRGN
+        region = wt.HRGN(g.CreateRectRgn(0, 0, 1, 1))
+        self.assertTrue(region)
+        self.addCleanup(g.DeleteObject, region)
+        hwnd = wt.HWND(self.app.chrome.hwnd)
+        self.root.state("zoomed")
+        self.root.update()
+        self.root.state("normal")
+        for size in ("840x600", "1024x700"):
+            self.root.geometry(size)
+            self.root.update()
+            self.assertEqual(u.GetWindowRgn(hwnd, region), 3)  # COMPLEXREGION
+            limits = (wt.POINT * 5)()
+            u.SendMessageW(hwnd, 0x24, 0, ct.byref(limits))
+            self.assertEqual((limits[3].x, limits[3].y), self.root.minsize())
+            outer, client = wt.RECT(), wt.RECT()
+            self.assertTrue(u.GetWindowRect(hwnd, ct.byref(outer)))
+            self.assertTrue(u.GetClientRect(hwnd, ct.byref(client)))
+            width, height = outer.right - outer.left, outer.bottom - outer.top
+            self.assertEqual((width, height), (client.right, client.bottom))
+            for x in (0, width - 1):
+                for y in (0, height - 1):
+                    self.assertFalse(g.PtInRegion(region, x, y))
+            for x, y, hit in (
+                (1, height // 2, 10),
+                (width - 2, height // 2, 11),
+                (width // 2, 1, 12),
+                (width // 2, height - 2, 15),
+                (10, 10, 13),
+                (width - 11, 10, 14),
+                (10, height - 11, 16),
+                (width - 11, height - 11, 17),
+            ):
+                self.assertTrue(g.PtInRegion(region, x, y))
+                point = ((outer.left + x) & 0xFFFF) | (((outer.top + y) & 0xFFFF) << 16)
+                self.assertEqual(u.SendMessageW(hwnd, 0x84, 0, point), hit)
+
     def test_switch_away_from_cascades_using_pointer(self) -> None:
         for scale in (1.333, 1.667, 2.0):
             self.root.tk.call("tk", "scaling", scale)
@@ -141,6 +184,48 @@ class DesktopTests(unittest.TestCase):
             button.invoke()
             exe = self.app.entry.parent / "FLURUX.exe"
             start.assert_called_once_with([str(exe), "/ordinary", "mesh"], cwd=exe.parent)
+
+    def test_bevel_gaps_and_controls_clear_the_contour(self) -> None:
+        def walk(widget: tk.Misc) -> list[tk.Misc]:
+            return [widget, *(child for part in widget.winfo_children() for child in walk(part))]
+
+        self.app.show_zapret()
+        for size in ("800x590", "1080x690"):
+            self.root.geometry(size)
+            self.root.update()
+            for frame in walk(self.root):
+                if not isinstance(frame, NeonFrame) or not frame.winfo_ismapped():
+                    continue
+                sides = [
+                    frame.coords(i) for i in frame.find_withtag("trace") if frame.type(i) == "line"
+                ][-4:]
+                self.assertEqual(len(sides), 4)
+                for index, side in enumerate(sides):
+                    following = sides[(index + 1) % 4]
+                    a, b, c, d = side[4:6], side[6:8], following[0:2], following[2:4]
+                    first = [b[i] - a[i] for i in range(2)]
+                    self.assertEqual(first, [c[i] - b[i] for i in range(2)])
+                    self.assertEqual(first, [d[i] - c[i] for i in range(2)])
+                    self.assertEqual(abs(first[0]), abs(first[1]))
+                    self.assertGreater(abs(first[0]), 0)
+                inset = frame.body.winfo_x()
+                self.assertGreaterEqual(2 * (inset - 2), frame.cut + 2)
+                self.assertEqual(frame.body.winfo_y(), inset)
+                self.assertEqual(frame.winfo_width() - frame.body.winfo_width(), 2 * inset)
+            for widget in walk(self.app.zapret.route):
+                if isinstance(widget, ttk.Button) and widget.winfo_ismapped():
+                    self.assertGreaterEqual(
+                        widget.winfo_width(), widget.winfo_reqwidth(), widget.cget("text")
+                    )
+        field = self.app.zapret.domains
+        field.focus_force()
+        self.root.update()
+        field.event_generate("<Tab>")
+        self.root.update()
+        self.assertIsNot(self.root.focus_get(), field)
+        self.root.focus_get().event_generate("<Shift-Tab>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), field)
 
     def test_profile_tabs_fit_and_fields_are_reachable(self) -> None:
         panel = self.app.advanced

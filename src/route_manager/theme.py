@@ -6,7 +6,7 @@ from tkinter import ttk
 BG = "#101112"
 PANEL = "#1b1c1e"
 HERO = "#161718"
-INPUT = "#101112"
+INPUT = "#242629"
 LINE = "#414142"
 EDGE = "#777570"
 TEXT = "#f0ede6"
@@ -17,7 +17,7 @@ DANGER = "#ffc0ad"
 INK = "#17150f"
 MONO = "Consolas"
 DISPLAY = "Bahnschrift"
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 
 
 def apply_style(root: tk.Tk) -> None:
@@ -41,10 +41,10 @@ def apply_style(root: tk.Tk) -> None:
     s.configure("Meta.TLabel", font=(MONO, 10), foreground=MUTED)
     s.configure("Muted.TLabel", foreground=MUTED)
     s.configure("Card.TFrame", background=PANEL)
-    s.configure("Surface.TFrame", background=PANEL, borderwidth=1, relief="solid", bordercolor=LINE)
     s.configure("Card.TLabel", background=PANEL, foreground=TEXT)
     s.configure("CardMuted.TLabel", background=PANEL, foreground=MUTED)
     s.configure("CardHeading.TLabel", background=PANEL, font=(DISPLAY, 15, "bold"))
+    s.configure("Score.TLabel", background=PANEL, foreground=TEXT, font=(DISPLAY, 15, "bold"))
     s.configure("Section.TLabel", font=(DISPLAY, 17, "bold"))
     s.configure("Hero.TFrame", background=HERO)
     s.configure("Hero.TLabel", background=HERO, foreground=TEXT)
@@ -56,10 +56,11 @@ def apply_style(root: tk.Tk) -> None:
     s.configure(
         "TButton",
         background="#28292b",
+        width=0,
         padding=(10, 5),
         relief="flat",
         borderwidth=1,
-        bordercolor=EDGE,
+        bordercolor="#28292b",
         lightcolor="#28292b",
         darkcolor="#28292b",
     )
@@ -67,7 +68,12 @@ def apply_style(root: tk.Tk) -> None:
         "TButton",
         background=[("disabled", PANEL), ("pressed", GOLD_DARK), ("active", "#373736")],
         foreground=[("disabled", "#aba9a2"), ("!disabled", TEXT)],
-        bordercolor=[("focus", ACCENT), ("disabled", LINE), ("active", TEXT)],
+        bordercolor=[
+            ("focus", ACCENT),
+            ("disabled", PANEL),
+            ("pressed", GOLD_DARK),
+            ("active", "#373736"),
+        ],
     )
     s.map(
         "TButton",
@@ -119,10 +125,10 @@ def apply_style(root: tk.Tk) -> None:
             foreground=TEXT,
             fieldbackground=INPUT,
             insertcolor=TEXT,
-            bordercolor=EDGE,
+            bordercolor=INPUT,
             lightcolor=INPUT,
             darkcolor=INPUT,
-            background="#292a2b",
+            background=INPUT,
             arrowcolor=ACCENT,
             padding=(7, 5),
             selectforeground=INK,
@@ -143,23 +149,50 @@ def apply_style(root: tk.Tk) -> None:
         indicatorbackground=[("selected", ACCENT)],
         indicatorforeground=[("selected", INK)],
     )
-    s.configure("TScrollbar", background=EDGE, troughcolor=INPUT, arrowcolor=TEXT, bordercolor=BG)
+    s.configure(
+        "TScrollbar",
+        background=LINE,
+        troughcolor=BG,
+        arrowcolor=TEXT,
+        bordercolor=BG,
+        lightcolor=LINE,
+        darkcolor=LINE,
+        borderwidth=0,
+    )
     s.configure(
         "Treeview",
         background=INPUT,
         fieldbackground=INPUT,
         foreground=TEXT,
-        bordercolor=LINE,
+        bordercolor=INPUT,
+        lightcolor=INPUT,
+        darkcolor=INPUT,
+        borderwidth=0,
         rowheight=28,
     )
-    s.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", INK)])
+    s.map(
+        "Treeview",
+        background=[("selected", ACCENT)],
+        foreground=[("selected", INK)],
+        bordercolor=[("focus", ACCENT)],
+    )
     s.configure(
-        "Treeview.Heading", background=PANEL, foreground=MUTED, font=(MONO, 10), padding=(5, 6)
+        "Treeview.Heading",
+        background=PANEL,
+        foreground=MUTED,
+        font=(MONO, 10),
+        padding=(5, 6),
+        relief="flat",
+        borderwidth=0,
+        bordercolor=PANEL,
+        lightcolor=PANEL,
+        darkcolor=PANEL,
     )
     s.map("Treeview.Heading", background=[("active", GOLD_DARK)])
     s.configure(
         "TNotebook",
         background=BG,
+        bordercolor=BG,
         borderwidth=0,
         lightcolor=BG,
         darkcolor=BG,
@@ -172,16 +205,24 @@ def apply_style(root: tk.Tk) -> None:
             padding=pad,
             background=BG,
             foreground=MUTED,
-            borderwidth=1,
+            bordercolor=BG,
+            lightcolor=BG,
+            darkcolor=BG,
+            borderwidth=0,
             font=("Segoe UI", 10),
         )
         s.map(
             style,
             background=[("selected", ACCENT), ("active", PANEL)],
             foreground=[("selected", INK), ("active", TEXT)],
-            lightcolor=[("selected", ACCENT)],
-            darkcolor=[("selected", ACCENT)],
-            bordercolor=[("focus", TEXT), ("selected", ACCENT), ("!selected", EDGE)],
+            lightcolor=[("selected", ACCENT), ("active", PANEL), ("!selected", BG)],
+            darkcolor=[("selected", ACCENT), ("active", PANEL), ("!selected", BG)],
+            bordercolor=[
+                ("focus", TEXT),
+                ("selected", ACCENT),
+                ("active", PANEL),
+                ("!selected", BG),
+            ],
             font=[("selected", ("Segoe UI", 10, "bold"))],
             focuscolor=[("selected", INK)],
             expand=[("selected", (0, 0, 0, 0))],
@@ -239,21 +280,23 @@ def brand(parent: ttk.Frame) -> None:
 
 
 class NeonFrame(tk.Canvas):
-    """Draw a static bevelled light trace outside the content and its hit targets."""
+    """Paint a clipped surface and a four-sided trace, clear of all child windows."""
 
     def __init__(
-        self, parent: tk.Misc, *, surface: str = BG, gold: bool = True, cut: int = 9
+        self, parent: tk.Misc, *, surface: str = BG, gold: bool = True, cut: int = 15
     ) -> None:
         super().__init__(
             parent,
-            bg=surface,
+            bg=BG,
             width=1,
             height=1,
             highlightthickness=0,
             borderwidth=0,
+            relief="flat",
             takefocus=False,
         )
-        self.cut = cut
+        self.cut = max(3, 3 * round(cut / 3))
+        self.surface = surface
         self.gold = gold
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -265,61 +308,112 @@ class NeonFrame(tk.Canvas):
             if surface == PANEL
             else "TFrame",
         )
-        self.body.grid(row=0, column=0, sticky="nsew", padx=6, pady=5)
+        # The rectangular client area starts beyond the bevel at both axes.
+        inset = 5 + (self.cut + 1) // 2
+        self.body.grid(row=0, column=0, sticky="nsew", padx=inset, pady=inset)
         self.bind("<Configure>", self._draw)
 
     def _draw(self, event: "tk.Event[tk.Misc]") -> None:
-        right, bottom = event.width - 3, event.height - 3
-        if min(right, bottom) < 20:
-            return
         self.delete("trace")
-        x, y, k = 3, 2, self.cut
-        outline = (
-            x + k,
-            y,
-            right - k,
-            y,
+        lo = 2
+        right, bottom = event.width - 1 - lo, event.height - 1 - lo
+        third = min(self.cut // 3, (right - lo) // 6, (bottom - lo) // 6)
+        if third < 1:
+            return
+        cut = 3 * third
+        self.create_polygon(
+            lo + cut,
+            lo,
+            right - cut,
+            lo,
             right,
-            y + k,
+            lo + cut,
             right,
-            bottom - k,
-            right - k,
+            bottom - cut,
+            right - cut,
             bottom,
-            x + k,
+            lo + cut,
             bottom,
-            x,
-            bottom - k,
-            x,
-            y + k,
-            x + k,
-            y,
+            lo,
+            bottom - cut,
+            lo,
+            lo + cut,
+            fill=self.surface,
+            outline="",
+            tags="trace",
         )
-        halo, mid, line = (
-            ("#3c2c15", "#76572c", "#d9b66d") if self.gold else ("#25282a", "#454a4e", "#949b9e")
-        )
-        for width, color in ((7, halo), (3, mid), (1, line)):
-            self.create_line(list(outline), width=width, fill=color, tags="trace")
-        arm = min(75, right // 5)
-        for segment, colors in (
+        # Reflect a side at each corner. The empty middle spans exactly one third
+        # of the 45-degree cut; butt caps keep the glow out of the gap.
+        sides = (
             (
-                (x, y + k + 10, x, y + k, x + k, y, x + k + arm, y),
-                ("#776037", "#eabd66", "#fff0bf")
-                if self.gold
-                else ("#414548", "#7f8588", "#e9e8df"),
+                lo + 2 * third,
+                lo + third,
+                lo + cut,
+                lo,
+                right - cut,
+                lo,
+                right - 2 * third,
+                lo + third,
             ),
             (
-                (
-                    right,
-                    bottom - k - 10,
-                    right,
-                    bottom - k,
-                    right - k,
-                    bottom,
-                    right - k - arm,
-                    bottom,
-                ),
-                ("#3c4043", "#747a7e", "#d6d7d4"),
+                right - third,
+                lo + 2 * third,
+                right,
+                lo + cut,
+                right,
+                bottom - cut,
+                right - third,
+                bottom - 2 * third,
             ),
-        ):
-            for width, color in zip((5, 3, 1), colors, strict=True):
-                self.create_line(list(segment), width=width, fill=color, tags="trace")
+            (
+                right - 2 * third,
+                bottom - third,
+                right - cut,
+                bottom,
+                lo + cut,
+                bottom,
+                lo + 2 * third,
+                bottom - third,
+            ),
+            (
+                lo + third,
+                bottom - 2 * third,
+                lo,
+                bottom - cut,
+                lo,
+                lo + cut,
+                lo + third,
+                lo + 2 * third,
+            ),
+        )
+        halo, edge = ("#50412c", "#c8a660") if self.gold else ("#353a3c", "#81898b")
+        for width, color in ((3, halo), (1, edge)):
+            for side in sides:
+                self.create_line(
+                    list(side),
+                    fill=color,
+                    width=width,
+                    capstyle="butt",
+                    joinstyle="round",
+                    tags="trace",
+                )
+        if right - lo >= 180 and bottom - lo >= 60:
+            middle = (lo + right) // 2
+            tab_color = "#b4955c" if self.gold else "#767e81"
+            for start, inward in ((lo, 1), (bottom, -1)):
+                inner = start + inward * 3
+                for offset, span in ((-24, 5), (-14, 28), (19, 5)):
+                    x = middle + offset
+                    self.create_polygon(
+                        x,
+                        start,
+                        x + span,
+                        start,
+                        x + span - 2,
+                        inner,
+                        x + 2,
+                        inner,
+                        fill=tab_color,
+                        outline="",
+                        tags="trace",
+                    )

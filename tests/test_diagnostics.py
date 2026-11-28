@@ -170,7 +170,14 @@ class MeasurementTests(unittest.TestCase):
                         root.update()
                         panel.poll()
                         time.sleep(0.01)
-                self.assertIn("GAME 1", panel.summary.get())
+                self.assertEqual(panel.scores["GAME"].get(), "1 из 1")
+                panel._row("skipped", Result("Пропущен"))
+                panel._row("unavailable", Result("Недоступен", http=0))
+                panel._scores()
+                self.assertEqual(
+                    [panel.scores[k].get() for k in ("WEB", "VIDEO", "GAME")],
+                    ["1 из 2", "1 из 1", "1 из 1"],
+                )
                 self.assertEqual(panel.results["0"].ping_ms, 10)
                 path = Path(tmp) / "report.csv"
                 with patch(

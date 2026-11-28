@@ -4,7 +4,7 @@ from tkinter import ttk
 
 from route_manager.accessibility import named
 from route_manager.help_topics import ARTICLES, Article, search
-from route_manager.theme import ACCENT, EDGE, INK, INPUT, TEXT, NeonFrame, text_navigation
+from route_manager.theme import ACCENT, INK, INPUT, TEXT, NeonFrame, text_navigation
 
 
 class HelpPanel:
@@ -43,7 +43,7 @@ class HelpPanel:
             selectforeground=INK,
             relief="flat",
             highlightthickness=1,
-            highlightbackground=EDGE,
+            highlightbackground=INPUT,
             highlightcolor=ACCENT,
         )
         scroll = ttk.Scrollbar(left, command=self.list.yview)
@@ -71,7 +71,7 @@ class HelpPanel:
             relief="flat",
             selectbackground=ACCENT,
             highlightthickness=1,
-            highlightbackground=EDGE,
+            highlightbackground=INPUT,
             highlightcolor=ACCENT,
             selectforeground=INK,
         )

@@ -167,6 +167,7 @@ def http_sample(
     connect_to: str = "",
     family: str = "both",
     follow: bool = True,
+    address: str = "",
 ) -> tuple[int, float | None, float | None, str]:
     """Request a page or bounded video sample, recording negotiated HTTP version and timing."""
     args = [
@@ -197,6 +198,12 @@ def http_sample(
     ]
     if family != "both":
         args.append("-4" if family == "ipv4" else "-6")
+    if address:
+        uri = urlsplit(url)
+        host_name = (uri.hostname or "").rstrip(".").encode("idna").decode("ascii")
+        if host_name != address:
+            value = f"[{address}]" if ":" in address else address
+            args.extend(("--resolve", f"{host_name}:{uri.port or 443}:{value}"))
     if connect_to:
         args.extend(("--connect-to", connect_to))
     elif follow:
@@ -373,21 +380,31 @@ def measure(
     connect_to: str = "",
     family: str = "both",
     follow: bool = True,
+    web_ip: str = "",
+    video_ip: str = "",
 ) -> Result:
     """Collect independent evidence for browsing, video and interactive UDP."""
     r = Result(name, via)
     host_name = urlsplit(targets.web).hostname or ""
     notes = []
-    if not socks and not connect_to and family != "ipv6":
-        r.ping_ms = icmp(host_name)
+    if not socks and not connect_to and family != "ipv6" and ":" not in web_ip:
+        r.ping_ms = icmp(web_ip or host_name)
         r.ping_kind = "ICMP"
     r.http, r.ttfb_ms, _, protocol = http_sample(
-        targets.web, socks, stop, connect_to=connect_to, family=family, follow=follow
+        targets.web,
+        socks,
+        stop,
+        connect_to=connect_to,
+        family=family,
+        follow=follow,
+        address=web_ip,
     )
     notes.append(protocol)
+    if web_ip:
+        notes.append("IP сайта " + web_ip)
     if targets.video and not connect_to:
         _, _, r.mbps, _ = http_sample(
-            targets.video, socks, stop, video=True, family=family, follow=follow
+            targets.video, socks, stop, video=True, family=family, follow=follow, address=video_ip
         )
         if r.mbps is None:
             notes.append("Видеозамер недоступен или получено меньше 256 КиБ")
@@ -403,7 +420,7 @@ def measure(
     if quic:
         if http3_available():
             code, _, _, neg = http_sample(
-                targets.web, socks, stop, quic=True, family=family, follow=follow
+                targets.web, socks, stop, quic=True, family=family, follow=follow, address=web_ip
             )
             notes.append(
                 "HTTP/3 подтверждён"

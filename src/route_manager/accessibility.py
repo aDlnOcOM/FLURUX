@@ -123,6 +123,8 @@ class AccessibleControls:
             if widget.instate(["readonly"]):
                 state |= 0x40
         if isinstance(widget, (ttk.Label, ttk.Checkbutton, ttk.Button)):
+            if name and isinstance(widget, ttk.Label) and widget.cget("textvariable"):
+                value = str(widget.getvar(str(widget.cget("textvariable"))))
             name = name or str(widget.cget("text"))
             if isinstance(widget, ttk.Checkbutton) and widget.instate(["selected"]):
                 state |= 0x10

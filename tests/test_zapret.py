@@ -94,6 +94,7 @@ class StandaloneGuiTests(unittest.TestCase):
                     root.update()
                     app.show_zapret()
                     app.port.set("invalid-tor-port")
+                    app.zapret.domains.delete("1.0", "end")
                     app.zapret.domains.insert("1.0", "example.org")
                     with (
                         patch("route_manager.gui.Session.start", autospec=True) as run,

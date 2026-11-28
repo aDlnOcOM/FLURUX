@@ -15,6 +15,8 @@ from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
 from route_manager.diagnostic_routes import Case, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
+from route_manager.theme import PANEL, NeonFrame
+from route_manager.zapret_lists import entries
 
 if TYPE_CHECKING:
     from route_manager.gui import App
@@ -125,11 +127,31 @@ class DiagnosticsPanel(ttk.Frame):
             else:
                 self.table.configure(xscrollcommand=scroll.set)
         self.table.bind("<<TreeviewSelect>>", self.selection)
+        cards = ttk.Frame(self)
+        cards.grid(row=4, column=0, sticky="ew", pady=(5, 0))
+        self.scores: dict[str, tk.StringVar] = {}
+        for index, (key, title) in enumerate(
+            (
+                ("WEB", "WEB · сайт доступен"),
+                ("VIDEO", "VIDEO · скорость HD"),
+                ("GAME", "GAME · задержка UDP"),
+            )
+        ):
+            cards.columnconfigure(index, weight=1, uniform="scores")
+            card = NeonFrame(cards, surface=PANEL, gold=index == 0, cut=9)
+            card.grid(row=0, column=index, sticky="nsew", padx=(0, 4 if index < 2 else 0))
+            value = tk.StringVar(value="—")
+            self.scores[key] = value
+            ttk.Label(card.body, text=title, style="CardMuted.TLabel").pack(anchor="w")
+            named(
+                ttk.Label(card.body, textvariable=value, style="Score.TLabel"),
+                title + " · подошло из оценённых",
+            ).pack(anchor="w")
         ttk.Label(self, textvariable=self.summary, style="Meta.TLabel", wraplength=730).grid(
-            row=4, column=0, sticky="w", pady=(6, 1)
+            row=5, column=0, sticky="w", pady=(4, 1)
         )
         details = ttk.Label(self, textvariable=self.detail, style="Muted.TLabel", wraplength=720)
-        details.grid(row=5, column=0, sticky="ew")
+        details.grid(row=6, column=0, sticky="ew")
         details.bind("<Configure>", lambda e: details.configure(wraplength=max(200, e.width - 5)))
 
     def open(self, scope: str) -> None:
@@ -139,10 +161,12 @@ class DiagnosticsPanel(ttk.Frame):
             return
         self.scope.set(SCOPES[scope])
         if scope in ("selected", "zapret") and self.web.get() == "https://example.org":
-            candidates = self.app.domains.get("1.0", "end").replace(",", " ").split()
-            self.web.set(
-                self.app.target.get() or (candidates[0] if candidates else "https://example.org")
-            )
+            try:
+                candidate = next(entries(self.app.domains.get("1.0", "end")), "")
+            except ValueError as exc:
+                self.summary.set(str(exc))
+                return
+            self.web.set(self.app.target.get() or candidate or "https://example.org")
         self.begin()
 
     def begin(self) -> None:
@@ -166,6 +190,10 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings.ip_family == settings.ip_family
                     and app.running_settings.tcp_ports == settings.tcp_ports
                     and app.running_settings.udp_ports == settings.udp_ports
+                    and app.running_settings.domains == settings.domains
+                    and app.running_settings.exclude_domains == settings.exclude_domains
+                    and app.running_settings.ips == settings.ips
+                    and app.running_settings.exclude_ips == settings.exclude_ips
                     and app.pending
                 ):
                     scope = "active"
@@ -218,6 +246,7 @@ class DiagnosticsPanel(ttk.Frame):
             widget.state(["disabled"])
         self.table.delete(*self.table.get_children())
         self.results.clear()
+        self._scores()
         for i, case in enumerate(cases):
             self._row(str(i), Result(case.name))
         self.summary.set("Начинается проверка…")
@@ -292,7 +321,19 @@ class DiagnosticsPanel(ttk.Frame):
                 continue
             for j, value in enumerate(rows):
                 self._row(str(index) if not j else f"{index}-{j}", value)
+            if rows:
+                self._scores()
             self.selection()
+
+    def _scores(self) -> None:
+        rows = self.results.values()
+        groups = {
+            "WEB": [200 <= r.http < 300 for r in rows if r.http is not None],
+            "VIDEO": [r.mbps >= 5 for r in rows if r.mbps is not None],
+            "GAME": [r.cells()[5] == "Да*" for r in rows if r.loss is not None],
+        }
+        for key, items in groups.items():
+            self.scores[key].set(f"{sum(items)} из {len(items)}" if items else "—")
 
     def _finish(self) -> None:
         for key, row in self.results.items():
@@ -315,7 +356,7 @@ class DiagnosticsPanel(ttk.Frame):
             for r in rows
         )
         self.summary.set(
-            f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)} · WEB {sum(r.cells()[3] == 'Да' for r in rows)} · VIDEO HD {sum(r.mbps is not None and r.mbps >= 5 for r in rows)} · GAME {sum(r.cells()[5] == 'Да*' for r in rows)}"
+            f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)} · в карточках указано, сколько маршрутов подошло из оценённых"
         )
         if rows and not self.table.selection():
             self.table.selection_set(next(iter(self.results)))

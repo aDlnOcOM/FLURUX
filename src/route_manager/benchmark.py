@@ -15,6 +15,7 @@ from route_manager.config import ZapretConfig
 from route_manager.private_files import kernel
 from route_manager.security import guard_path
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
+from route_manager.zapret_lists import Lists, shared_lists
 from route_manager.zapret_presets import PRESETS, Preset
 
 kernel.ResetEvent.argtypes = [wt.HANDLE]
@@ -27,7 +28,7 @@ class Benchmark:
         self.stack = stack
         self.process = 0
         self.events: dict[str, int] = {}
-        self.scope: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+        self.scope: Lists | None = None
 
     def _open(self, cfg: ZapretConfig) -> None:
         exe = guard_path()
@@ -51,12 +52,11 @@ class Benchmark:
                     "benchmark",
                     str(os.getpid()),
                     nonce,
-                    ",".join(cfg.domains),
-                    ",".join(cfg.excluded) or "-",
+                    stack.enter_context(shared_lists(cfg.lists)),
                 ],
                 exe.parent,
             )
-            self.scope = (cfg.domains, cfg.excluded)
+            self.scope = cfg.lists
             stack.callback(self._close)
             self.stack.enter_context(stack.pop_all())
 
@@ -74,7 +74,7 @@ class Benchmark:
         index = PRESETS.index(Preset(cfg.strategy, cfg.ip_family, cfg.tcp_ports))
         if not self.process:
             self._open(cfg)
-        if self.scope != (cfg.domains, cfg.excluded):
+        if self.scope != cfg.lists:
             raise ValueError("Изменились тестовые адреса.")
 
         def alive() -> None:

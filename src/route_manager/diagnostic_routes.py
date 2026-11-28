@@ -29,6 +29,7 @@ from route_manager.diagnostics import Result, Targets, cancelled, measure, outpu
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, start_route
 from route_manager.runtime import Session, Update
+from route_manager.zapret_lists import parse_ips
 from route_manager.zapret_presets import FAMILIES, METHODS, PRESETS, QUIC_METHODS
 
 
@@ -112,27 +113,52 @@ def _site_domain(url: str) -> str:
     raise ValueError("Для фильтра zapret2 требуется доменное имя HTTPS-сайта.")
 
 
-def _scope_reason(url: str, cfg: Settings, active: bool) -> str:
+def _test_address(url: str, cfg: Settings) -> tuple[str, str]:
+    """Choose one covered address and pin curl to it when IP filters are in use."""
     uri = urlsplit(url)
-    if uri.scheme != "https" or str(uri.port or 443) not in port_list(cfg.tcp_ports).split(","):
-        return "HTTPS-порт цели отсутствует в фильтре."
+    port_number = uri.port or 443
+    if uri.scheme != "https" or str(port_number) not in port_list(cfg.tcp_ports).split(","):
+        return "HTTPS-порт цели отсутствует в фильтре.", ""
+    hostname = (uri.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
     try:
-        name = _site_domain(url)
-    except ValueError as exc:
-        return str(exc)
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal = None
 
     def matches(raw: str) -> bool:
-        return any(name == item or name.endswith("." + item) for item in parse_domains(raw))
+        return literal is None and any(
+            hostname == entry or hostname.endswith("." + entry) for entry in parse_domains(raw)
+        )
 
     if matches(cfg.exclude_domains):
-        return "Домен входит в исключения."
-    if active and not matches(cfg.domains):
-        return "Домен отсутствует в списке активного профиля."
-    return ""
+        return "Домен входит в исключения.", ""
+    by_name = matches(cfg.domains)
+    included = tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.ips))
+    excluded = tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.exclude_ips))
+    if not included and not by_name:
+        return "Адрес отсутствует в списках профиля.", ""
+    if not included and not excluded:
+        return "", ""
+    family = {"both": socket.AF_UNSPEC, "ipv4": socket.AF_INET, "ipv6": socket.AF_INET6}[
+        cfg.ip_family
+    ]
+    if literal is None:
+        infos = socket.getaddrinfo(hostname, port_number, family=family, type=socket.SOCK_STREAM)
+        candidates = [ipaddress.ip_address(str(info[4][0])) for info in infos]
+    else:
+        candidates = [literal] if cfg.ip_family in ("both", f"ipv{literal.version}") else []
+    for address in candidates:
+        if any(address in net for net in excluded):
+            continue
+        if by_name or any(address in net for net in included):
+            return "", str(address)
+    return "IP назначения вне выбранных сетей или входит в исключения.", ""
 
 
 def _temporary_settings(settings: Settings, targets: Targets) -> Settings:
-    if settings.mode in ("tor", "cascade"):
+    if settings.mode in ("tor", "cascade") or (
+        settings.ips.strip() and not settings.domains.strip()
+    ):
         return settings
     names = []
     for url in (targets.web, targets.video):
@@ -141,7 +167,7 @@ def _temporary_settings(settings: Settings, targets: Targets) -> Settings:
                 names.append(_site_domain(url))
             except ValueError:
                 continue
-    return replace(settings, domains="\n".join(dict.fromkeys(names)))
+    return replace(settings, domains="\n".join(dict.fromkeys(names)) or settings.domains)
 
 
 @contextmanager
@@ -327,14 +353,15 @@ def run_case(
         return [Result(case.name, status="Нужен профиль", detail=case.skip)]
     if case.base is not None:
         cfg = case.base if case.active else _temporary_settings(case.base, targets)
-        web_reason = (
-            _scope_reason(targets.web, cfg, case.active) if cfg.mode in ("zapret", "both") else ""
+        web_reason, web_ip = (
+            _test_address(targets.web, cfg) if cfg.mode in ("zapret", "both") else ("", "")
         )
-        video_reason = (
-            _scope_reason(targets.video, cfg, case.active)
-            if targets.video and cfg.mode in ("zapret", "both")
-            else ""
-        )
+        video_reason, video_ip = "", ""
+        if targets.video and cfg.mode in ("zapret", "both") and not web_reason:
+            try:
+                video_reason, video_ip = _test_address(targets.video, cfg)
+            except OSError:
+                video_reason = "Не удалось определить адрес видеосервера."
         if cfg.mode == "zapret" and web_reason:
             return [Result(case.name, "zapret2", "Вне фильтра", detail=web_reason)]
         if admin:
@@ -360,6 +387,8 @@ def run_case(
                         stop,
                         udp=False,
                         follow=False,
+                        web_ip=web_ip,
+                        video_ip=video_ip,
                         quic=cfg.strategy in QUIC_METHODS
                         and str(urlsplit(targets.web).port or 443)
                         in port_list(cfg.udp_ports).split(","),

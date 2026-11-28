@@ -114,6 +114,7 @@ bool domains_ok(const wstring& csv){
     return true;
 }
 #include "engine_setup.h"
+#include "route_lists.h"
 struct Signals{
     Handle parent,stop,ready;
     Signals(const wstring& pid,const wstring& nonce){
@@ -127,24 +128,34 @@ struct Signals{
         require(parent.h && stop.h && ready.h,ERROR_INVALID_HANDLE);
     }
 };
-int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const wstring& domains,
-           const wstring& excluded,const wstring& tcp,const wstring& udp,const wstring& family){
-    require(domains_ok(domains) && (strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic"));
+int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
+           const wstring& tcp,const wstring& udp,const wstring& family){
+    require((strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic"));
     require(family==L"both" || family==L"ipv4" || family==L"ipv6");
     bool quic=strategy==L"quic" || strategy==L"disorder_quic";
-    require(valid_ports(tcp) && valid_ports(udp) && (excluded==L"-" || domains_ok(excluded)) && domains.size()+excluded.size()<=12001);
+    require(valid_ports(tcp) && valid_ports(udp));
     Handle lock(engine_lock(dir.parent_path()));
     recover_engine(dir.parent_path());
     verify_engine(dir,true);
     auto exe=dir/L"winws2.exe";
-    auto hosts=L" --hostlist-domains="+domains;
-    if(excluded!=L"-")hosts+=L" --hostlist-exclude-domains="+excluded;
+    ActiveLists active_lists(dir.parent_path());
+    active_lists.write(lists);
+    wstring exceptions;
+    if (!lists.text[1].empty()) exceptions += wstring(L" --hostlist-exclude=../") + list_files[1];
+    if (!lists.text[3].empty()) exceptions += wstring(L" --ipset-exclude=../") + list_files[3];
     wstring line=L"\""+exe.wstring()+L"\" --wf-tcp-out="+tcp+L" --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua";
     if(family!=L"both")line+=L" --wf-l3="+family;
     if(quic)line+=L" --wf-udp-out="+udp+L" --blob=quic:@files/quic_initial_www_google_com.bin";
-    line+=L" --filter-tcp="+tcp+L" --filter-l7=tls"+hosts+L" --out-range=-d10 --payload=tls_client_hello --lua-desync=";
-    line+=((strategy==L"disorder" || strategy==L"disorder_quic")?L"multidisorder":L"multisplit");line+=L":pos=1,midsld";
-    if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+hosts+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
+    bool first = true;
+    for (size_t index : {0u, 2u}) {
+        if (lists.text[index].empty()) continue;
+        if (!first) line += L" --new";
+        first = false;
+        wstring scope = wstring(index == 0 ? L" --hostlist=../" : L" --ipset=../") + list_files[index] + exceptions;
+        line+=L" --filter-tcp="+tcp+L" --filter-l7=tls"+scope+L" --out-range=-d10 --payload=tls_client_hello --lua-desync=";
+        line+=((strategy==L"disorder" || strategy==L"disorder_quic")?L"multidisorder":L"multisplit");line+=L":pos=1,midsld";
+        if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+scope+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
+    }
     wchar_t win[MAX_PATH]{};require(GetWindowsDirectoryW(win,MAX_PATH)>0);
     // No user-controlled PATH, Lua paths, HOME or CYGWIN settings in the elevated engine.
     wstring env=L"PATH="+wstring(win)+L"\\System32";env.push_back(0);
@@ -181,8 +192,8 @@ int wmain(int argc,wchar_t** argv){
         if(argc==3 && wstring(argv[1])==L"install-engine"){manage_engine(dir,argv[2],false);return 0;}
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
-        if(argc==6 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],argv[4],argv[5]);
-        if(argc==10 && wstring(argv[1])==L"zapret")return zapret(dir/L"engine",signals,argv[4],argv[5],argv[6],argv[7],argv[8],argv[9]);
+        if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4]));
+        if(argc==9 && wstring(argv[1])==L"zapret")return zapret(dir/L"engine",signals,argv[4],read_lists(argv[5]),argv[6],argv[7],argv[8]);
         if(argc==8 && wstring(argv[1])==L"lock"){network_lock(signals,argv[4],argv[5],argv[6],argv[7]);return 0;}
         return ERROR_INVALID_PARAMETER;
     }catch(const fs::filesystem_error& e){return e.code().value()?e.code().value():ERROR_INVALID_DATA;}

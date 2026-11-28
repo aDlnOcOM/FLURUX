@@ -36,7 +36,6 @@ from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
 from route_manager.theme import (
     ACCENT,
-    EDGE,
     HERO,
     INK,
     INPUT,
@@ -140,16 +139,20 @@ class App:
         root.geometry(
             f"{min(1080, max(800, root.winfo_screenwidth() - 72))}x{min(690, max(590, root.winfo_screenheight() - 110))}"
         )
-        root.minsize(800, 590)
+        scale = max(1.0, float(root.tk.call("tk", "scaling")) * 0.75)
+        root.minsize(
+            min(round(800 * scale), max(800, root.winfo_screenwidth() - 16)),
+            min(round(590 * scale), max(590, root.winfo_screenheight() - 60)),
+        )
         root.protocol("WM_DELETE_WINDOW", self.close)
         apply_style(root)
-        shell = NeonFrame(root, cut=7)
+        shell = NeonFrame(root, cut=18)
         shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell.body, padding=(13, 2, 1, 2))
+        header = ttk.Frame(shell.body, padding=(6, 0, 2, 0))
         header.pack(fill="x")
-        self.chrome = WindowBar(root, header, self.close, VERSION, admin)
+        self.chrome = WindowBar(root, header, self.close, VERSION, admin, shell)
         ttk.Separator(shell.body).pack(fill="x")
-        outer = ttk.Frame(shell.body, padding=(12, 7, 12, 9))
+        outer = ttk.Frame(shell.body, padding=(5, 4, 5, 3))
         outer.pack(fill="both", expand=True)
         tabs = named(ttk.Notebook(outer, style="Main.TNotebook"), "Разделы FLURUX")
         tabs.pack(fill="both", expand=True)
@@ -166,6 +169,10 @@ class App:
         if not admin:
             connection_controls.pack(fill="both", expand=True)
             settings_controls.pack(fill="both", expand=True)
+        if not admin and (entry.parent / "FLURUX.exe").is_file():
+            ttk.Button(
+                settings_controls, text="Открыть системный VPN…", command=self.open_system_vpn
+            ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self._journal(journal)
         self.journal_page = journal
         self.advanced = AdvancedPanel(tabs, data, admin=admin)
@@ -189,12 +196,12 @@ class App:
             for name, page in self.user_tabs.items():
                 ttk.Label(
                     page,
-                    text="Этот раздел открывается в обычном окне FLURUX. Системный VPN продолжит работу в этом окне.",
+                    text="Откройте раздел в этой же учётной записи. Системный VPN продолжит работу в отдельном окне.",
                     wraplength=530,
                 ).pack(anchor="w", padx=14, pady=14)
                 ttk.Button(
                     page,
-                    text="Открыть в обычном режиме",
+                    text="Открыть раздел",
                     command=partial(self.open_user_tab, name),
                 ).pack(anchor="w", padx=14)
             tabs.select(self.advanced.page)  # type: ignore[no-untyped-call]
@@ -236,7 +243,7 @@ class App:
         root.after(100, self._poll)
 
     def open_user_tab(self, tab: str) -> None:
-        """Open an ordinary FLURUX window at the selected page via Explorer."""
+        """Open the selected page with the current account’s ordinary permissions."""
         exe = self.entry.parent / "FLURUX.exe"
         if not exe.is_file():
             messagebox.showinfo(
@@ -248,6 +255,14 @@ class App:
         except OSError as error:
             messagebox.showerror("FLURUX", str(error), parent=self.root)
 
+    def open_system_vpn(self) -> None:
+        """Open the installed, protected system VPN workspace."""
+        exe = self.entry.parent / "FLURUX.exe"
+        try:
+            subprocess.Popen([str(exe), "/system"], cwd=exe.parent)
+        except OSError as error:
+            messagebox.showerror("Системный VPN", str(error), parent=self.root)
+
     def _card(
         self,
         parent: ttk.Frame,
@@ -257,7 +272,7 @@ class App:
         *,
         padding: tuple[int, ...] = (0, 0, 0, 0),
     ) -> ttk.Frame:
-        panel = NeonFrame(parent, surface=PANEL, gold=False, cut=7)
+        panel = NeonFrame(parent, surface=PANEL, gold=False, cut=15)
         panel.grid(
             row=row,
             column=column,
@@ -266,7 +281,7 @@ class App:
             pady=(padding[1], padding[3]),
         )
         card = panel.body
-        card.configure(padding=(9, 5))
+        card.configure(padding=(4, 1))
         heading = ttk.Frame(card, style="Card.TFrame")
         heading.pack(anchor="w")
         tk.Frame(heading, bg=ACCENT, width=3, height=15, takefocus=False).pack(
@@ -277,9 +292,9 @@ class App:
 
     def _connection(self, parent: ttk.Frame) -> None:
         parent.columnconfigure((0, 1), weight=1, uniform="routes")
-        parent.rowconfigure(0, weight=3)
-        parent.rowconfigure(1, weight=2)
-        hero_frame = NeonFrame(parent, surface=HERO, cut=12)
+        parent.rowconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=0)
+        hero_frame = NeonFrame(parent, surface=HERO, cut=18)
         hero_frame.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 10))
         hero = hero_frame.body
         hero.columnconfigure(0, weight=6, uniform="hero")
@@ -484,7 +499,7 @@ class App:
             selectbackground=ACCENT,
             selectforeground=INK,
             highlightthickness=1,
-            highlightbackground=EDGE,
+            highlightbackground=INPUT,
             highlightcolor=ACCENT,
             borderwidth=0,
             padx=7,
@@ -529,6 +544,8 @@ class App:
             strategy=select_key(STRATEGIES, self.strategy.get()),
             domains=self.domains.get("1.0", "end-1c"),
             exclude_domains=self.zapret.excluded.get("1.0", "end-1c"),
+            ips=self.zapret.ips.get("1.0", "end-1c"),
+            exclude_ips=self.zapret.excluded_ips.get("1.0", "end-1c"),
             ip_family=select_key(FAMILIES, self.zapret.family.get()),
             tcp_ports=self.zapret.tcp.get(),
             udp_ports=self.zapret.udp.get(),
@@ -585,6 +602,8 @@ class App:
                     strategy=draft.strategy,
                     domains=draft.domains,
                     exclude_domains=draft.exclude_domains,
+                    ips=draft.ips,
+                    exclude_ips=draft.exclude_ips,
                     ip_family=draft.ip_family,
                     tcp_ports=draft.tcp_ports,
                     udp_ports=draft.udp_ports,

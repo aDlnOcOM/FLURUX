@@ -15,6 +15,14 @@ from route_manager.accessibility import named
 from route_manager.config import STRATEGIES, Settings, parse_domains
 from route_manager.runtime import Update
 from route_manager.theme import NeonFrame
+from route_manager.zapret_lists import (
+    BASE_DOMAINS,
+    BASE_EXCLUDED_DOMAINS,
+    BASE_EXCLUDED_IPS,
+    BASE_IPS,
+    MAX_LIST_BYTES,
+    parse_ips,
+)
 from route_manager.zapret_presets import FAMILIES, PORT_SETS, PRESETS, QUIC_METHODS
 
 if TYPE_CHECKING:
@@ -48,7 +56,9 @@ class ZapretPanel(ttk.Frame):
             value="Движок найден" if self.present else "Требуется установка"
         )
         self.session_state = tk.StringVar(value="Остановлен")
-        self.notice = tk.StringVar(value="Добавьте домены сайтов, для которых нужен zapret2.")
+        self.notice = tk.StringVar(
+            value="Выберите список адресов или запустите профиль с текущими списками."
+        )
         self.family = tk.StringVar(value=FAMILIES.get(saved.ip_family, FAMILIES["both"]))
         self.port_profile = tk.StringVar(
             value=next(
@@ -89,7 +99,7 @@ class ZapretPanel(ttk.Frame):
         for page, label in (
             (route, "Маршрут"),
             (library, "Каталог"),
-            (extra, "Порты и исключения"),
+            (extra, "Порты и сеть"),
             (engine, "Движок"),
         ):
             self.pages.add(page, text=label)
@@ -135,19 +145,69 @@ class ZapretPanel(ttk.Frame):
         self.catalog.bind("<Double-1>", self._apply_preset)
         route.columnconfigure((0, 1), weight=1, uniform="route")
         route.rowconfigure(0, weight=1)
-        left = app._card(route, "Сайты", padding=(0, 0, 4, 0))
-        ttk.Label(
-            left,
-            text="По одному домену в строке, например example.org.",
-            style="CardMuted.TLabel",
-            wraplength=275,
-        ).pack(anchor="w", pady=(7, 5))
-        self.domains = named(app._text(left, 4, expand=True), "Домены zapret2")
-        self.domains.insert("1.0", saved.domains)
+        left = app._card(route, "Списки адресов", padding=(0, 0, 4, 0))
+        self.list_specs = {
+            "Домены": (
+                saved.domains,
+                BASE_DOMAINS,
+                parse_domains,
+                "domains",
+                "Имя сайта охватывает его поддомены.",
+            ),
+            "IP и сети": (
+                saved.ips,
+                BASE_IPS,
+                parse_ips,
+                "ips",
+                "IPv4, IPv6 или сеть CIDR, по одному адресу в строке.",
+            ),
+            "Исключения доменов": (
+                saved.exclude_domains,
+                BASE_EXCLUDED_DOMAINS,
+                parse_domains,
+                "exclude-domains",
+                "Эти домены и их поддомены пропускаются.",
+            ),
+            "Исключения IP и сетей": (
+                saved.exclude_ips,
+                BASE_EXCLUDED_IPS,
+                parse_ips,
+                "exclude-ips",
+                "Адреса и сети из этого списка пропускаются.",
+            ),
+        }
+        self.list_name = tk.StringVar(value="Домены")
+        self.list_hint = tk.StringVar()
+        pick = named(
+            ttk.Combobox(
+                left, textvariable=self.list_name, values=tuple(self.list_specs), state="readonly"
+            ),
+            "Списки адресов · выбрать список",
+        )
+        pick.pack(fill="x", pady=(4, 2))
+        pick.bind("<<ComboboxSelected>>", self._select_list)
+        ttk.Label(left, textvariable=self.list_hint, style="CardMuted.TLabel", wraplength=273).pack(
+            anchor="w"
+        )
+        editors = ttk.Frame(left, style="Card.TFrame")
+        editors.pack(fill="both", expand=True, pady=3)
+        self.editors: dict[str, tk.Text] = {}
+        for label, (raw, _, _, _, _) in self.list_specs.items():
+            editor = named(app._text(editors, 3, expand=True), label)
+            editor.insert("1.0", raw)
+            self.editors[label] = editor
+        self.domains = self.editors["Домены"]
+        self.excluded = self.editors["Исключения доменов"]
+        self.ips = self.editors["IP и сети"]
+        self.excluded_ips = self.editors["Исключения IP и сетей"]
+        self._select_list()
         files = ttk.Frame(left, style="Card.TFrame")
-        files.pack(fill="x", pady=(6, 0))
-        ttk.Button(files, text="Импорт списка", command=self.import_sites).pack(side="left")
-        ttk.Button(files, text="Экспорт", command=self.export_sites).pack(side="left", padx=4)
+        files.pack(fill="x", pady=(4, 0))
+        ttk.Button(files, width=0, text="Импорт", command=self.import_sites).pack(side="left")
+        ttk.Button(files, width=0, text="Экспорт", command=self.export_sites).pack(
+            side="left", padx=3
+        )
+        ttk.Button(files, width=0, text="Добавить базовые", command=self.add_base).pack(side="left")
         right = app._card(route, "Стратегия", column=1, padding=(4, 0, 0, 0))
         choice = named(
             ttk.Combobox(
@@ -165,9 +225,7 @@ class ZapretPanel(ttk.Frame):
         self.hint.set(HINTS[app.strategy.get()])
         app.strategy.trace_add("write", self._strategy)
         ttk.Separator(right).pack(fill="x", pady=8)
-        ttk.Label(
-            right, text="Проверка сайта · по умолчанию первый из списка", style="Card.TLabel"
-        ).pack(anchor="w")
+        ttk.Label(right, text="Проверка HTTPS · адрес сайта", style="Card.TLabel").pack(anchor="w")
         self.target = named(ttk.Entry(right, textvariable=app.target), "Сайт для проверки zapret2")
         self.target.pack(fill="x", pady=(3, 4))
         self.probe = ttk.Button(right, text="Проверить доступ", command=self.check)
@@ -179,16 +237,7 @@ class ZapretPanel(ttk.Frame):
         result.bind("<Configure>", lambda e: result.configure(wraplength=max(100, e.width - 4)))
         extra.columnconfigure((0, 1), weight=1, uniform="options")
         extra.rowconfigure(0, weight=1)
-        exceptions = app._card(extra, "Исключения", padding=(0, 0, 4, 0))
-        ttk.Label(
-            exceptions,
-            text="Поддомены из этого списка пропускаются при обработке.",
-            wraplength=280,
-            style="CardMuted.TLabel",
-        ).pack(anchor="w", pady=6)
-        self.excluded = named(app._text(exceptions, 4, expand=True), "Исключения zapret2")
-        self.excluded.insert("1.0", saved.exclude_domains)
-        ports = app._card(extra, "Порты назначения", column=1, padding=(4, 0, 0, 0))
+        ports = app._card(extra, "Сеть и набор портов", padding=(0, 0, 4, 0))
         app._caption(ports, "Сеть")
         named(
             ttk.Combobox(
@@ -208,6 +257,7 @@ class ZapretPanel(ttk.Frame):
         )
         chooser.pack(fill="x")
         chooser.bind("<<ComboboxSelected>>", self._port_set)
+        ports = app._card(extra, "Порты назначения", column=1, padding=(4, 0, 0, 0))
         for label, var in (("TCP для HTTPS", self.tcp), ("UDP для QUIC", self.udp)):
             app._caption(ports, label)
             field = named(ttk.Entry(ports, textvariable=var), label)
@@ -335,42 +385,68 @@ class ZapretPanel(ttk.Frame):
         else:
             self.app.start_zapret()
 
-    def import_sites(self) -> None:
-        """Merge a UTF-8 domain list into the current draft, validating before changing it."""
-        path = filedialog.askopenfilename(
-            parent=self, filetypes=[("Список доменов", "*.txt"), ("Все файлы", "*")]
-        )
-        if not path:
-            return
+    def _select_list(self, event: object = None) -> None:
+        name = self.list_name.get()
+        for field in self.editors.values():
+            field.pack_forget()
+        self.editors[name].pack(fill="both", expand=True)
+        self.list_hint.set(self.list_specs[name][4])
+
+    def _merge(self, text: str) -> None:
+        name = self.list_name.get()
+        parse = self.list_specs[name][2]
+        field = self.editors[name]
         try:
-            with Path(path).open("rb") as stream:
-                data = stream.read(65537)
-            if len(data) > 65536:
-                raise ValueError("Выберите текстовый файл размером до 64 КБ.")
-            sites = parse_domains(self.domains.get("1.0", "end") + "\n" + data.decode("utf-8-sig"))
-            if len(",".join(sites)) > 12000:
-                raise ValueError("Список превышает 12 000 символов.")
-            self.domains.delete("1.0", "end")
-            self.domains.insert("1.0", "\n".join(sites))
-            self.notice.set(f"Доменов в списке · {len(sites)}. Нажмите «Сохранить».")
-        except (OSError, ValueError) as exc:
+            merged = tuple(dict.fromkeys((*parse(field.get("1.0", "end-1c")), *parse(text))))
+            size = sum(len(item) + 1 for item in merged)
+            for key, other in self.editors.items():
+                if key != name:
+                    size += sum(
+                        len(v) + 1 for v in self.list_specs[key][2](other.get("1.0", "end-1c"))
+                    )
+            if size > MAX_LIST_BYTES:
+                raise ValueError("Четыре списка вместе могут занимать до 1 МиБ.")
+            field.delete("1.0", "end")
+            field.insert("1.0", "\n".join(merged))
+            self.notice.set(f"{name} · записей {len(merged)}. Нажмите «Сохранить».")
+        except ValueError as exc:
             self.notice.set(str(exc))
 
+    def add_base(self) -> None:
+        """Merge the starter entries into the selected list."""
+        self._merge("\n".join(self.list_specs[self.list_name.get()][1]))
+
+    def import_sites(self) -> None:
+        """Import a UTF-8 hostlist or ipset into the selected draft."""
+        path = filedialog.askopenfilename(
+            parent=self,
+            title=self.list_name.get(),
+            filetypes=[("Список TXT", "*.txt"), ("Все файлы", "*")],
+        )
+        if path:
+            try:
+                with Path(path).open("rb") as stream:
+                    data = stream.read(MAX_LIST_BYTES + 1)
+                if len(data) > MAX_LIST_BYTES:
+                    raise ValueError("Выберите текстовый файл размером до 1 МиБ.")
+                self._merge(data.decode("utf-8-sig"))
+            except (OSError, ValueError) as exc:
+                self.notice.set(str(exc))
+
     def export_sites(self) -> None:
-        """Export only the normalized website list."""
+        """Export the selected list as one UTF-8 entry per line."""
+        name = self.list_name.get()
         try:
-            sites = parse_domains(self.domains.get("1.0", "end"))
-            if not sites:
-                raise ValueError("Список сайтов пуст.")
+            items = self.list_specs[name][2](self.editors[name].get("1.0", "end-1c"))
             path = filedialog.asksaveasfilename(
                 parent=self,
                 defaultextension=".txt",
-                initialfile="zapret-sites.txt",
-                filetypes=[("Список доменов", "*.txt")],
+                initialfile=f"flurux-{self.list_specs[name][3]}.txt",
+                filetypes=[("Список TXT", "*.txt")],
             )
             if path:
-                Path(path).write_text("\n".join(sites) + "\n", encoding="utf-8")
-        except (ValueError, OSError) as exc:
+                Path(path).write_text("".join(v + "\n" for v in items), encoding="utf-8")
+        except (OSError, ValueError) as exc:
             self.notice.set(str(exc))
 
     def check(self) -> None:
@@ -381,8 +457,11 @@ class ZapretPanel(ttk.Frame):
             except ValueError as exc:
                 self.notice.set(str(exc))
                 return
-            if sites:
-                self.app.target.set(sites[0])
+            if not sites:
+                self.notice.set("Для проверки IP-профиля введите HTTPS-адрес сайта на нужном IP.")
+                self.target.focus_set()
+                return
+            self.app.target.set(sites[0])
         self.app.check(False)
 
     def from_zip(self) -> None:
@@ -474,7 +553,7 @@ class ZapretPanel(ttk.Frame):
         self.cancel_button.pack_forget()
         if event.kind == "component-ok" and self.busy == "install":
             self.pages.select(self.route)  # type: ignore[no-untyped-call]
-            self.domains.focus_set()
+            self.editors[self.list_name.get()].focus_set()
         self.installed_folder = bundle.engine_folder().is_dir()
         self.present = (bundle.engine_folder() / "winws2.exe").is_file()
         ok = event.kind == "component-ok"

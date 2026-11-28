@@ -2,8 +2,7 @@
 // A diagnostic lease can run only one of the fixed compatibility profiles at a time.
 // No caller-supplied executable, Lua, file path or free-form arguments.
 inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
-                     const wstring& domains,const wstring& excluded){
-    require(domains_ok(domains) && (excluded==L"-" || domains_ok(excluded)));
+                     const RouteLists& lists){
     auto prefix=L"Local\\FLURUX-"+nonce;
     Handle request(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-request").c_str()));
     Handle quit(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-quit").c_str()));
@@ -26,7 +25,7 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
             LONG index=InterlockedCompareExchange(slot,0,0);
             require(index>=0 && index<60);
             auto scope=ports[index%5];
-            rc=zapret(dir,signals,methods[index/15],domains,excluded,scope,scope,families[(index/5)%3]);
+            rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3]);
         }catch(DWORD code){rc=code?code:ERROR_INVALID_DATA;}
         catch(const fs::filesystem_error& e){rc=e.code().value()?e.code().value():ERROR_INVALID_DATA;}
         catch(...){rc=ERROR_INVALID_DATA;}

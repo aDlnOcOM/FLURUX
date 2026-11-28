@@ -1,6 +1,7 @@
 """A client-drawn title bar with the native Windows move, size and system menus."""
 
 import ctypes as ct
+import sys
 import tkinter as tk
 from collections.abc import Callable
 from ctypes import wintypes as wt
@@ -8,7 +9,7 @@ from tkinter import ttk
 from uuid import UUID
 
 from route_manager.accessibility import named
-from route_manager.theme import brand
+from route_manager.theme import NeonFrame, brand
 
 _word = ct.c_size_t
 _result = ct.c_ssize_t
@@ -35,6 +36,13 @@ _user.TrackPopupMenu.argtypes = [
 _user.PostMessageW.argtypes = [wt.HWND, wt.UINT, _word, _result]
 _user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 _user.IsZoomed.argtypes = [wt.HWND]
+_user.IsIconic.argtypes = [wt.HWND]
+_user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+_user.SetWindowRgn.argtypes = [wt.HWND, wt.HRGN, wt.BOOL]
+_gdi = ct.windll.gdi32
+_gdi.CreatePolygonRgn.argtypes = [ct.POINTER(wt.POINT), ct.c_int, ct.c_int]
+_gdi.CreatePolygonRgn.restype = wt.HRGN
+_gdi.DeleteObject.argtypes = [wt.HANDLE]
 
 
 _iid_accessible = (ct.c_ubyte * 16).from_buffer_copy(
@@ -53,14 +61,36 @@ _oleacc.LresultFromObject.restype = _result
 _user.SetWindowTextW.argtypes = [wt.HWND, wt.LPCWSTR]
 
 
+class _MinMaxInfo(ct.Structure):
+    _fields_ = [
+        ("reserved", wt.POINT),
+        ("maximum_size", wt.POINT),
+        ("maximum_position", wt.POINT),
+        ("minimum_track", wt.POINT),
+        ("maximum_track", wt.POINT),
+    ]
+
+
 class WindowBar:
     """Retain the taskbar entry, resize border, system shortcuts and close protocol."""
 
     def __init__(
-        self, root: tk.Tk, heading: ttk.Frame, close: Callable[[], None], version: str, admin: bool
+        self,
+        root: tk.Tk,
+        heading: ttk.Frame,
+        close: Callable[[], None],
+        version: str,
+        admin: bool,
+        shell: NeonFrame,
     ) -> None:
         self.root = root
+        self.minimum = root.minsize()
         self.heading = heading
+        self.shell = shell
+        self.shape: tuple[int, int, bool] | None = None
+        shell.bind("<Configure>", self._shape_changed, add="+")
+        shell.bind("<Motion>", self._edge_cursor)
+        shell.bind("<ButtonPress-1>", self._edge_press)
         self.hwnd = 0
         self.callback = _proc(self._window_message)
         self.button_callback = _proc(self._button_message)
@@ -127,12 +157,19 @@ class WindowBar:
             self.attach()
 
     def attach(self) -> None:
-        """Replace only the caption area of Tk's Win32 wrapper."""
+        """Let the client paint the window up to its shaped outer edge."""
         hwnd = _user.GetAncestor(self.root.winfo_id(), 2)
         if not hwnd or self.hwnd == hwnd:
             return
         if _common.SetWindowSubclass(hwnd, self.callback, 1, 0):
             self.hwnd = hwnd
+            self.shape = None
+            if sys.getwindowsversion().build >= 22000:
+                # Windows 11 otherwise draws its own rectangle around the client contour.
+                no_border = wt.DWORD(0xFFFFFFFE)
+                ct.windll.dwmapi.DwmSetWindowAttribute(
+                    wt.HWND(hwnd), 34, ct.byref(no_border), ct.sizeof(no_border)
+                )
             for button, name in zip(self.controls, self.names(), strict=True):
                 handle = button.winfo_id()
                 if handle not in self.buttons_by_handle and _common.SetWindowSubclass(
@@ -143,24 +180,96 @@ class WindowBar:
             _user.SetWindowPos(
                 hwnd, None, 0, 0, 0, 0, 0x37
             )  # FRAMECHANGED, preserve placement and activation.
+            self._shape_changed()
+
+    def _shape_changed(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
+        if not self.hwnd or _user.IsIconic(self.hwnd):
+            return
+        bounds = wt.RECT()
+        if not _user.GetWindowRect(self.hwnd, ct.byref(bounds)):
+            return
+        w, h = bounds.right - bounds.left, bounds.bottom - bounds.top
+        zoomed = bool(_user.IsZoomed(self.hwnd))
+        key = (w, h, zoomed)
+        if self.shape == key or w < 2 or h < 2:
+            return
+        self.shape = key
+        if zoomed:
+            _user.SetWindowRgn(self.hwnd, None, True)
+            return
+        k = min(self.shell.cut, w // 2, h // 2)
+        vertices = ((k, 0), (w - k, 0), (w, k), (w, h - k), (w - k, h), (k, h), (0, h - k), (0, k))
+        points = (wt.POINT * 8)(*(wt.POINT(x, y) for x, y in vertices))
+        region = _gdi.CreatePolygonRgn(points, 8, 1)
+        # Windows owns the region after a successful transfer.
+        if not region:
+            self.shape = None
+        elif not _user.SetWindowRgn(self.hwnd, region, True):
+            _gdi.DeleteObject(region)
+            self.shape = None
+
+    def _edge(self, x: int, y: int) -> int:
+        if not self.hwnd or _user.IsZoomed(self.hwnd):
+            return 0
+        r = wt.RECT()
+        if not _user.GetWindowRect(self.hwnd, ct.byref(r)) or not (
+            r.left <= x < r.right and r.top <= y < r.bottom
+        ):
+            return 0
+        left, right, top, bottom = x - r.left, r.right - 1 - x, y - r.top, r.bottom - 1 - y
+        k = self.shell.cut
+        if (
+            min(left, right) < k
+            and min(top, bottom) < k
+            and min(left, right) + min(top, bottom) <= k + 6
+        ):
+            if top < bottom:
+                return 13 if left < right else 14
+            return 16 if left < right else 17
+        for distance, hit in ((left, 10), (right, 11), (top, 12), (bottom, 15)):
+            if distance < 5:
+                return hit
+        return 0
+
+    def _edge_cursor(self, event: "tk.Event[tk.Misc]") -> None:
+        edge = self._edge(event.x_root, event.y_root)
+        self.shell.configure(
+            cursor={
+                10: "size_we",
+                11: "size_we",
+                12: "size_ns",
+                15: "size_ns",
+                13: "size_nw_se",
+                17: "size_nw_se",
+                14: "size_ne_sw",
+                16: "size_ne_sw",
+            }.get(edge, "")
+        )
+
+    def _edge_press(self, event: "tk.Event[tk.Misc]") -> None:
+        edge = self._edge(event.x_root, event.y_root)
+        if edge:
+            _user.ReleaseCapture()
+            point = (event.x_root & 0xFFFF) | ((event.y_root & 0xFFFF) << 16)
+            _user.PostMessageW(self.hwnd, 0xA1, edge, point)
 
     def _window_message(self, hwnd: int, msg: int, wp: int, lp: int, sub: int, ref: int) -> int:
-        if msg == 0x83 and lp:  # WM_NCCALCSIZE: the first RECT is common to both parameter forms.
-            rect = wt.RECT.from_address(lp)
-            left, top = rect.left, rect.top
-            _common.DefSubclassProc(hwnd, msg, wp, lp)
-            rect.top = top + (max(0, rect.left - left) if _user.IsZoomed(hwnd) else 0)
+        if msg == 0x24 and lp:  # WM_GETMINMAXINFO
+            result = _common.DefSubclassProc(hwnd, msg, wp, lp)
+            # Tk includes the native frame in its track limits. The restored client fills the window.
+            track = _MinMaxInfo.from_address(lp).minimum_track
+            track.x, track.y = self.minimum
+            return int(result)
+        if msg == 0x83 and lp:  # WM_NCCALCSIZE
+            if _user.IsZoomed(hwnd):
+                rect = wt.RECT.from_address(lp)
+                left, top = rect.left, rect.top
+                _common.DefSubclassProc(hwnd, msg, wp, lp)
+                rect.top = top + max(0, rect.left - left)
             return 0
         if msg == 0x84:  # WM_NCHITTEST
-            hit = int(_common.DefSubclassProc(hwnd, msg, wp, lp))
-            bounds = wt.RECT()
-            if not _user.IsZoomed(hwnd) and _user.GetWindowRect(wt.HWND(hwnd), ct.byref(bounds)):
-                x, y = ct.c_short(lp & 0xFFFF).value, ct.c_short((lp >> 16) & 0xFFFF).value
-                if bounds.top <= y < bounds.top + 5:
-                    return 13 if x < bounds.left + 8 else 14 if x >= bounds.right - 8 else 12
-            if hit in (2, 3, 8, 9, 20, 21):
-                return 1
-            return hit
+            edge = self._edge(ct.c_short(lp & 0xFFFF).value, ct.c_short((lp >> 16) & 0xFFFF).value)
+            return edge or int(_common.DefSubclassProc(hwnd, msg, wp, lp))
         if msg == 0x82:  # WM_NCDESTROY
             _common.RemoveWindowSubclass(hwnd, self.callback, sub)
             if self.hwnd == hwnd:
@@ -234,6 +343,7 @@ class WindowBar:
     def _state(self, event: "tk.Event[tk.Misc]") -> None:
         if event.widget is self.root:
             self._sync_state()
+            self._shape_changed()
 
     def _sync_state(self) -> None:
         zoomed = self.root.state() == "zoomed"

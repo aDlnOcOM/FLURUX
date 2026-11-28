@@ -23,6 +23,7 @@ from route_manager.windows import (
     system_curl,
     wait_handle,
 )
+from route_manager.zapret_lists import shared_lists
 
 BOOTSTRAP = re.compile(r"\bBootstrapped (\d+)%")
 URL_LOG = re.compile(r"https?://[^\s\]<>]+", re.IGNORECASE)
@@ -109,18 +110,20 @@ class Session:
 
     def _zapret(self, config: ZapretConfig) -> None:
         self.emit("zapret", "status", "Ожидание Windows UAC")
-        with guard_session(
-            "zapret",
-            [
-                config.strategy,
-                ",".join(config.domains),
-                ",".join(config.excluded) or "-",
-                config.tcp_ports,
-                config.udp_ports,
-                config.ip_family,
-            ],
-            self.stop,
-        ) as worker:
+        with (
+            shared_lists(config.lists) as lists_id,
+            guard_session(
+                "zapret",
+                [
+                    config.strategy,
+                    lists_id,
+                    config.tcp_ports,
+                    config.udp_ports,
+                    config.ip_family,
+                ],
+                self.stop,
+            ) as worker,
+        ):
             self.zapret_ready.set()
             self.emit("zapret", "status", "Работает", ready=True)
             while not self.stop.wait(0.15):

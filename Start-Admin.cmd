@@ -3,7 +3,7 @@ setlocal
 rem Run this installed file with "Run as administrator" for TUN or AmneziaWG.
 rem Only system-wide Python installations are considered.
 if exist "%~dp0runtime\pythonw.exe" (
-    start "" "%~dp0FLURUX.exe"
+    start "" "%~dp0FLURUX.exe" /system
     exit /b 0
 )
 for %%V in (314 313 312) do (

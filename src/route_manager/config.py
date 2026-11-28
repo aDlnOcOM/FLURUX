@@ -8,6 +8,16 @@ from urllib.parse import urlsplit
 
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
+from route_manager.zapret_lists import (
+    BASE_DOMAINS,
+    BASE_EXCLUDED_DOMAINS,
+    BASE_EXCLUDED_IPS,
+    BASE_IPS,
+    Lists,
+    entries,
+    parse_ips,
+    validate_size,
+)
 from route_manager.zapret_presets import FAMILIES, METHODS, QUIC_METHODS
 
 MODES = {
@@ -36,6 +46,8 @@ class Settings:
     strategy: str = "split"
     domains: str = ""
     exclude_domains: str = ""
+    ips: str = ""
+    exclude_ips: str = ""
     tcp_ports: str = "443"
     udp_ports: str = "443"
     ip_family: str = "both"
@@ -72,11 +84,24 @@ class ZapretConfig:
     udp_ports: str = "443"
     ip_family: str = "both"
 
+    ips: tuple[str, ...] = ()
+    excluded_ips: tuple[str, ...] = ()
+
+    @property
+    def lists(self) -> Lists:
+        """Return domain and IP inclusions and exclusions in wire order."""
+        return self.domains, self.excluded, self.ips, self.excluded_ips
+
 
 def load_settings(path: Path) -> Settings:
     """Read saved strings and fill missing fields from defaults."""
     if not path.exists():
-        return Settings()
+        return Settings(
+            domains="\n".join(BASE_DOMAINS),
+            exclude_domains="\n".join(BASE_EXCLUDED_DOMAINS),
+            ips="\n".join(BASE_IPS),
+            exclude_ips="\n".join(BASE_EXCLUDED_IPS),
+        )
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Файл настроек должен содержать объект JSON.")
@@ -124,8 +149,7 @@ def domain_name(value: str) -> str:
 
 def parse_domains(raw: str) -> tuple[str, ...]:
     """Accept domains separated by spaces, commas or newlines."""
-    tokens = re.split(r"[\s,;]+", raw.strip())
-    return tuple(dict.fromkeys(domain_name(token) for token in tokens if token))
+    return tuple(dict.fromkeys(domain_name(token) for token in entries(raw)))
 
 
 def parse_bridge_lines(raw: str, transport: str) -> tuple[str, ...]:
@@ -264,20 +288,23 @@ def zapret_options(
         raise ValueError("Выберите стратегию zapret2.")
     domains = tuple(dict.fromkeys((*parse_domains(settings.domains), *bridges)))
     excluded = parse_domains(settings.exclude_domains)
-    if len(",".join(domains)) + len(",".join(excluded)) > 12000:
-        raise ValueError("Оба списка вместе могут содержать до 12 000 символов.")
-    if not domains and require_domains:
-        raise ValueError("Добавьте хотя бы один сайт в список доменов.")
+    ips = parse_ips(settings.ips)
+    validate_size((domains, excluded, ips, parse_ips(settings.exclude_ips)))
+    if not domains and not ips and require_domains:
+        raise ValueError("Добавьте хотя бы один сайт, IP или сеть CIDR.")
+    excluded_set = set(excluded)
+
+    def skipped(name: str) -> bool:
+        labels = name.split(".")
+        return any(".".join(labels[i:]) in excluded_set for i in range(len(labels)))
+
     tcp = port_list(settings.tcp_ports)
     udp = port_list(settings.udp_ports) if settings.strategy in QUIC_METHODS else "443"
-    if bridges and (
-        "443" not in tcp.split(",")
-        or any(b == e or b.endswith("." + e) for b in bridges for e in excluded)
-    ):
+    if bridges and ("443" not in tcp.split(",") or any(skipped(b) for b in bridges)):
         raise ValueError(
             "Для WebTunnel включите TCP-порт 443 и уберите домены мостов из исключений."
         )
-    if domains and all(any(d == e or d.endswith("." + e) for e in excluded) for d in domains):
+    if domains and not ips and all(skipped(d) for d in domains):
         raise ValueError("Исключения охватывают все выбранные сайты.")
     return domains, excluded, tcp, udp
 
@@ -300,7 +327,17 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
     missing = [item for item in required if not (exe.parent / item).is_file()]
     if missing:
         raise ValueError("Распакуйте сборку zapret целиком. Не найдены: " + ", ".join(missing))
-    return ZapretConfig(exe, settings.strategy, domains, excluded, tcp, udp, settings.ip_family)
+    return ZapretConfig(
+        exe,
+        settings.strategy,
+        domains,
+        excluded,
+        tcp,
+        udp,
+        settings.ip_family,
+        parse_ips(settings.ips),
+        parse_ips(settings.exclude_ips),
+    )
 
 
 def validated_url(raw: str) -> str:
@@ -338,30 +375,40 @@ def zapret_args(config: ZapretConfig, hostlist: Path) -> list[str]:
                 "--blob=quic:@files/quic_initial_www_google_com.bin",
             )
         )
-    args.extend(
-        (
-            f"--filter-tcp={config.tcp_ports}",
-            "--filter-l7=tls",
-            hosts,
-            *exceptions,
-            "--out-range=-d10",
-            "--payload=tls_client_hello",
-            f"--lua-desync={method}:pos=1,midsld",
-        )
+    scopes = ([hosts] if config.domains else []) + (
+        ["--ipset-ip=" + ",".join(config.ips)] if config.ips else []
     )
-    if config.strategy in QUIC_METHODS:
+    if not scopes:
+        raise ValueError("Пустая область действия zapret2.")
+    if config.excluded_ips:
+        exceptions.append("--ipset-exclude-ip=" + ",".join(config.excluded_ips))
+    for i, scope in enumerate(scopes):
+        if i:
+            args.append("--new")
         args.extend(
             (
-                "--new",
-                f"--filter-udp={config.udp_ports}",
-                "--filter-l7=quic",
-                hosts,
+                f"--filter-tcp={config.tcp_ports}",
+                "--filter-l7=tls",
+                scope,
                 *exceptions,
                 "--out-range=-d10",
-                "--payload=quic_initial",
-                "--lua-desync=fake:blob=quic:repeats=6",
+                "--payload=tls_client_hello",
+                f"--lua-desync={method}:pos=1,midsld",
             )
         )
+        if config.strategy in QUIC_METHODS:
+            args.extend(
+                (
+                    "--new",
+                    f"--filter-udp={config.udp_ports}",
+                    "--filter-l7=quic",
+                    scope,
+                    *exceptions,
+                    "--out-range=-d10",
+                    "--payload=quic_initial",
+                    "--lua-desync=fake:blob=quic:repeats=6",
+                )
+            )
     return args
 
 
