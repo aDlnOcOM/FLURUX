@@ -18,7 +18,7 @@ inline bool ip_entry_ok(const std::string& entry) {
     return std::stoi(bits) <= (ipv6 ? 128 : 32);
 }
 
-inline RouteLists read_lists(const wstring& nonce) {
+inline RouteLists read_lists(const wstring& nonce, bool allow_empty=false) {
     require(nonce.size() == 32 && nonce.find_first_not_of(L"0123456789abcdef") == wstring::npos);
     Handle mapping(OpenFileMappingW(FILE_MAP_READ, FALSE, (L"Local\\FLURUX-lists-" + nonce).c_str()));
     require(mapping.h != nullptr, GetLastError());
@@ -46,7 +46,7 @@ inline RouteLists read_lists(const wstring& nonce) {
             start = end + 1;
         }
     }
-    require(!lists.text[0].empty() || !lists.text[2].empty());
+    require(allow_empty || !lists.text[0].empty() || !lists.text[2].empty());
     return lists;
 }
 

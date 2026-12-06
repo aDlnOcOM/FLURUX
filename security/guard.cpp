@@ -14,6 +14,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -115,6 +116,7 @@ bool domains_ok(const wstring& csv){
 }
 #include "engine_setup.h"
 #include "route_lists.h"
+#include "flowseal.h"
 struct Signals{
     Handle parent,stop,ready;
     Signals(const wstring& pid,const wstring& nonce){
@@ -130,31 +132,56 @@ struct Signals{
 };
 int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
            const wstring& tcp,const wstring& udp,const wstring& family){
-    require((strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic"));
+    const bool official=strategy.rfind(L"fs-",0)==0;
+    require(official || strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic");
     require(family==L"both" || family==L"ipv4" || family==L"ipv6");
     bool quic=strategy==L"quic" || strategy==L"disorder_quic";
-    require(valid_ports(tcp) && valid_ports(udp));
+    if(!official)require(valid_ports(tcp) && valid_ports(udp) && (!lists.text[0].empty() || !lists.text[2].empty()));
     Handle lock(engine_lock(dir.parent_path()));
-    recover_engine(dir.parent_path());
-    verify_engine(dir,true);
-    auto exe=dir/L"winws2.exe";
+    auto release=dir.parent_path()/L"flowseal";
+    auto previous=dir.parent_path()/L"flowseal.previous";
+    if(!fs::exists(release) && fs::is_directory(previous)){
+        verify_flow(previous,true); fs::rename(previous,release);
+    }
+    bool modern=fs::is_directory(release);
+    require(!official || modern,ERROR_FILE_NOT_FOUND);
+    if(modern)verify_flow(release,true);
+    else {recover_engine(dir.parent_path()); verify_engine(dir,true);}
+    auto cwd=modern?release/L"bin":dir;
+    auto exe=cwd/L"winws2.exe";
     ActiveLists active_lists(dir.parent_path());
     active_lists.write(lists);
-    wstring exceptions;
-    if (!lists.text[1].empty()) exceptions += wstring(L" --hostlist-exclude=../") + list_files[1];
-    if (!lists.text[3].empty()) exceptions += wstring(L" --ipset-exclude=../") + list_files[3];
-    wstring line=L"\""+exe.wstring()+L"\" --wf-tcp-out="+tcp+L" --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua";
+    wstring line=L"\""+exe.wstring()+L"\"";
     if(family!=L"both")line+=L" --wf-l3="+family;
-    if(quic)line+=L" --wf-udp-out="+udp+L" --blob=quic:@files/quic_initial_www_google_com.bin";
-    bool first = true;
-    for (size_t index : {0u, 2u}) {
-        if (lists.text[index].empty()) continue;
-        if (!first) line += L" --new";
-        first = false;
-        wstring scope = wstring(index == 0 ? L" --hostlist=../" : L" --ipset=../") + list_files[index] + exceptions;
-        line+=L" --filter-tcp="+tcp+L" --filter-l7=tls"+scope+L" --out-range=-d10 --payload=tls_client_hello --lua-desync=";
-        line+=((strategy==L"disorder" || strategy==L"disorder_quic")?L"multidisorder":L"multisplit");line+=L":pos=1,midsld";
-        if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+scope+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
+    if(official)line+=L" "+flow_arguments(release,strategy.substr(3),tcp,udp,lists);
+    else {
+        wstring exceptions;
+        if (!lists.text[1].empty()) exceptions += wstring(L" --hostlist-exclude=../") + list_files[1];
+        if (!lists.text[3].empty()) exceptions += wstring(L" --ipset-exclude=../") + list_files[3];
+        line+=L" --wf-tcp-out="+tcp+L" --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua";
+
+        if(quic)line+=L" --wf-udp-out="+udp+L" --blob=quic:@"+(modern?wstring(L"./"):wstring(L"files/"))+L"quic_initial_www_google_com.bin";
+        if(modern){
+            substitute(line,L"@lua/",L"@../lua/");
+            substitute(exceptions,L"=../",L"=../../");
+        }
+        bool first = true;
+        for (size_t index : {0u, 2u}) {
+            if (lists.text[index].empty()) continue;
+            if (!first) line += L" --new";
+            first = false;
+            wstring scope = wstring(index == 0 ? L" --hostlist=../" : L" --ipset=../") + list_files[index];
+            if(modern)substitute(scope,L"=../",L"=../../");
+            scope+=exceptions;
+            line+=L" --filter-tcp="+tcp+L" --filter-l7=tls"+scope+L" --out-range=-d10 --payload=tls_client_hello --lua-desync=";
+            line+=((strategy==L"disorder" || strategy==L"disorder_quic")?L"multidisorder":L"multisplit");line+=L":pos=1,midsld";
+            if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+scope+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
+        }
+    }
+    if(modern && !official){
+        for(auto name:list_files)substitute(line,L"=../../"+wstring(name),L"=\""+(release.parent_path()/name).wstring()+L"\"");
+        for(auto name:{L"zapret-lib.lua",L"zapret-antidpi.lua"})
+            substitute(line,L"@../lua/"+wstring(name),L"@\""+(release/L"lua"/name).wstring()+L"\"");
     }
     wchar_t win[MAX_PATH]{};require(GetWindowsDirectoryW(win,MAX_PATH)>0);
     // No user-controlled PATH, Lua paths, HOME or CYGWIN settings in the elevated engine.
@@ -170,7 +197,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     require(UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&job.h,sizeof(HANDLE),nullptr,nullptr)!=FALSE);
     PROCESS_INFORMATION pi{};
     BOOL started=CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,
-        CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT,env.data(),dir.c_str(),&si.StartupInfo,&pi);
+        CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT,env.data(),cwd.c_str(),&si.StartupInfo,&pi);
     auto error=GetLastError();DeleteProcThreadAttributeList(si.lpAttributeList);require(started!=FALSE,error);
     Handle process(pi.hProcess),thread(pi.hThread);HANDLE waits[]={signals.parent.h,signals.stop.h,process.h};
     DWORD wait=WaitForMultipleObjects(3,waits,FALSE,1200);
@@ -187,13 +214,14 @@ int wmain(int argc,wchar_t** argv){
             return 0;
         }
         if(argc==3 && wstring(argv[1])==L"verify-files"){verify_engine(fs::absolute(argv[2]),false);return 0;}
+        if(argc==3 && wstring(argv[1])==L"verify-flow"){verify_flow(fs::absolute(argv[2]),false);return 0;}
         auto dir=installed();installed_paths(dir);
         if(argc==2 && wstring(argv[1])==L"unlock"){unlock_network();return 0;}
         if(argc==3 && wstring(argv[1])==L"install-engine"){manage_engine(dir,argv[2],false);return 0;}
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
-        if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4]));
-        if(argc==9 && wstring(argv[1])==L"zapret")return zapret(dir/L"engine",signals,argv[4],read_lists(argv[5]),argv[6],argv[7],argv[8]);
+        if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
+        if(argc==9 && wstring(argv[1])==L"zapret")return zapret(dir/L"engine",signals,argv[4],read_lists(argv[5],wstring(argv[4]).rfind(L"fs-",0)==0),argv[6],argv[7],argv[8]);
         if(argc==8 && wstring(argv[1])==L"lock"){network_lock(signals,argv[4],argv[5],argv[6],argv[7]);return 0;}
         return ERROR_INVALID_PARAMETER;
     }catch(const fs::filesystem_error& e){return e.code().value()?e.code().value():ERROR_INVALID_DATA;}

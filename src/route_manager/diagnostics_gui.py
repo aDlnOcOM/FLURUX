@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 SCOPES = {
     "system": "Системное подключение",
     "active": "Активный маршрут",
-    "selected": "Выбранный профиль zapret2",
-    "zapret": "Все 60 профилей zapret2",
+    "selected": "Выбранный профиль Zapret",
+    "zapret": "60 профилей FLURUX",
+    "flow": "Профили Flowseal",
     "profile": "Профиль из «Каскадов»",
     "all": "Глобальный тест FLURUX",
 }
@@ -160,7 +161,7 @@ class DiagnosticsPanel(ttk.Frame):
         if self.busy:
             return
         self.scope.set(SCOPES[scope])
-        if scope in ("selected", "zapret") and self.web.get() == "https://example.org":
+        if scope in ("selected", "zapret", "flow") and self.web.get() == "https://example.org":
             try:
                 candidate = next(entries(self.app.domains.get("1.0", "end")), "")
             except ValueError as exc:
@@ -188,6 +189,9 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings
                     and app.running_settings.strategy == settings.strategy
                     and app.running_settings.ip_family == settings.ip_family
+                    and app.running_settings.flow_profile == settings.flow_profile
+                    and app.running_settings.game_filter == settings.game_filter
+                    and app.running_settings.youtube_ws == settings.youtube_ws
                     and app.running_settings.tcp_ports == settings.tcp_ports
                     and app.running_settings.udp_ports == settings.udp_ports
                     and app.running_settings.domains == settings.domains
@@ -225,7 +229,7 @@ class DiagnosticsPanel(ttk.Frame):
         except (OSError, ValueError) as exc:
             self.summary.set(str(exc))
             return
-        if scope in ("all", "zapret", "selected", "profile"):
+        if scope in ("all", "zapret", "flow", "selected", "profile"):
             msg = f"В плане проверок: {len(cases)}. FLURUX временно запустит подходящие маршруты и остановит их после замеров. Для zapret2 Windows запросит разрешение. Для каждой строки загружается до 1 МиБ видеопробы, если задан файл. Продолжить?"
             if not messagebox.askokcancel("Проверка маршрутов", msg, parent=self):
                 return
@@ -256,7 +260,7 @@ class DiagnosticsPanel(ttk.Frame):
     def _work(self, cases: list[Case], targets: Targets, scope: str) -> None:
         try:
             with ExitStack() as stack:
-                bench = Benchmark(stack) if scope in ("all", "zapret") else None
+                bench = Benchmark(stack) if scope in ("all", "zapret", "flow") else None
                 for i, case in enumerate(cases):
                     if self.cancel.is_set():
                         break

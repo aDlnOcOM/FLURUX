@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from ctypes import wintypes as wt
 from time import monotonic
 
+from route_manager import flowseal
 from route_manager.config import ZapretConfig
 from route_manager.private_files import kernel
 from route_manager.security import guard_path
@@ -45,7 +46,7 @@ class Benchmark:
                 if ct.get_last_error() == 183:
                     raise OSError("Канал диагностики уже существует.")
                 self.events[suffix] = handle
-            self.slot = stack.enter_context(mmap.mmap(-1, 8, tagname=prefix + "-slot"))
+            self.slot = stack.enter_context(mmap.mmap(-1, 64, tagname=prefix + "-slot"))
             self.process = elevated_process(
                 exe,
                 [
@@ -71,7 +72,20 @@ class Benchmark:
     @contextmanager
     def running(self, cfg: ZapretConfig, stop: threading.Event) -> Iterator[Callable[[], None]]:
         """Switch profiles only after the prior engine released its job and file lock."""
-        index = PRESETS.index(Preset(cfg.strategy, cfg.ip_family, cfg.tcp_ports))
+        if cfg.strategy.startswith("fs-"):
+            profile = cfg.strategy[3:].encode("ascii")
+            payload = struct.pack(
+                "<II49sBBB",
+                60,
+                0,
+                profile,
+                tuple(flowseal.GAME).index(cfg.tcp_ports),
+                tuple(flowseal.YOUTUBE).index(cfg.udp_ports),
+                ("both", "ipv4", "ipv6").index(cfg.ip_family),
+            )
+        else:
+            index = PRESETS.index(Preset(cfg.strategy, cfg.ip_family, cfg.tcp_ports))
+            payload = struct.pack("<II", index, 0)
         if not self.process:
             self._open(cfg)
         if self.scope != cfg.lists:
@@ -89,7 +103,7 @@ class Benchmark:
         for key in ("stop", "ready", "done"):
             if not kernel.ResetEvent(self.events[key]):
                 raise ct.WinError(ct.get_last_error())
-        self.slot[:] = struct.pack("<II", index, 0)
+        self.slot[: len(payload)] = payload
         if not kernel.SetEvent(self.events["request"]):
             raise ct.WinError(ct.get_last_error())
         try:

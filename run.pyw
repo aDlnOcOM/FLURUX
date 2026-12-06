@@ -52,6 +52,13 @@ def main() -> None:
             return
     sys.path.insert(0, str(root / "src"))
 
+    if len(sys.argv) == 3 and sys.argv[1] == "--flowseal":
+        if not admin or not sys.flags.isolated:
+            raise SystemExit(5)
+        from route_manager.flowseal_install import maintenance
+
+        raise SystemExit(maintenance(sys.argv[2]))
+
     from route_manager.gui import launch
 
     tab = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--tab" else ""

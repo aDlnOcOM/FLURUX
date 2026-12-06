@@ -190,6 +190,7 @@ class DesktopTests(unittest.TestCase):
             return [widget, *(child for part in widget.winfo_children() for child in walk(part))]
 
         self.app.show_zapret()
+        self.app.zapret.pages.select(self.app.zapret.route)
         for size in ("800x590", "1080x690"):
             self.root.geometry(size)
             self.root.update()

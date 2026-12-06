@@ -21,9 +21,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool vpn = argc==2 && operation==L"/system";
     const bool select_tab = argc==3 && (operation==L"/ordinary" || operation==L"/open") &&
         (tab==L"connection" || tab==L"settings" || tab==L"mesh" || tab==L"zapret");
-    if (argc!=1 && !vpn && !select_tab) return ERROR_INVALID_PARAMETER;
+    const bool package = argc==3 && operation==L"/flowseal" &&
+        (tab==L"remove" || (tab.size()==32 && tab.find_first_not_of(L"0123456789abcdef")==std::wstring::npos));
+    if (argc!=1 && !vpn && !select_tab && !package) return ERROR_INVALID_PARAMETER;
     const bool elevated = IsUserAnAdmin() != FALSE;
-    const bool ordinary = elevated && !vpn && (select_tab || !flurux::ordinary_desktop());
+    if (package && !elevated) return ERROR_ELEVATION_REQUIRED;
+    const bool ordinary = elevated && !package && !vpn && (select_tab || !flurux::ordinary_desktop());
     if (vpn || (elevated && !ordinary)) {
         try {
             if (!flurux::admin_tree(root)) throw std::runtime_error("permissions");
@@ -49,7 +52,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetEnvironmentVariableW(L"TK_LIBRARY", (runtime / L"tcl/tk8.6").c_str());
     SetEnvironmentVariableW(L"TCLLIBPATH", nullptr);
     std::wstring args = L"\"" + python.wstring() + L"\" -I -B \"" + entry.wstring() + L"\"";
-    if(!tab.empty())args+=L" --tab "+tab;
+    if(package) args+=L" --flowseal "+tab;
+    else if(!tab.empty())args+=L" --tab "+tab;
+    std::wstring environment;
+    if(package){
+        wchar_t win[MAX_PATH]{};
+        if(!GetWindowsDirectoryW(win,MAX_PATH))return GetLastError();
+        environment=L"PATH="+std::wstring(win)+L"\\System32";environment.push_back(0);
+        environment+=L"SystemRoot="+std::wstring(win);environment.push_back(0);
+        environment+=L"WINDIR="+std::wstring(win);environment.push_back(0);environment.push_back(0);
+    }
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION child{};
     DWORD error = ERROR_SUCCESS;
@@ -58,7 +70,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         error = flurux::ordinary_token(token);
         if (!error) error = flurux::start_ordinary(token.value,python.c_str(),args,root.c_str(),child);
     } else if (!CreateProcessW(python.c_str(), args.data(), nullptr, nullptr, FALSE,
-                               0, nullptr, root.c_str(), &startup, &child)) {
+                               package ? CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW : 0, package ? environment.data() : nullptr, root.c_str(), &startup, &child)) {
         error=GetLastError();
     }
     if (error) {
@@ -69,6 +81,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return error;
     }
     CloseHandle(child.hThread);
+    if(package){
+        WaitForSingleObject(child.hProcess,INFINITE);
+        if(!GetExitCodeProcess(child.hProcess,&error))error=GetLastError();
+    }
     CloseHandle(child.hProcess);
-    return 0;
+    return error;
 }

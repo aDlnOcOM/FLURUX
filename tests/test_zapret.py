@@ -1,7 +1,10 @@
 """Standalone zapret2 settings, bounded package import and GUI lifecycle regressions."""
 
 import hashlib
+import io
+import mmap
 import os
+import struct
 import sys
 import tempfile
 import threading
@@ -14,9 +17,12 @@ from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
+from route_manager import flowseal as feed  # noqa: E402
+from route_manager import flowseal_install as packages  # noqa: E402
 from route_manager import zapret_bundle as bundle  # noqa: E402
 from route_manager.config import MODES, STRATEGIES, Settings, load_settings, zapret_options  # noqa: E402
 from route_manager.gui import App  # noqa: E402
+from route_manager.private_files import current_sid  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402
 
 
@@ -46,33 +52,66 @@ class ZapretTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             archive = root / "upstream.zip"
-            sizes = {"winws2.exe": 3, "lua/library": 2}
-            payload = {"winws2.exe": b"abc", "lua/library": b"de"}
-            hashes = {k: hashlib.sha256(v).hexdigest() for k, v in payload.items()}
             with zipfile.ZipFile(archive, "w") as z:
-                for k, v in payload.items():
-                    z.writestr("bundle/zapret-winws/" + k, v)
-                z.writestr("../../untouched.txt", "unselected")
-                z.writestr("bundle/blockcheck/zapret2/nfq2/winws2.exe", "unused")
+                z.writestr("zapret-discord-youtube-2.0.0/bin/winws2.exe", b"altered")
+            with patch.object(bundle, "_maintenance") as elevate:
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    bundle.install(archive, threading.Event(), lambda _: None)
+                elevate.assert_not_called()
+
+    def test_archive_transfer_matches_protected_receiver(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("zapret-discord-youtube-2.0.0/bin/winws2.exe", b"fixture")
+            raw = path.read_bytes()
+            received = []
+
+            def read_transfer(nonce: str) -> None:
+                with mmap.mmap(
+                    -1,
+                    feed.MAX_ARCHIVE + 4,
+                    tagname="Local\\FLURUX-flow-" + nonce,
+                    access=mmap.ACCESS_READ,
+                ) as packet:
+                    size = struct.unpack("<I", packet.read(4))[0]
+                    received.append(packet.read(size))
+
             with (
-                patch.object(bundle, "SIZES", sizes),
-                patch.object(bundle, "manifest", return_value=hashes),
+                patch.object(feed, "expected_hash", return_value=hashlib.sha256(raw).hexdigest()),
+                patch.object(bundle, "_maintenance", side_effect=read_transfer),
             ):
-                wire = bundle.acquire(archive, threading.Event(), lambda _: None)
-                self.assertEqual(wire, b"\x03\0\0\0abc\x02\0\0\0de")
-                self.assertFalse((root / "untouched.txt").exists())
-                stop = threading.Event()
-                stop.set()
-                with self.assertRaises(InterruptedError):
-                    bundle.acquire(archive, stop, lambda _: None)
-                hashes["winws2.exe"] = "0" * 64
-                with (
-                    patch.object(bundle, "guard_path", return_value=root / "guard"),
-                    patch.object(bundle, "_maintenance") as elevate,
-                ):
-                    with self.assertRaisesRegex(ValueError, "SHA-256"):
-                        bundle.install(archive, threading.Event(), lambda _: None)
-                    elevate.assert_not_called()
+                bundle.install(path, threading.Event(), lambda _: None)
+            self.assertEqual(received, [raw])
+
+    def test_verified_download_is_atomic_and_reuses_cache(self) -> None:
+        payload = b"release-fixture"
+        item = feed.Release("2.0.1", hashlib.sha256(payload).hexdigest(), len(payload))
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            with patch.object(feed, "_open", return_value=io.BytesIO(b"wrong")):
+                with self.assertRaises(ValueError):
+                    feed.download(cache, item, threading.Event(), lambda _: None)
+            self.assertIsNone(feed.cached(cache))
+            self.assertEqual(list(cache.iterdir()), [])
+            with patch.object(feed, "_open", return_value=io.BytesIO(payload)) as fetch:
+                saved = feed.download(cache, item, threading.Event(), lambda _: None)
+                self.assertEqual(
+                    feed.download(cache, item, threading.Event(), lambda _: None), saved
+                )
+                self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(saved.read_bytes(), payload)
+
+    def test_reject_downgrade_and_recover_prior_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "flowseal"
+            sid = current_sid()
+            with patch.object(packages, "PACKAGE_ACL", f"O:{sid}D:P(A;OICI;FA;;;{sid})"):
+                packages.activate(root, {"version.txt": b"2.0.2"}, "2.0.2")
+            root.rename(root.with_name("flowseal.previous"))
+            with self.assertRaisesRegex(ValueError, "новая"):
+                packages.activate(root, {"version.txt": b"2.0.0"}, "2.0.0")
+            self.assertEqual(packages.installed_version(root), "2.0.2")
 
 
 class StandaloneGuiTests(unittest.TestCase):
@@ -82,17 +121,26 @@ class StandaloneGuiTests(unittest.TestCase):
             try:
                 directory = Path(scratch)
                 folder = directory / "FLURUX" / "Security" / "engine"
-                for name in bundle.SIZES:
+                for name in (
+                    "winws2.exe",
+                    "lua/zapret-lib.lua",
+                    "lua/zapret-antidpi.lua",
+                    "WinDivert.dll",
+                    "WinDivert64.sys",
+                    "cygwin1.dll",
+                    "files/quic_initial_www_google_com.bin",
+                ):
                     path = folder / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b"fixture")
                 with (
                     patch("route_manager.config.program_files", return_value=directory),
-                    patch.object(bundle, "engine_folder", return_value=folder),
+                    patch.object(packages, "folder", return_value=folder.parent / "flowseal"),
                 ):
                     app = App(root, directory / "legacy", PROJECT / "run.pyw")
                     root.update()
                     app.show_zapret()
+                    app.zapret._custom_profile()
                     app.port.set("invalid-tor-port")
                     app.zapret.domains.delete("1.0", "end")
                     app.zapret.domains.insert("1.0", "example.org")
@@ -125,7 +173,8 @@ class StandaloneGuiTests(unittest.TestCase):
                         app.events.put(Update("zapret", "done", ""))
                         app._poll()
                         self.assertFalse(app.pending)
-                        self.assertFalse(app.zapret.verify.instate(["disabled"]))
+                        self.assertTrue(app.zapret.verify.instate(["disabled"]))
+                        self.assertFalse(app.zapret.setup.instate(["disabled"]))
             finally:
                 for job in root.tk.call("after", "info"):
                     root.after_cancel(job)

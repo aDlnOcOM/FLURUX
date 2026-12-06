@@ -11,6 +11,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
+from route_manager import flowseal
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
@@ -55,8 +56,8 @@ BRIDGE_LINK = "https://support.torproject.org/ru/tor-browser/circumvention/getti
 MODE_HELP = {
     "zapret": "Прямой доступ по списку доменов. Пакеты обрабатывает локальный winws2.",
     "tor": "Доступ через Tor для приложений с SOCKS5. Можно открыть отдельное окно Edge.",
-    "both": "Обычный браузер использует zapret2. Клиенты SOCKS5 одновременно работают через Tor.",
-    "cascade": "zapret2 обрабатывает TLS к мостам WebTunnel на 443. Затем трафик идёт через Tor.",
+    "both": "Обычный браузер использует Zapret. Клиенты SOCKS5 одновременно работают через Tor.",
+    "cascade": "Zapret обрабатывает TLS к мостам WebTunnel на 443. Затем трафик идёт через Tor.",
 }
 
 
@@ -177,7 +178,7 @@ class App:
         self.journal_page = journal
         self.advanced = AdvancedPanel(tabs, data, admin=admin)
         zapret_page = ttk.Frame(tabs)
-        tabs.add(zapret_page, text="zapret2")
+        tabs.add(zapret_page, text="Zapret")
         self.zapret = ZapretPanel(zapret_page, self, saved)
         self.domains = self.zapret.domains
         if not admin:
@@ -213,7 +214,7 @@ class App:
             current = select_key(MODES, self.mode.get())
             key = {
                 "Каскады": self.advanced.current["kind"],
-                "zapret2": "zapret",
+                "Zapret": "zapret",
                 "Mesh": "mesh",
                 "Настройки": "settings",
                 "Тесты": "diagnostics",
@@ -309,7 +310,7 @@ class App:
         )
         engines = ttk.Frame(overview, style="Hero.TFrame")
         engines.pack(anchor="w")
-        for column, (engine, title) in enumerate((("tor", "Tor"), ("zapret", "zapret2"))):
+        for column, (engine, title) in enumerate((("tor", "Tor"), ("zapret", "Zapret"))):
             box = ttk.Frame(engines, style="Hero.TFrame")
             box.grid(row=0, column=column, sticky="nw", padx=(0, 18))
             ttk.Label(box, text=title, style="Engine.TLabel").pack(anchor="w")
@@ -348,7 +349,7 @@ class App:
         self.stop_button.pack(side="left")
         proxy = ttk.Frame(profile, style="Card.TFrame")
         self.tor_clients = proxy
-        self.zapret_link = ttk.Button(profile, text="Управление zapret2", command=self.show_zapret)
+        self.zapret_link = ttk.Button(profile, text="Управление Zapret", command=self.show_zapret)
         proxy.pack(fill="x", side="bottom", pady=(7, 0))
         ttk.Separator(proxy).pack(fill="x", pady=(0, 6))
         ttk.Label(proxy, text="Клиенты Tor", style="CardMuted.TLabel").pack(anchor="w", pady=(0, 3))
@@ -392,15 +393,15 @@ class App:
     def _settings(self, parent: ttk.Frame) -> None:
         parent.columnconfigure((0, 1), weight=1, uniform="settings")
         parent.rowconfigure(0, weight=1)
-        zapret = self._card(parent, "zapret2", padding=(0, 0, 7, 0))
+        zapret = self._card(parent, "Zapret", padding=(0, 0, 7, 0))
         tor = self._card(parent, "Tor", column=1, padding=(7, 0, 0, 0))
         ttk.Label(
             zapret,
-            text="Установка движка, стратегия, сайты и порты доступны на вкладке zapret2. Эти параметры также используются в комбинированных маршрутах.",
+            text="Установка движка, стратегия, сайты и порты доступны на вкладке Zapret. Эти параметры также используются в комбинированных маршрутах.",
             wraplength=274,
             style="CardMuted.TLabel",
         ).pack(anchor="w", pady=8)
-        ttk.Button(zapret, text="Управление zapret2", command=self.show_zapret).pack(
+        ttk.Button(zapret, text="Управление Zapret", command=self.show_zapret).pack(
             anchor="w", pady=(0, 9)
         )
         ttk.Button(
@@ -540,6 +541,10 @@ class App:
         self.bridge_sets[self.shown_transport] = self.bridges.get("1.0", "end-1c")
         return Settings(
             mode=select_key(MODES, self.mode.get()),
+            flow_profile=self.zapret.selected_profile(),
+            game_filter=select_key(flowseal.GAME, self.zapret.game.get()),
+            youtube_ws=select_key(flowseal.YOUTUBE, self.zapret.youtube.get()),
+            auto_flow="on" if self.zapret.auto.get() else "off",
             winws=self.winws.get().strip(),
             strategy=select_key(STRATEGIES, self.strategy.get()),
             domains=self.domains.get("1.0", "end-1c"),
@@ -599,6 +604,10 @@ class App:
                 self.settings_path,
                 replace(
                     old,
+                    flow_profile=draft.flow_profile,
+                    game_filter=draft.game_filter,
+                    youtube_ws=draft.youtube_ws,
+                    auto_flow=draft.auto_flow,
                     strategy=draft.strategy,
                     domains=draft.domains,
                     exclude_domains=draft.exclude_domains,
@@ -927,7 +936,7 @@ class App:
             self.root.after(100, self._poll)
 
     def _log(self, engine: str, message: str) -> None:
-        name = {"zapret": "zapret2", "tor": "Tor", "check": "Проверка"}.get(engine, "FLURUX")
+        name = {"zapret": "Zapret", "tor": "Tor", "check": "Проверка"}.get(engine, "FLURUX")
         self.journal.configure(state="normal")
         for line in message.splitlines():
             self.journal.insert("end", f"{datetime.now():%H:%M:%S}  {name}  {line}\n")
@@ -960,6 +969,8 @@ class App:
         self.closing = True
         self.check_stop.set()
         self.zapret.cancel.set()
+        self.zapret.update_stop.set()
+        self.zapret.schedule_updates()
         self.diagnostics.cancel.set()
         self.advanced.closing = True
         self.advanced.stop_event.set()
@@ -972,4 +983,5 @@ def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> No
     app = App(root, data, entry, admin=admin)
     if not admin and tab in app.user_tabs:
         app.help.tabs.select(app.user_tabs[tab])  # type: ignore[no-untyped-call]
+    app.zapret.schedule_updates()
     root.mainloop()

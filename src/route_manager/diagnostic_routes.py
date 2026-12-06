@@ -14,6 +14,7 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 from urllib.parse import urlsplit
 
+from route_manager import flowseal, flowseal_install
 from route_manager.benchmark import Benchmark
 from route_manager.config import (
     TRANSPORTS,
@@ -55,13 +56,30 @@ def catalogue(
     if scope == "selected":
         return [
             Case(
-                METHODS[settings.strategy] + " · " + FAMILIES[settings.ip_family],
+                (
+                    "Flowseal · " + flowseal.label(settings.flow_profile)
+                    if settings.flow_profile
+                    else METHODS[settings.strategy]
+                )
+                + " · "
+                + FAMILIES[settings.ip_family],
                 replace(settings, mode="zapret"),
             )
         ]
-    if scope not in ("zapret", "all"):
+    if scope not in ("zapret", "flow", "all"):
         raise ValueError("Выберите маршрут для теста.")
     rows = [Case("Системное подключение")]
+    if scope in ("flow", "all"):
+        profiles_fs = flowseal_install.profile_names(flowseal_install.folder())
+        for profile_id in profiles_fs or (flowseal.STANDARD if scope == "flow" else []):
+            rows.append(
+                Case(
+                    "Flowseal · " + flowseal.label(profile_id),
+                    replace(settings, mode="zapret", flow_profile=profile_id),
+                )
+            )
+        if scope == "flow":
+            return rows
     for preset in PRESETS:
         rows.append(
             Case(
@@ -69,6 +87,7 @@ def catalogue(
                 replace(
                     settings,
                     mode="zapret",
+                    flow_profile="",
                     strategy=preset.method,
                     ip_family=preset.family,
                     tcp_ports=preset.ports,
@@ -116,6 +135,9 @@ def _site_domain(url: str) -> str:
 def _test_address(url: str, cfg: Settings) -> tuple[str, str]:
     """Choose one covered address and pin curl to it when IP filters are in use."""
     uri = urlsplit(url)
+    if cfg.flow_profile:
+        # An upstream profile has independent host, IP and protocol rules. Report end-to-end availability.
+        return ("", "") if uri.scheme in ("https", "http") else ("Требуется HTTP(S).", "")
     port_number = uri.port or 443
     if uri.scheme != "https" or str(port_number) not in port_list(cfg.tcp_ports).split(","):
         return "HTTPS-порт цели отсутствует в фильтре.", ""
@@ -395,6 +417,8 @@ def run_case(
                         family=cfg.ip_family,
                     )
                     row.detail += " · ICMP идёт по системному маршруту. GAME по STUN доступен в системной проверке."
+                    if cfg.flow_profile:
+                        row.detail += " · Измерение при включённом профиле Flowseal. Совпадение пакетов с отдельным правилом не измеряется."
                     if video_reason:
                         row.detail += " · Видеофайл вне фильтра. " + video_reason
                     rows.append(row)

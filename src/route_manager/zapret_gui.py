@@ -6,15 +6,17 @@ import threading
 import tkinter as tk
 import webbrowser
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
+from route_manager import flowseal as feed
+from route_manager import flowseal_install as packages
 from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
-from route_manager.config import STRATEGIES, Settings, parse_domains
+from route_manager.config import STRATEGIES, Settings, load_settings, parse_domains, save_settings
 from route_manager.runtime import Update
-from route_manager.theme import NeonFrame
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -50,11 +52,23 @@ class ZapretPanel(ttk.Frame):
         self.app = app
         self.busy = ""
         self.cancel = threading.Event()
-        self.installed_folder = bundle.engine_folder().is_dir()
-        self.present = (bundle.engine_folder() / "winws2.exe").is_file()
-        self.component = tk.StringVar(
-            value="Движок найден" if self.present else "Требуется установка"
+        self.cache = app.data / "flowseal-updates"
+        self.update_stop = threading.Event()
+        self.checking = False
+        self.clock: str | None = None
+        self.installed = packages.installed_version(packages.folder())
+        self.available = feed.cached(self.cache)
+        self.installed_folder = bool(self.installed)
+        self.present = False
+        self.component = tk.StringVar()
+        self.profile_labels: dict[str, str] = {}
+        self.profile = tk.StringVar()
+        self.game = tk.StringVar(value=feed.GAME.get(saved.game_filter, feed.GAME["off"]))
+        self.youtube = tk.StringVar(
+            value=feed.YOUTUBE.get(saved.youtube_ws, feed.YOUTUBE["ws-disorder"])
         )
+        self.auto = tk.BooleanVar(value=saved.auto_flow != "off")
+        self.update_note = tk.StringVar(value="")
         self.session_state = tk.StringVar(value="Остановлен")
         self.notice = tk.StringVar(
             value="Выберите список адресов или запустите профиль с текущими списками."
@@ -73,7 +87,7 @@ class ZapretPanel(ttk.Frame):
         self.rowconfigure(1, weight=1)
         title = ttk.Frame(self)
         title.grid(row=0, column=0, sticky="ew", pady=(0, 7))
-        ttk.Label(title, text="Только zapret2", style="Section.TLabel").pack(side="left")
+        ttk.Label(title, text="Zapret · Flowseal", style="Section.TLabel").pack(side="left")
         ttk.Label(title, textvariable=self.session_state, style="Meta.TLabel").pack(
             side="left", padx=14
         )
@@ -82,13 +96,15 @@ class ZapretPanel(ttk.Frame):
             text="Журнал",
             command=lambda: app.help.tabs.select(app.journal_page),  # type: ignore[no-untyped-call]
         ).pack(side="right")
-        ttk.Button(title, text="Сравнить 60", command=lambda: app.diagnostics.open("zapret")).pack(
-            side="right", padx=4
-        )
+        ttk.Button(
+            title,
+            text="Сравнить профили",
+            command=lambda: app.diagnostics.open("flow" if self.selected_profile() else "zapret"),
+        ).pack(side="right", padx=4)
         ttk.Button(
             title, text="Тест стратегии", command=lambda: app.diagnostics.open("selected")
         ).pack(side="right")
-        self.pages = named(ttk.Notebook(self), "Управление zapret2")
+        self.pages = named(ttk.Notebook(self), "Управление Zapret")
         self.pages.grid(row=1, column=0, sticky="nsew")
         route = ttk.Frame(self.pages, padding=(7, 5))
         extra = ttk.Frame(self.pages, padding=(7, 5))
@@ -97,10 +113,10 @@ class ZapretPanel(ttk.Frame):
         self.engine = engine
         self.route = route
         for page, label in (
-            (route, "Маршрут"),
-            (library, "Каталог"),
+            (engine, "Управление"),
+            (route, "Списки адресов"),
+            (library, "Каталог FLURUX"),
             (extra, "Порты и сеть"),
-            (engine, "Движок"),
         ):
             self.pages.add(page, text=label)
         library.columnconfigure(0, weight=1)
@@ -208,7 +224,7 @@ class ZapretPanel(ttk.Frame):
             side="left", padx=3
         )
         ttk.Button(files, width=0, text="Добавить базовые", command=self.add_base).pack(side="left")
-        right = app._card(route, "Стратегия", column=1, padding=(4, 0, 0, 0))
+        right = app._card(route, "Свой профиль FLURUX", column=1, padding=(4, 0, 0, 0))
         choice = named(
             ttk.Combobox(
                 right,
@@ -219,6 +235,7 @@ class ZapretPanel(ttk.Frame):
             "Стратегия zapret2",
         )
         choice.pack(fill="x", pady=(8, 3))
+        choice.bind("<<ComboboxSelected>>", self._custom_profile)
         ttk.Label(right, textvariable=self.hint, style="CardMuted.TLabel", wraplength=285).pack(
             anchor="w"
         )
@@ -255,6 +272,7 @@ class ZapretPanel(ttk.Frame):
             ),
             "Набор портов",
         )
+        self.port_chooser = chooser
         chooser.pack(fill="x")
         chooser.bind("<<ComboboxSelected>>", self._port_set)
         ports = app._card(extra, "Порты назначения", column=1, padding=(4, 0, 0, 0))
@@ -262,53 +280,81 @@ class ZapretPanel(ttk.Frame):
             app._caption(ports, label)
             field = named(ttk.Entry(ports, textvariable=var), label)
             field.pack(fill="x")
+            if var is self.tcp:
+                self.tcp_field = field
             if var is self.udp:
                 self.udp_field = field
         ttk.Label(
             ports,
-            text="Обычно достаточно порта 443. Дополнительные порты укажите через запятую.",
+            text="В профилях Flowseal порты задаёт автор стратегии. Для своих портов выберите «Свой профиль FLURUX».",
             style="CardMuted.TLabel",
             wraplength=278,
         ).pack(anchor="w", pady=6)
         self._strategy()
         self.tcp.trace_add("write", self._port_name)
         self.udp.trace_add("write", self._port_name)
-        shell = NeonFrame(engine)
-        shell.pack(fill="both", expand=True)
-        service = ttk.Frame(shell.body, padding=(14, 10))
-        service.pack(fill="both", expand=True)
-        ttk.Label(service, textvariable=self.component, style="Section.TLabel").pack(anchor="w")
+        engine.columnconfigure((0, 1), weight=1, uniform="flowcards")
+        engine.rowconfigure(0, weight=1)
+        params = app._card(engine, "Параметры подключения", column=0, padding=(0, 4, 0, 0))
+        updates = app._card(engine, "Обновления", column=1, padding=(4, 0, 0, 0))
+        self.flow_choices: list[ttk.Combobox] = []
+        for name, var, choices in (
+            ("Стратегия", self.profile, ()),
+            ("Игровой фильтр", self.game, tuple(feed.GAME.values())),
+            ("YouTube WS", self.youtube, tuple(feed.YOUTUBE.values())),
+        ):
+            app._caption(params, name)
+            choice = named(
+                ttk.Combobox(params, textvariable=var, values=choices, state="readonly", width=14),
+                name,
+            )
+            choice.pack(fill="x", pady=(0, 3))
+            if var is self.profile:
+                self.profile_box = choice
+                choice.bind("<<ComboboxSelected>>", self._profile_changed)
+            else:
+                self.flow_choices.append(choice)
+        ttk.Button(
+            params,
+            text="Списки адресов",
+            command=lambda: self.pages.select(self.route),  # type: ignore[no-untyped-call]
+        ).pack(anchor="w", pady=(6, 0))
+        ttk.Label(updates, textvariable=self.component, style="Card.TLabel").pack(anchor="w")
         ttk.Label(
-            service,
-            text="Windows x64 · сборка 6b4375fa · 3,7 МиБ. Для установки FLURUX проверит семь файлов и запросит разрешение Windows.",
-            style="Muted.TLabel",
-            wraplength=570,
-        ).pack(anchor="w", pady=(4, 11))
-        buttons = ttk.Frame(service)
-        buttons.pack(anchor="w")
+            updates, textvariable=self.update_note, style="CardMuted.TLabel", wraplength=258
+        ).pack(anchor="w", pady=(3, 6))
+        ttk.Checkbutton(
+            updates, text="Скачивать автоматически", variable=self.auto, command=self._toggle_auto
+        ).pack(anchor="w")
+        row = ttk.Frame(updates, style="Card.TFrame")
+        row.pack(fill="x", pady=(5, 2))
+        self.check_button = ttk.Button(
+            row,
+            text="Проверить сейчас",
+            command=lambda: self.update_stop.set() if self.checking else self.check_updates(),
+        )
+        self.check_button.pack(side="left")
+        self.offline = ttk.Button(row, text="Из ZIP…", command=self.from_zip)
+        self.offline.pack(side="left", padx=(4, 0))
+        row = ttk.Frame(updates, style="Card.TFrame")
+        row.pack(fill="x", pady=(3, 0))
         self.setup = ttk.Button(
-            buttons, command=lambda: self.operate("install"), style="Primary.TButton"
+            row, command=lambda: self.operate("install"), style="Primary.TButton"
         )
         self.setup.pack(side="left")
-        self.offline = ttk.Button(buttons, text="Из ZIP…", command=self.from_zip)
-        self.offline.pack(side="left", padx=5)
         self.verify = ttk.Button(
-            buttons, text="Проверить файлы", command=lambda: self.operate("verify")
+            row, text="Проверить файлы", command=lambda: self.operate("verify")
         )
-        self.verify.pack(side="left")
-        self.delete = ttk.Button(service, text="Удалить движок…", command=self.remove)
-        self.delete.pack(anchor="w", pady=8)
+        self.verify.pack(side="left", padx=(4, 0))
+        tools = ttk.Frame(updates, style="Card.TFrame")
+        tools.pack(fill="x", pady=4)
+        self.delete = ttk.Button(tools, text="Удалить…", command=self.remove)
+        self.delete.pack(side="left")
         ttk.Button(
-            service, text="Справка по zapret2", command=lambda: app.help.show("zapret")
-        ).pack(anchor="w")
-        ttk.Button(
-            service,
-            text="Скачать ZIP этой версии",
-            command=lambda: webbrowser.open(
-                f"https://github.com/bol-van/zapret-win-bundle/archive/{bundle.REVISION}.zip"
-            ),
-        ).pack(anchor="w", pady=(4, 0))
-        self.cancel_button = ttk.Button(service, text="Отменить загрузку", command=self.cancel.set)
+            tools, text="О выпуске ↗", command=lambda: webbrowser.open(feed.REPO + "/releases")
+        ).pack(side="left", padx=(4, 0))
+        self.cancel_button = ttk.Button(updates, text="Отменить", command=self._cancel_download)
+        self._versions(saved.flow_profile)
         footer = ttk.Frame(self)
         self.footer = footer
         footer.grid(row=2, column=0, sticky="ew", pady=(7, 0))
@@ -328,11 +374,124 @@ class ZapretPanel(ttk.Frame):
 
         self.pages.bind("<<NotebookTabChanged>>", self._page_changed)
 
+    def selected_profile(self) -> str:
+        """Return the official strategy ID, or the existing FLURUX compatibility mode."""
+        return self.profile_labels.get(self.profile.get(), "")
+
+    def _versions(self, selected: str) -> None:
+        self.installed = packages.installed_version(packages.folder())
+        self.installed_folder = packages.folder().is_dir()
+        ids = packages.profile_names(packages.folder()) if self.installed else feed.STANDARD
+        self.profile_labels = {feed.label(i): i for i in ids}
+        self.profile_labels["Свой профиль FLURUX"] = ""
+        self.profile_box.configure(values=tuple(self.profile_labels))
+        self.profile.set(
+            feed.label(selected)
+            if selected in ids
+            else "General"
+            if selected
+            else "Свой профиль FLURUX"
+        )
+        self.available = feed.cached(self.cache)
+        self.component.set(
+            "Установлен Flowseal " + self.installed if self.installed else "Flowseal не установлен"
+        )
+        if self.available:
+            tag = self.available.stem.removeprefix("zapret-discord-youtube-")
+            self.update_note.set(
+                "Скачан выпуск " + tag
+                if self.installed != tag
+                else "ZIP доступен для восстановления"
+            )
+        else:
+            self.update_note.set("Источник · Flowseal на GitHub")
+        self._sync_present()
+
+    def _sync_present(self) -> None:
+        legacy = packages.folder().parent / "engine" / "winws2.exe"
+        self.present = bool(self.installed) or (not self.selected_profile() and legacy.is_file())
+
+        custom = not self.selected_profile()
+        self.port_chooser.configure(state="readonly" if custom else "disabled")
+        self.tcp_field.configure(state="normal" if custom else "disabled")
+        for option in self.flow_choices:
+            option.configure(state="disabled" if custom else "readonly")
+        self._strategy()
+
+    def _profile_changed(self, event: object = None) -> None:
+        self._sync_present()
+        self.notice.set("Нажмите «Сохранить» или примените настройки запуском профиля.")
+        self.app._refresh_controls()
+
+    def _cancel_download(self) -> None:
+        self.cancel.set()
+        self.update_stop.set()
+
+    def _toggle_auto(self) -> None:
+        try:
+            old = load_settings(self.app.settings_path)
+            save_settings(
+                self.app.settings_path, replace(old, auto_flow="on" if self.auto.get() else "off")
+            )
+        except (ValueError, OSError) as exc:
+            self.notice.set(str(exc))
+            self.auto.set(not self.auto.get())
+            return
+        if not self.auto.get():
+            self.update_stop.set()
+        self.schedule_updates()
+
+    def schedule_updates(self) -> None:
+        """Check on ordinary application startup and periodically while it stays open."""
+        if self.clock:
+            self.app.root.after_cancel(self.clock)
+        self.clock = None
+        if self.auto.get() and not self.app.admin and not self.app.closing:
+            self.clock = self.app.root.after(1500, self._tick)
+
+    def _tick(self) -> None:
+        self.clock = None
+        if self.auto.get() and not self.app.closing:
+            self.check_updates()
+            self.clock = self.app.root.after(6 * 60 * 60 * 1000, self._tick)
+
+    def check_updates(self) -> None:
+        """Fetch the latest stable release without interrupting a running connection."""
+        if self.checking or self.busy or self.app.admin or self.app.closing:
+            return
+        self.checking = True
+        self.update_stop.clear()
+        self.update_note.set("Проверяем выпуски на GitHub…")
+        self.app._refresh_controls()
+
+        def work() -> None:
+            def progress(note: str) -> None:
+                self.app.events.put(Update("zapret", "component-feed-progress", note))
+
+            try:
+                item = feed.release()
+                if not self.installed or feed.version(item.tag) > feed.version(self.installed):
+                    feed.download(self.cache, item, self.update_stop, progress)
+                    note = f"Выпуск {item.tag} скачан. Можно установить."
+                else:
+                    note = "Установлена актуальная версия " + self.installed
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                note = "Проверка обновлений: " + str(exc)
+            self.app.events.put(Update("zapret", "component-feed-done", note))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _custom_profile(self, event: object = None) -> None:
+        self.profile.set("Свой профиль FLURUX")
+        self._profile_changed()
+
     def _apply_preset(self, event: object = None, *, test: bool = False) -> None:
         selected = self.catalog.selection()
         if not selected:
             self.notice.set("Выберите строку в каталоге.")
             return
+        self.profile.set("Свой профиль FLURUX")
+        self._profile_changed()
         preset = PRESETS[int(selected[0])]
         self.app.strategy.set(STRATEGIES[preset.method])
         self.family.set(FAMILIES[preset.family])
@@ -346,9 +505,9 @@ class ZapretPanel(ttk.Frame):
 
     def _page_changed(self, event: object = None) -> None:
         if self.pages.select() == str(self.engine):  # type: ignore[no-untyped-call]
-            self.footer.grid_remove()
+            self.component_link.pack_forget()
         else:
-            self.footer.grid()
+            self.component_link.pack(side="right")
 
     def _port_set(self, event: object = None) -> None:
         ports = PORT_SETS.get(self.port_profile.get())
@@ -369,7 +528,8 @@ class ZapretPanel(ttk.Frame):
         if hasattr(self, "udp_field"):
             self.udp_field.state(
                 ["!disabled"]
-                if self.app.strategy.get() in [STRATEGIES[k] for k in QUIC_METHODS]
+                if not self.selected_profile()
+                and self.app.strategy.get() in [STRATEGIES[k] for k in QUIC_METHODS]
                 else ["disabled"]
             )
 
@@ -381,7 +541,8 @@ class ZapretPanel(ttk.Frame):
         """Choose the next step for the current component and session state."""
         if not self.present:
             self.show_engine()
-            self.operate("install")
+            if not self.checking:
+                self.operate("install")
         else:
             self.app.start_zapret()
 
@@ -487,6 +648,7 @@ class ZapretPanel(ttk.Frame):
             self.app.admin
             or self.app.closing
             or self.busy
+            or self.checking
             or self.app.pending
             or self.app.downloading
             or self.app.diagnostics.busy
@@ -511,7 +673,18 @@ class ZapretPanel(ttk.Frame):
         def worker() -> None:
             try:
                 if action == "install":
-                    bundle.install(source, self.cancel, progress)
+                    local = source or feed.cached(self.cache)
+                    if (
+                        not source
+                        and local
+                        and self.installed
+                        and feed.version(local.stem.removeprefix("zapret-discord-youtube-"))
+                        < feed.version(self.installed)
+                    ):
+                        local = None
+                    if local is None:
+                        local = feed.download(self.cache, feed.release(), self.cancel, progress)
+                    bundle.install(local, self.cancel, progress)
                 elif action == "verify":
                     bundle.verify_installed()
                 else:
@@ -520,7 +693,7 @@ class ZapretPanel(ttk.Frame):
                     "zapret",
                     "component-ok",
                     {
-                        "install": "Движок готов. Укажите сайты и нажмите «Запустить zapret2».",
+                        "install": "Движок готов. Укажите сайты и нажмите «Запустить Zapret».",
                         "verify": "Проверка завершена. Файлы совпадают с комплектом FLURUX.",
                         "remove": "Движок удалён. Списки сайтов сохранены.",
                     }[action],
@@ -545,23 +718,20 @@ class ZapretPanel(ttk.Frame):
 
     def update_job(self, event: Update) -> None:
         """Apply progress or completion for the active maintenance operation."""
+        if event.kind.startswith("component-feed-"):
+            self.update_note.set(event.message)
+            if event.kind == "component-feed-done":
+                self.checking = False
+                self.available = feed.cached(self.cache)
+                self.app._refresh_controls()
+            return
         self.notice.set(event.message)
         if event.kind == "component-progress":
             if event.message.startswith("Подтвердите"):
                 self.cancel_button.pack_forget()
             return
         self.cancel_button.pack_forget()
-        if event.kind == "component-ok" and self.busy == "install":
-            self.pages.select(self.route)  # type: ignore[no-untyped-call]
-            self.editors[self.list_name.get()].focus_set()
-        self.installed_folder = bundle.engine_folder().is_dir()
-        self.present = (bundle.engine_folder() / "winws2.exe").is_file()
-        ok = event.kind == "component-ok"
-        self.component.set(
-            ("Движок проверен" if ok else "Проверить движок")
-            if self.present
-            else "Требуется установка"
-        )
+        self._versions(self.selected_profile())
         self.busy = ""
         self.app._log("zapret", event.message)
         self.app._refresh_controls()
@@ -574,15 +744,28 @@ class ZapretPanel(ttk.Frame):
         stopping = app.session is not None and app.session.stop.is_set()
         locked = bool(self.busy) or app.closing or app.admin or app.diagnostics.busy
         self.session_state.set(str(app.status["zapret"].cget("text")))
-        self.setup.configure(text="Восстановить движок" if self.present else "Установить движок")
+        newer = self.available and (
+            not self.installed
+            or feed.version(self.available.stem.removeprefix("zapret-discord-youtube-"))
+            > feed.version(self.installed)
+        )
+        self.setup.configure(
+            text="Установить" if not self.installed else "Обновить" if newer else "Восстановить"
+        )
+        self.check_button.configure(
+            text="Отменить загрузку" if self.checking else "Проверить сейчас",
+            state="disabled" if self.busy or app.closing else "normal",
+        )
         self.run.configure(
             text="Перезапустить"
             if pure
-            else "Запустить zapret2"
+            else "Запустить Zapret"
             if self.present
-            else "Установить движок",
+            else "Установить Flowseal",
             state="normal"
-            if not locked and (not active or (pure and not stopping))
+            if not locked
+            and (self.present or not self.checking)
+            and (not active or (pure and not stopping))
             else "disabled",
         )
         self.stop.configure(state="normal" if pure and not stopping and not locked else "disabled")
@@ -594,6 +777,7 @@ class ZapretPanel(ttk.Frame):
         for button in (self.setup, self.offline, self.verify, self.delete):
             enabled = (
                 not locked
+                and not self.checking
                 and not active
                 and (self.installed_folder or button in (self.setup, self.offline))
             )

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from route_manager import flowseal
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
 from route_manager.zapret_lists import (
@@ -21,10 +22,10 @@ from route_manager.zapret_lists import (
 from route_manager.zapret_presets import FAMILIES, METHODS, QUIC_METHODS
 
 MODES = {
-    "zapret": "Только zapret2",
+    "zapret": "Только Zapret",
     "tor": "Tor",
-    "both": "zapret2 + Tor",
-    "cascade": "WebTunnel через zapret2",
+    "both": "Zapret + Tor",
+    "cascade": "WebTunnel через Zapret",
 }
 STRATEGIES = METHODS
 TRANSPORTS = {
@@ -42,6 +43,10 @@ class Settings:
     """User configuration stored beside the application."""
 
     mode: str = "tor"
+    flow_profile: str = ""
+    game_filter: str = "off"
+    youtube_ws: str = "ws-disorder"
+    auto_flow: str = "on"
     winws: str = ""
     strategy: str = "split"
     domains: str = ""
@@ -97,6 +102,7 @@ def load_settings(path: Path) -> Settings:
     """Read saved strings and fill missing fields from defaults."""
     if not path.exists():
         return Settings(
+            flow_profile="general",
             domains="\n".join(BASE_DOMAINS),
             exclude_domains="\n".join(BASE_EXCLUDED_DOMAINS),
             ips="\n".join(BASE_IPS),
@@ -290,7 +296,13 @@ def zapret_options(
     excluded = parse_domains(settings.exclude_domains)
     ips = parse_ips(settings.ips)
     validate_size((domains, excluded, ips, parse_ips(settings.exclude_ips)))
-    if not domains and not ips and require_domains:
+    if settings.flow_profile and (
+        not re.fullmatch("[a-z0-9-]{1,48}", settings.flow_profile)
+        or settings.game_filter not in flowseal.GAME
+        or settings.youtube_ws not in flowseal.YOUTUBE
+    ):
+        raise ValueError("Выберите профиль Flowseal и режимы из списка.")
+    if not domains and not ips and require_domains and not settings.flow_profile:
         raise ValueError("Добавьте хотя бы один сайт, IP или сеть CIDR.")
     excluded_set = set(excluded)
 
@@ -298,23 +310,44 @@ def zapret_options(
         labels = name.split(".")
         return any(".".join(labels[i:]) in excluded_set for i in range(len(labels)))
 
-    tcp = port_list(settings.tcp_ports)
-    udp = port_list(settings.udp_ports) if settings.strategy in QUIC_METHODS else "443"
+    tcp = "443" if settings.flow_profile else port_list(settings.tcp_ports)
+    udp = (
+        port_list(settings.udp_ports)
+        if not settings.flow_profile and settings.strategy in QUIC_METHODS
+        else "443"
+    )
     if bridges and ("443" not in tcp.split(",") or any(skipped(b) for b in bridges)):
         raise ValueError(
             "Для WebTunnel включите TCP-порт 443 и уберите домены мостов из исключений."
         )
-    if domains and not ips and all(skipped(d) for d in domains):
+    if not settings.flow_profile and domains and not ips and all(skipped(d) for d in domains):
         raise ValueError("Исключения охватывают все выбранные сайты.")
     return domains, excluded, tcp, udp
 
 
 def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> ZapretConfig:
     """Validate the selected winws2 bundle and the list of destinations."""
-    exe = program_files() / "FLURUX" / "Security" / "engine" / "winws2.exe"
-    if not exe.is_file():
-        raise ValueError("Откройте вкладку «zapret2» и нажмите «Установить движок».")
+    security = program_files() / "FLURUX" / "Security"
+    package = security / "flowseal"
+    modern = package.is_dir()
+    exe = package / "bin" / "winws2.exe" if modern else security / "engine" / "winws2.exe"
     domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
+    if not exe.is_file() or (settings.flow_profile and not modern):
+        raise ValueError("Откройте «Zapret → Управление» и установите пакет Flowseal.")
+    if settings.flow_profile:
+        if not (package / "profiles" / (settings.flow_profile + ".txt")).is_file():
+            raise ValueError("Профиль отсутствует в установленном выпуске. Выберите другой.")
+        return ZapretConfig(
+            exe,
+            "fs-" + settings.flow_profile,
+            domains,
+            excluded,
+            settings.game_filter,
+            settings.youtube_ws,
+            settings.ip_family,
+            parse_ips(settings.ips),
+            parse_ips(settings.exclude_ips),
+        )
     required = [
         "lua/zapret-lib.lua",
         "lua/zapret-antidpi.lua",
@@ -324,6 +357,11 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
     ]
     if settings.strategy in QUIC_METHODS:
         required.append("files/quic_initial_www_google_com.bin")
+    if modern:
+        required = [
+            ("../" + item if item.startswith("lua/") else item.removeprefix("files/"))
+            for item in required
+        ]
     missing = [item for item in required if not (exe.parent / item).is_file()]
     if missing:
         raise ValueError("Распакуйте сборку zapret целиком. Не найдены: " + ", ".join(missing))
