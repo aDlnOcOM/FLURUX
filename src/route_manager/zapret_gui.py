@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING
 
 from route_manager import flowseal as feed
 from route_manager import flowseal_install as packages
+from route_manager import game_chat
 from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
 from route_manager.config import STRATEGIES, Settings, load_settings, parse_domains, save_settings
+from route_manager.game_chat_gui import ChatPanel
 from route_manager.runtime import Update
 from route_manager.task_gui import TaskPanel
 from route_manager.task_policy import IPSETS, TASK_LABEL, TASK_MODE
@@ -89,7 +91,8 @@ class ZapretPanel(ttk.Frame):
         self.rowconfigure(1, weight=1)
         title = ttk.Frame(self)
         title.grid(row=0, column=0, sticky="ew", pady=(0, 7))
-        ttk.Label(title, text="Zapret · Flowseal", style="Section.TLabel").pack(side="left")
+        self.heading = tk.StringVar(value="Zapret · Flowseal")
+        ttk.Label(title, textvariable=self.heading, style="Section.TLabel").pack(side="left")
         ttk.Label(title, textvariable=self.session_state, style="Meta.TLabel").pack(
             side="left", padx=14
         )
@@ -102,7 +105,9 @@ class ZapretPanel(ttk.Frame):
             title,
             text="Сравнить профили",
             command=lambda: app.diagnostics.open(
-                "tasks"
+                "chat"
+                if self.selected_profile() == game_chat.MODE
+                else "tasks"
                 if self.selected_profile() == TASK_MODE
                 else "flow"
                 if self.selected_profile()
@@ -119,11 +124,13 @@ class ZapretPanel(ttk.Frame):
         engine = ttk.Frame(self.pages, padding=(7, 5))
         library = ttk.Frame(self.pages, padding=(7, 5))
         self.tasks = TaskPanel(self.pages, self, saved)
+        self.chat = ChatPanel(self.pages, self, saved)
         self.engine = engine
         self.route = route
         for page, label in (
             (engine, "Управление"),
             (self.tasks, "Zapret FLURUX"),
+            (self.chat, "Игровой чат"),
             (route, "Списки адресов"),
             (library, "Каталог FLURUX"),
             (extra, "Порты и сеть"),
@@ -396,6 +403,8 @@ class ZapretPanel(ttk.Frame):
         feedback.bind("<Configure>", lambda e: feedback.configure(wraplength=max(180, e.width - 4)))
 
         self.pages.bind("<<NotebookTabChanged>>", self._page_changed)
+        if saved.flow_profile in (game_chat.MODE, TASK_MODE):
+            self.show_setup_for_profile()
 
     def selected_profile(self) -> str:
         """Return the official strategy ID, or the existing FLURUX compatibility mode."""
@@ -412,9 +421,12 @@ class ZapretPanel(ttk.Frame):
         self.profile_labels = {feed.label(i): i for i in ids}
         self.profile_labels["Свой профиль FLURUX"] = ""
         self.profile_labels[TASK_LABEL] = TASK_MODE
+        self.profile_labels[game_chat.LABEL] = game_chat.MODE
         self.profile_box.configure(values=tuple(self.profile_labels))
         self.profile.set(
-            TASK_LABEL
+            game_chat.LABEL
+            if selected == game_chat.MODE
+            else TASK_LABEL
             if selected == TASK_MODE
             else feed.label(selected)
             if selected in ids
@@ -439,20 +451,31 @@ class ZapretPanel(ttk.Frame):
 
     def _sync_present(self) -> None:
         legacy = packages.folder().parent / "engine" / "winws2.exe"
-        self.present = bool(self.installed) or (not self.selected_profile() and legacy.is_file())
+        profile = self.selected_profile()
+        chat = profile == game_chat.MODE
+        self.heading.set(
+            game_chat.LABEL if chat else TASK_LABEL if profile == TASK_MODE else "Zapret · Flowseal"
+        )
+        self.present = (
+            packages.chat_ready(packages.chat_base(legacy.parent.parent))
+            if self.pinned_profile()
+            else bool(self.installed) or (not profile and legacy.is_file())
+        )
 
         custom = self.selected_profile() in ("", TASK_MODE)
-        self.ipset_box.configure(state="disabled" if custom else "readonly")
+        self.ipset_box.configure(state="disabled" if custom or chat else "readonly")
         self.port_chooser.configure(state="readonly" if custom else "disabled")
         self.tcp_field.configure(state="normal" if custom else "disabled")
         for option in self.flow_choices:
-            option.configure(state="disabled" if custom else "readonly")
+            option.configure(state="disabled" if custom or chat else "readonly")
         self._strategy()
 
     def _profile_changed(self, event: object = None) -> None:
         self._sync_present()
         if self.selected_profile() == TASK_MODE:
             self.pages.select(self.tasks)  # type: ignore[no-untyped-call]
+        elif self.selected_profile() == game_chat.MODE:
+            self.pages.select(self.chat)  # type: ignore[no-untyped-call]
         self.notice.set("Нажмите «Сохранить» или примените настройки запуском профиля.")
         self.app._refresh_controls()
 
@@ -539,7 +562,16 @@ class ZapretPanel(ttk.Frame):
     def _page_changed(self, event: object = None) -> None:
         if self.pages.select() == str(self.tasks):  # type: ignore[no-untyped-call]
             self.tasks.activate()
-        if self.pages.select() == str(self.engine):  # type: ignore[no-untyped-call]
+        elif self.pages.select() == str(self.chat):  # type: ignore[no-untyped-call]
+            if self.selected_profile() != game_chat.MODE:
+                self.profile.set(game_chat.LABEL)
+                self._sync_present()
+                self.notice.set(
+                    "Укажите адреса серверов чата. Игровые серверы можно добавить в «Напрямую»."
+                )
+                self.app._refresh_controls()
+            self.chat.refresh_page()
+        if self.pages.select() in (str(self.engine), str(self.chat), str(self.tasks)):  # type: ignore[no-untyped-call]
             self.component_link.pack_forget()
         else:
             self.component_link.pack(side="right")
@@ -572,9 +604,37 @@ class ZapretPanel(ttk.Frame):
         """Open the component management page."""
         self.pages.select(self.engine)  # type: ignore[no-untyped-call]
 
+    def show_setup_for_profile(self) -> None:
+        """Open the installation controls belonging to the selected profile."""
+        if self.pinned_profile():
+            page = self.tasks if self.selected_profile() == TASK_MODE else self.chat
+            self.pages.select(page)  # type: ignore[no-untyped-call]
+        else:
+            self.show_engine()
+
+    def pinned_profile(self) -> bool:
+        """Return whether the selected mode requires the exact FLURUX base."""
+        return self.selected_profile() in (game_chat.MODE, TASK_MODE)
+
+    def base_menu(self, parent: ttk.Frame) -> ttk.Menubutton:
+        """Build the common maintenance menu for the pinned runtime."""
+        button = ttk.Menubutton(parent, text="База 2.0.0")
+        menu = tk.Menu(button, tearoff=False)
+        menu.add_command(label="Проверить файлы", command=lambda: self.operate("verify-base"))
+        menu.add_command(
+            label="Установить или восстановить", command=lambda: self.operate("install-chat")
+        )
+        menu.add_command(label="Установить из ZIP…", command=lambda: self.from_zip(pinned=True))
+        menu.add_command(label="Удалить отдельную базу…", command=self.remove_chat)
+        button.configure(menu=menu)
+        return button
+
     def primary(self) -> None:
         """Choose the next step for the current component and session state."""
         if not self.present:
+            if self.pinned_profile():
+                self.operate("install-chat")
+                return
             self.show_engine()
             if not self.checking:
                 self.operate("install")
@@ -660,13 +720,24 @@ class ZapretPanel(ttk.Frame):
             self.app.target.set(sites[0])
         self.app.check(False)
 
-    def from_zip(self) -> None:
+    def from_zip(self, *, pinned: bool = False) -> None:
         """Select an offline copy of the Windows bundle."""
         path = filedialog.askopenfilename(
             parent=self, title="Выберите ZIP сборки zapret2", filetypes=[("ZIP-архив", "*.zip")]
         )
         if path:
-            self.operate("install", Path(path))
+            self.operate("install-chat" if pinned else "install", Path(path))
+
+    def remove_chat(self) -> None:
+        """Confirm removal of just the dedicated game-chat runtime."""
+        if not packages.folder().with_name("flowseal-2.0.0").is_dir():
+            self.notice.set("Отдельная база не установлена.")
+        elif messagebox.askyesno(
+            "База Flowseal 2.0.0",
+            "Удалить отдельную базу 2.0.0 для режимов «По задачам» и «Игровой чат»? Сохранённые профили останутся доступны.",
+            parent=self,
+        ):
+            self.operate("remove-chat")
 
     def remove(self) -> None:
         """Confirm removal of the machine-wide engine files."""
@@ -698,15 +769,18 @@ class ZapretPanel(ttk.Frame):
         ):
             return
         self.busy = action
-        if action == "install":
+        if action in ("install", "install-chat"):
             self.cancel_button.pack(anchor="w", pady=(4, 0))
         self.cancel.clear()
         self.notice.set(
             {
                 "install": "Подготовка установки…",
+                "install-chat": "Подготовка базы Flowseal 2.0.0…",
+                "verify-base": "Проверяем файлы базы Flowseal 2.0.0…",
                 "rollback": "Подтвердите возврат к предыдущей версии в окне Windows.",
                 "verify": "Проверяем файлы движка…",
                 "remove": "Подтвердите удаление в окне Windows.",
+                "remove-chat": "Подтвердите удаление отдельной базы 2.0.0 в окне Windows.",
             }[action]
         )
         self.app._refresh_controls()
@@ -716,7 +790,11 @@ class ZapretPanel(ttk.Frame):
 
         def worker() -> None:
             try:
-                if action == "install":
+                if action == "install-chat":
+                    release = feed.Release("2.0.0", feed.BASE_HASH, 1795254)
+                    pinned = source or feed.download(self.cache, release, self.cancel, progress)
+                    bundle.install(pinned, self.cancel, progress, pinned_chat=True)
+                elif action == "install":
                     local = source or feed.cached(self.cache)
                     if (
                         not source
@@ -729,8 +807,10 @@ class ZapretPanel(ttk.Frame):
                     if local is None:
                         local = feed.download(self.cache, feed.release(), self.cancel, progress)
                     bundle.install(local, self.cancel, progress)
-                elif action == "verify":
-                    bundle.verify_installed()
+                elif action == "remove-chat":
+                    bundle.remove(pinned_chat=True)
+                elif action in ("verify", "verify-base"):
+                    bundle.verify_installed(pinned=action == "verify-base")
                 elif action == "rollback":
                     bundle.rollback()
                 else:
@@ -740,9 +820,12 @@ class ZapretPanel(ttk.Frame):
                     "component-ok",
                     {
                         "install": "Движок готов. Укажите сайты и нажмите «Запустить Zapret».",
+                        "install-chat": "База 2.0.0 готова. Можно запускать профиль.",
+                        "verify-base": "Файлы базы совпадают с выпуском Flowseal 2.0.0.",
                         "verify": "Проверка завершена. Файлы совпадают с комплектом FLURUX.",
                         "rollback": "Предыдущий пакет восстановлен.",
                         "remove": "Движок удалён. Списки сайтов сохранены.",
+                        "remove-chat": "Отдельная база Flowseal 2.0.0 удалена.",
                     }[action],
                 )
             except (
@@ -808,6 +891,8 @@ class ZapretPanel(ttk.Frame):
             if pure
             else "Запустить Zapret"
             if self.present
+            else "Установить базу 2.0.0"
+            if self.pinned_profile()
             else "Установить Flowseal",
             state="normal"
             if not locked
@@ -828,6 +913,8 @@ class ZapretPanel(ttk.Frame):
             if not locked and not active and not self.checking and self.has_backup
             else "disabled"
         )
+        for menu in (self.chat.base_menu, self.tasks.base_menu):
+            menu.configure(state="disabled" if locked or active or self.checking else "normal")
         for button in (self.setup, self.offline, self.verify, self.delete):
             enabled = (
                 not locked

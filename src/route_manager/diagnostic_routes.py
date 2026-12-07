@@ -14,7 +14,7 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 from urllib.parse import urlsplit
 
-from route_manager import flowseal, flowseal_install
+from route_manager import flowseal, flowseal_install, game_chat
 from route_manager.benchmark import Benchmark
 from route_manager.config import (
     TRANSPORTS,
@@ -26,7 +26,17 @@ from route_manager.config import (
     prepare_zapret,
     webtunnel_domains,
 )
-from route_manager.diagnostics import Result, Targets, cancelled, measure, output, stun
+from route_manager.diagnostics import (
+    MEDIA_TYPES,
+    Result,
+    Targets,
+    cancelled,
+    http3_available,
+    http_sample,
+    measure,
+    output,
+    stun,
+)
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, start_route
 from route_manager.runtime import Session, Update
@@ -48,6 +58,7 @@ class Case:
     checks: TaskChecks | None = None
     saved_lists: bool = False
     family: str = "both"
+    compare_chat: bool = False
 
 
 def catalogue(
@@ -73,6 +84,15 @@ def catalogue(
             if scope == "tasks"
             else [row]
         )
+    if scope == "chat" or (scope == "selected" and settings.flow_profile == game_chat.MODE):
+        return [
+            Case(
+                game_chat.LABEL,
+                replace(settings, mode="zapret", flow_profile=game_chat.MODE),
+                saved_lists=True,
+                compare_chat=scope == "chat",
+            )
+        ]
     if scope == "system":
         return [Case("Системное подключение")]
     if scope == "profile" and current is not None:
@@ -144,8 +164,11 @@ def catalogue(
                 rows.append(
                     Case(title, skip="Сохраните профиль этой стратегии во вкладке «Каскады».")
                 )
-    if scope == "all" and settings.flow_profile == TASK_MODE:
-        rows.extend(catalogue(settings, profiles, "selected"))
+        rows.extend(catalogue(replace(settings, flow_profile=game_chat.MODE), [], "selected"))
+        try:
+            rows.extend(catalogue(replace(settings, flow_profile=TASK_MODE), [], "selected"))
+        except ValueError as exc:
+            rows.append(Case(TASK_LABEL, skip=f"Проверьте параметры на вкладке «Проверки». {exc}"))
     return rows
 
 
@@ -386,6 +409,176 @@ def _profile_test(case: Case, p: Obj, t: Targets, stop: threading.Event) -> Resu
     )
 
 
+def _chat_results(
+    case: Case,
+    cfg: Settings,
+    targets: Targets,
+    stop: threading.Event,
+    cache: Path,
+    entry: Path,
+    admin: bool,
+) -> list[Result]:
+    policy = cfg.chat_policy()
+
+    def covered(host: str, port: int, protocol: str, rule: game_chat.ChannelRule) -> str:
+        if not host or not rule.accepts(port):
+            return ""
+        stream = protocol == "TCP"
+        try:
+            infos = socket.getaddrinfo(
+                host, port, type=socket.SOCK_STREAM if stream else socket.SOCK_DGRAM
+            )
+        except socket.gaierror:
+            return ""
+        name = host if "." in host and ":" not in host else ""
+        for info in infos:
+            address = str(info[4][0])
+            if policy.route(address, protocol, str(port), name) == rule.channel:
+                return address
+        return ""
+
+    rows: list[Result] = []
+    probes: list[tuple[game_chat.ChannelRule, str, str]] = []
+    for rule in policy.rules:
+        proto, channel = rule.protocol, rule.channel
+        label = f"{game_chat.CHANNEL_LABELS[channel]} · {proto}"
+        raw = targets.video if channel == "media" else targets.web
+        if proto == "UDP":
+            peer = covered(targets.udp_host, targets.udp_port, "Discord/STUN", rule)
+        else:
+            uri = urlsplit(raw)
+            peer = (
+                covered(
+                    uri.hostname or "",
+                    uri.port or (443 if uri.scheme == "https" else 80),
+                    proto,
+                    rule,
+                )
+                if raw and (proto != "QUIC" or uri.scheme == "https")
+                else ""
+            )
+        if not peer:
+            target = (
+                "STUN-сервер"
+                if proto == "UDP"
+                else "HTTPS-ссылку на медиафайл"
+                if channel == "media"
+                else "URL сервера"
+            )
+            rows.append(
+                Result(
+                    label,
+                    status="Нужна цель",
+                    detail=f"Укажите {target} с адресом и портом из правила.",
+                )
+            )
+        elif proto == "QUIC" and not http3_available():
+            rows.append(
+                Result(
+                    label,
+                    status="Не измерено",
+                    detail="Системный curl не поддерживает HTTP/3. Этот тест требует HTTP/3-сервера.",
+                )
+            )
+        else:
+            probes.append((rule, peer, raw))
+    if not probes and cfg.mode != "both":
+        return rows
+    if admin:
+        return [*rows, Result(case.name, status="Нужно обычное окно")]
+
+    def probe(title: str) -> None:
+        for rule, peer, raw in probes:
+            cancelled(stop)
+            proto, channel = rule.protocol, rule.channel
+            label = title + " · " + game_chat.CHANNEL_LABELS[channel].lower() + " · " + proto
+            try:
+                if proto == "UDP":
+                    ms, jitter, loss = stun(replace(targets, udp_host=peer), stop)
+                    rows.append(
+                        Result(
+                            label,
+                            "UDP",
+                            "Успешно" if loss == 0 else "Потери",
+                            ms,
+                            "UDP",
+                            udp_ms=ms,
+                            jitter=jitter,
+                            loss=loss,
+                            detail=f"Проверка STUN · {peer} · порт {targets.udp_port}. Звук проверяется в игре или Discord.",
+                        )
+                    )
+                elif proto == "TCP" and channel != "media":
+                    rows.append(
+                        measure(
+                            label,
+                            "TCP",
+                            replace(targets, video=""),
+                            stop,
+                            web_ip=peer,
+                            follow=False,
+                            udp=False,
+                        )
+                    )
+                else:
+                    status, ttfb, speed, version = http_sample(
+                        raw,
+                        None,
+                        stop,
+                        video=channel == "media",
+                        content_types=MEDIA_TYPES if channel == "media" else (),
+                        quic=proto == "QUIC",
+                        address=peer,
+                        follow=False,
+                    )
+                    passed = 200 <= status < 300 and (
+                        proto != "QUIC" or version.startswith("HTTP/3")
+                    )
+                    rows.append(
+                        Result(
+                            label,
+                            proto,
+                            "Успешно" if passed else "Не подтверждено",
+                            http=status,
+                            ttfb_ms=ttfb,
+                            mbps=speed,
+                            detail=f"{version} · {peer} · {raw}",
+                        )
+                    )
+            except InterruptedError:
+                raise
+            except OSError as exc:
+                rows.append(Result(label, proto, "Ошибка", detail=str(exc)))
+
+    if case.compare_chat:
+        probe("Прямое подключение")
+        cancelled(stop)
+    with ExitStack() as stack:
+        try:
+            alive = (
+                None if case.active else stack.enter_context(basic_session(cfg, cache, entry, stop))
+            )
+        except InterruptedError:
+            raise
+        except (ValueError, OSError) as exc:
+            return [*rows, Result(case.name, status="Движок не запущен", detail=str(exc))]
+        probe(case.name)
+        if cfg.mode == "both":
+            rows.append(
+                measure(
+                    case.name + " · SOCKS",
+                    "Tor SOCKS5",
+                    targets,
+                    stop,
+                    socks=int(cfg.socks_port),
+                    udp=False,
+                )
+            )
+        if alive:
+            alive()
+    return rows
+
+
 def run_case(
     case: Case,
     targets: Targets,
@@ -400,6 +593,12 @@ def run_case(
     cancelled(stop)
     if case.skip:
         return [Result(case.name, status="Нужен профиль", detail=case.skip)]
+    if (
+        case.base
+        and case.base.flow_profile == game_chat.MODE
+        and case.base.mode in ("zapret", "both")
+    ):
+        return _chat_results(case, case.base, targets, stop, cache, entry, admin)
     if case.checks is not None:
         opts = case.checks
         if case.base is None:

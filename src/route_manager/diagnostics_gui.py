@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 SCOPES = {
     "system": "Системное подключение",
+    "chat": "Сравнить игровой чат с прямым",
     "tasks": "Сравнить Zapret FLURUX с прямым",
     "tasks_live": "Проверить работающий Zapret FLURUX",
     "active": "Активный маршрут",
@@ -214,6 +215,10 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings.flow_profile == settings.flow_profile
                     and app.running_settings.flow_ipset == settings.flow_ipset
                     and app.running_settings.task_rules == settings.task_rules
+                    and all(
+                        getattr(app.running_settings, key) == getattr(settings, key)
+                        for key in app.zapret.chat.values()
+                    )
                     and app.running_settings.game_filter == settings.game_filter
                     and app.running_settings.youtube_ws == settings.youtube_ws
                     and app.running_settings.tcp_ports == settings.tcp_ports
@@ -262,12 +267,15 @@ class DiagnosticsPanel(ttk.Frame):
         except (OSError, ValueError) as exc:
             self.summary.set(str(exc))
             return
-        if scope in ("all", "zapret", "flow", "selected", "profile", "tasks"):
+        if scope in ("all", "zapret", "flow", "selected", "profile", "tasks", "chat"):
             msg = f"В плане проверок: {len(cases)}. FLURUX временно запустит подходящие маршруты и остановит их после замеров. Для zapret2 Windows запросит разрешение. Для каждой строки загружается до 1 МиБ видеопробы, если задан файл. Продолжить?"
-            if any(c.checks for c in cases):
+            if scope != "all" and any(c.checks for c in cases):
                 msg = f"Маршрутов в плане: {len(cases)}. FLURUX выполнит выбранные проверки. Временный сеанс потребует разрешения Windows и завершится после измерений. Продолжить?"
+            if scope == "chat":
+                msg = "Проверить совпадающие IP и порты сначала напрямую, затем с правилами игрового чата? Windows запросит разрешение на временный сеанс."
             if not messagebox.askokcancel("Проверка маршрутов", msg, parent=self):
                 return
+        self.report_scope = scope
         self.task_report = next((c.checks for c in cases if c.checks is not None), None)
         self.targets = targets
         self.stamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -400,7 +408,7 @@ class DiagnosticsPanel(ttk.Frame):
         self.summary.set(
             f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)} · в карточках указано, сколько маршрутов подошло из оценённых"
         )
-        if self.task_report and not self.cancel.is_set():
+        if self.task_report and self.report_scope != "all" and not self.cancel.is_set():
             self.summary.set(comparison_summary(rows, self.task_report))
         if rows and not self.table.selection():
             self.table.selection_set(next(iter(self.results)))

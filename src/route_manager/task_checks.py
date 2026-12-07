@@ -15,6 +15,7 @@ from route_manager.config import validated_url
 from route_manager.diagnostics import (
     DEFAULT_UDP,
     DEFAULT_VIDEO,
+    MEDIA_TYPES,
     Result,
     Targets,
     cancelled,
@@ -176,12 +177,7 @@ def workload_results(
                     for address in addresses:
                         cancelled(stop)
                         types = {
-                            "media": (
-                                "video/",
-                                "audio/",
-                                "application/octet-stream",
-                                "application/mp4",
-                            ),
+                            "media": MEDIA_TYPES,
                             "image": ("image/",),
                         }.get(key, ())
                         code, first, speed, protocol = http_sample(

@@ -21,8 +21,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool vpn = argc==2 && operation==L"/system";
     const bool select_tab = argc==3 && (operation==L"/ordinary" || operation==L"/open") &&
         (tab==L"connection" || tab==L"settings" || tab==L"mesh" || tab==L"zapret");
+    const auto nonce = tab.rfind(L"chat-",0)==0 ? tab.substr(5) : tab;
     const bool package = argc==3 && operation==L"/flowseal" &&
-        (tab==L"remove" || tab==L"rollback" || (tab.size()==32 && tab.find_first_not_of(L"0123456789abcdef")==std::wstring::npos));
+        (tab==L"remove" || tab==L"chat-remove" || tab==L"rollback" || (nonce.size()==32 && nonce.find_first_not_of(L"0123456789abcdef")==std::wstring::npos));
     if (argc!=1 && !vpn && !select_tab && !package) return ERROR_INVALID_PARAMETER;
     const bool elevated = IsUserAnAdmin() != FALSE;
     if (package && !elevated) return ERROR_ELEVATION_REQUIRED;

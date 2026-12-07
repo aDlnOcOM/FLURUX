@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from route_manager import flowseal
+from route_manager import flowseal, flowseal_install, game_chat
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
 from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
@@ -19,6 +19,9 @@ from route_manager.zapret_lists import (
     entries,
     parse_ips,
     validate_size,
+)
+from route_manager.zapret_lists import (
+    domain_name as domain_name,
 )
 from route_manager.zapret_presets import FAMILIES, METHODS, QUIC_METHODS
 
@@ -36,7 +39,6 @@ TRANSPORTS = {
     "direct": "Прямое подключение",
 }
 TOR_CHECK = "https://check.torproject.org/api/ip"
-HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,37 @@ class Settings:
     task_checks: str = "{}"
     flow_ipset: str = "package"
     task_good: str = ""
+    chat_text: str = ""
+    chat_voice: str = ""
+    chat_bypass: str = ""
+    chat_channels: str = "voice"
+    chat_tcp: str = "443"
+    chat_udp: str = "50000-50100"
+    chat_text_udp: str = ""
+    chat_text_quic: str = ""
+    chat_voice_tcp: str = ""
+    chat_voice_quic: str = ""
+    chat_discord: str = "off"
+    chat_media: str = "youtube.com\ngooglevideo.com\nytimg.com"
+    chat_media_tcp: str = "443"
+    chat_media_udp: str = ""
+    chat_media_quic: str = "443"
+
+    def chat_policy(self, *, draft: bool = False) -> game_chat.ChatPolicy:
+        """Compile the game-chat settings including global IP exclusions."""
+        return game_chat.ChatPolicy.parse(
+            self.chat_text,
+            self.chat_voice,
+            self.chat_bypass,
+            self.exclude_ips,
+            self.chat_tcp,
+            self.chat_udp,
+            self.chat_channels,
+            media=self.chat_media,
+            discord=self.chat_discord,
+            extra={key: getattr(self, key) for key in game_chat.EXTRA_PORT_FIELDS},
+            draft=draft,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,10 +131,13 @@ class ZapretConfig:
     excluded_ips: tuple[str, ...] = ()
 
     ipset: str = "package"
+    chat: game_chat.ChatPolicy | None = None
 
     @property
     def lists(self) -> Lists:
         """Return domain and IP inclusions and exclusions in wire order."""
+        if self.chat is not None:
+            return self.chat.lists
         return self.domains, self.excluded, self.ips, self.excluded_ips
 
 
@@ -143,21 +179,6 @@ def save_settings(path: Path, settings: Settings) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def domain_name(value: str) -> str:
-    """Normalize a domain for a zapret host list."""
-    try:
-        domain = value.rstrip(".").encode("idna").decode("ascii").lower()
-    except UnicodeError as exc:
-        raise ValueError(f"Некорректный домен: {value}") from exc
-    if (
-        len(domain) > 253
-        or "." not in domain
-        or not all(HOST_LABEL.fullmatch(label) for label in domain.split("."))
-    ):
-        raise ValueError(f"Укажите домен без URL, порта и маски: {value}")
-    return domain
 
 
 def parse_domains(raw: str) -> tuple[str, ...]:
@@ -295,6 +316,11 @@ def zapret_options(
     settings: Settings, bridges: tuple[str, ...] = (), *, require_domains: bool = True
 ) -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
     """Validate scope, exclusions and ports before starting the worker."""
+    if settings.flow_profile == game_chat.MODE:
+        if bridges:
+            raise ValueError("Для моста WebTunnel выберите профиль с обработкой доменов.")
+        chat = settings.chat_policy(draft=not require_domains)
+        return (), (), chat.tcp or "off", chat.udp or "off"
     if settings.ip_family not in FAMILIES:
         raise ValueError("Выберите IPv4, IPv6 или оба семейства.")
     if settings.strategy not in STRATEGIES:
@@ -348,15 +374,28 @@ def zapret_options(
 def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> ZapretConfig:
     """Validate the selected winws2 bundle and the list of destinations."""
     security = program_files() / "FLURUX" / "Security"
-    package = security / "flowseal"
-    modern = package.is_dir()
-    exe = package / "bin" / "winws2.exe" if modern else security / "engine" / "winws2.exe"
-    domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
-    if not exe.is_file() or (settings.flow_profile and not modern):
-        raise ValueError("Откройте «Zapret → Управление» и установите пакет Flowseal.")
-    if settings.flow_profile == TASK_MODE:
+    if settings.flow_profile == game_chat.MODE:
+        if bridge_domains:
+            raise ValueError("Для моста WebTunnel выберите профиль с обработкой доменов.")
+        policy = settings.chat_policy()
+        if policy.fully_excluded():
+            raise ValueError(
+                "Все адреса чата исключены. Откройте «Охват сетей» и проверьте списки «Напрямую» и общие исключения IP."
+            )
+        root = flowseal_install.require_pinned_base(security)
         return ZapretConfig(
-            exe,
+            root / "bin" / "winws2.exe",
+            "chat200",
+            (),
+            tcp_ports=policy.tcp or "off",
+            udp_ports=policy.udp or "off",
+            chat=policy,
+        )
+    domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
+    if settings.flow_profile == TASK_MODE:
+        root = flowseal_install.require_pinned_base(security)
+        return ZapretConfig(
+            root / "bin" / "winws2.exe",
             "tasks-" + settings.task_rules,
             domains,
             excluded,
@@ -366,6 +405,11 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             parse_ips(settings.ips),
             parse_ips(settings.exclude_ips),
         )
+    package = security / "flowseal"
+    modern = package.is_dir()
+    exe = package / "bin" / "winws2.exe" if modern else security / "engine" / "winws2.exe"
+    if not exe.is_file() or (settings.flow_profile and not modern):
+        raise ValueError("Откройте «Zapret → Управление» и установите пакет Flowseal.")
     if settings.flow_profile:
         if not (package / "profiles" / (settings.flow_profile + ".txt")).is_file():
             raise ValueError("Профиль отсутствует в установленном выпуске. Выберите другой.")

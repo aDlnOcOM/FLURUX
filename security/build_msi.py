@@ -23,7 +23,7 @@ def build(
     """Build a per-machine MSI with isolated code and no third-party engines."""
     if not msilib.AMD64:
         raise ValueError("Use 64-bit Python 3.12.")
-    version = "0.4.0" if desktop else "0.3.0"
+    version = "0.5.4" if desktop else "0.3.0"
     output = output.resolve()
     db = msilib.init_database(
         str(output),
@@ -102,7 +102,14 @@ def build(
         ).Execute(None)
     package_files = {
         Path(name): ROOT / name
-        for name in ("Start.cmd", "Start-Admin.cmd", "run.pyw", "README.md", "LICENSE")
+        for name in (
+            "Start.cmd",
+            "Start-Admin.cmd",
+            "run.pyw",
+            "README.md",
+            "LICENSE",
+            "docs/flowseal-2.0.0-issues.ru.md",
+        )
     }
     for path in sorted((ROOT / "src").rglob("*.py")):
         package_files[path.relative_to(ROOT)] = path

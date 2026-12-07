@@ -57,6 +57,39 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(sum(bool(r.skip) for r in inventory), len(STRATEGIES))
         self.assertEqual(len(catalogue(Settings(), [], "zapret")), 61)
 
+    def test_global_includes_both_flurux_modes_once_for_any_selection(self) -> None:
+        for selected in ("general", "@tasks", "@game-chat", ""):
+            with self.subTest(selected=selected):
+                cases = catalogue(Settings(flow_profile=selected), [], "all")
+                standalone = [c for c in cases if c.base and c.base.mode == "zapret"]
+                self.assertEqual(sum(c.checks is not None for c in standalone), 1)
+                self.assertEqual(
+                    sum(c.base.flow_profile == "@game-chat" for c in standalone if c.base), 1
+                )
+        invalid = catalogue(Settings(task_checks='{"repeats":"9"}'), [], "all")
+        self.assertTrue(any("Проверьте параметры" in c.skip for c in invalid))
+        self.assertTrue(any(c.base and c.base.flow_profile == "@game-chat" for c in invalid))
+
+    def test_pinned_address_uses_destination_port_of_selected_scheme(self) -> None:
+        for url, port in (
+            ("http://game.example/", 80),
+            ("https://game.example/", 443),
+            ("http://game.example:8080/", 8080),
+        ):
+            with (
+                self.subTest(url=url),
+                patch(
+                    "route_manager.diagnostics.output",
+                    return_value=(0, "200|0.01|5|2|2|text/plain"),
+                ) as run,
+            ):
+                http_sample(url, None, threading.Event(), address="2001:db8::1", follow=False)
+                args = run.call_args.args[0]
+                self.assertEqual(
+                    args[args.index("--resolve") + 1], f"game.example:{port}:[2001:db8::1]"
+                )
+                self.assertNotIn("--location", args)
+
     def test_direct_http_and_video_use_actual_response(self) -> None:
         with ThreadingHTTPServer(("127.0.0.1", 0), Payload) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)

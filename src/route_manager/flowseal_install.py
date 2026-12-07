@@ -47,6 +47,33 @@ def folder() -> Path:
     return program_files() / "FLURUX" / "Security" / "flowseal"
 
 
+def chat_base(parent: Path) -> Path:
+    """Locate the dedicated base or reuse an exact installation of the same release."""
+    pinned = parent / "flowseal-2.0.0"
+    return pinned if pinned.is_dir() else parent / "flowseal"
+
+
+def chat_ready(root: Path) -> bool:
+    """Check the pinned release identity before offering a launch."""
+    try:
+        return (
+            installed_version(root) == "2.0.0"
+            and (root / "bin" / "winws2.exe").is_file()
+            and hashlib.sha256((root / "manifest.txt").read_bytes()).hexdigest()
+            == "788d52a9ef77b59dbc48404fa5c5028f2128586bf8ca21723052bd792394452e"
+        )
+    except OSError:
+        return False
+
+
+def require_pinned_base(parent: Path) -> Path:
+    """Locate the exact engine used by FLURUX workload and game-chat profiles."""
+    root = chat_base(parent)
+    if not chat_ready(root):
+        raise ValueError("Откройте меню «База 2.0.0» и выберите «Установить или восстановить».")
+    return root
+
+
 def profile_names(root: Path) -> list[str]:
     """List installed readable profiles in upstream menu order."""
     known = {name: i for i, name in enumerate(feed.STANDARD)}
@@ -233,8 +260,8 @@ def _write_stage(stage: Path, members: dict[str, bytes]) -> None:
 
 def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool = False) -> None:
     """Stage all files and restore the prior installation on a failed swap under the lease."""
-    stage = root.with_name("flowseal.stage")
-    previous = root.with_name("flowseal.previous")
+    stage = root.with_name(root.name + ".stage")
+    previous = root.with_name(root.name + ".previous")
     if previous.exists():
         if root.exists():
             shutil.rmtree(previous)
@@ -259,7 +286,7 @@ def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool 
         if stage.exists():
             shutil.rmtree(stage)
     if previous.exists():
-        archive = root.with_name("flowseal.backup")
+        archive = root.with_name(root.name + ".backup")
         if old and feed.version(old) < feed.version(tag):
             if archive.exists():
                 shutil.rmtree(archive)
@@ -288,7 +315,13 @@ def restore_package(root: Path) -> None:
 
 def maintenance(nonce: str) -> int:
     """Consume an untrusted bounded transfer after isolated MSI launcher validation."""
+    pinned = nonce.startswith("chat-")
     root = folder()
+    if pinned:
+        nonce = nonce.removeprefix("chat-")
+        if nonce != "remove" and not NONCE.fullmatch(nonce):
+            return 87
+        root = root.with_name("flowseal-2.0.0")
     try:
         protected_path(root.parent)
         if nonce not in ("remove", "rollback") and not NONCE.fullmatch(nonce):
@@ -304,13 +337,16 @@ def maintenance(nonce: str) -> int:
                 size = struct.unpack("<I", packet.read(4))[0]
                 if not 0 < size <= feed.MAX_ARCHIVE:
                     return 13
-                tag, members = contents(packet.read(size))
+                raw = packet.read(size)
+                if pinned and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
+                    return 23
+                tag, members = contents(raw)
         with _lease(root.parent):
             for path in (
                 root,
-                root.with_name("flowseal.stage"),
-                root.with_name("flowseal.previous"),
-                root.with_name("flowseal.backup"),
+                root.with_name(root.name + ".stage"),
+                root.with_name(root.name + ".previous"),
+                root.with_name(root.name + ".backup"),
             ):
                 if path.exists():
                     protected_path(path)
@@ -319,9 +355,9 @@ def maintenance(nonce: str) -> int:
             if nonce == "remove":
                 for path in (
                     root,
-                    root.with_name("flowseal.previous"),
-                    root.with_name("flowseal.stage"),
-                    root.with_name("flowseal.backup"),
+                    root.with_name(root.name + ".previous"),
+                    root.with_name(root.name + ".stage"),
+                    root.with_name(root.name + ".backup"),
                 ):
                     if path.exists():
                         shutil.rmtree(path)

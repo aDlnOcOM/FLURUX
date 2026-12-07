@@ -65,6 +65,24 @@ def entries(raw: str) -> Iterator[str]:
         yield from filter(None, re.split(r"[\s,;]+", line.partition("#")[0].strip()))
 
 
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+
+
+def domain_name(value: str) -> str:
+    """Normalize a domain for a zapret host list."""
+    try:
+        domain = value.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError(f"Некорректный домен: {value}") from exc
+    if (
+        len(domain) > 253
+        or "." not in domain
+        or not all(HOST_LABEL.fullmatch(label) for label in domain.split("."))
+    ):
+        raise ValueError(f"Укажите домен без URL, порта и маски: {value}")
+    return domain
+
+
 def parse_ips(raw: str) -> tuple[str, ...]:
     """Normalize and deduplicate IPv4 and IPv6 addresses and CIDR networks."""
     result: dict[str, None] = {}

@@ -2,6 +2,8 @@
 
 # ruff: noqa: E402
 
+import json
+import os
 import sys
 import tempfile
 import threading
@@ -33,9 +35,16 @@ class WorkloadTests(unittest.TestCase):
             folder = Path(tmp) / "FLURUX/Security/flowseal/bin"
             folder.mkdir(parents=True)
             (folder / "winws2.exe").touch()
-            cfg = prepare_zapret(
-                Settings(flow_profile=TASK_MODE, task_rules="7010", udp_ports="443,8443")
-            )
+            (folder.parent / "version.txt").write_text("2.0.1")
+            task = Settings(flow_profile=TASK_MODE, task_rules="7010", udp_ports="443,8443")
+            with self.assertRaisesRegex(ValueError, "2.0.0"):
+                prepare_zapret(task)
+            pinned = folder.parent.with_name("flowseal-2.0.0")
+            pinned.mkdir()
+            with patch.object(packages, "chat_ready", return_value=True) as ready:
+                cfg = prepare_zapret(task)
+            ready.assert_called_once_with(pinned)
+            self.assertEqual(cfg.exe, pinned / "bin" / "winws2.exe")
             self.assertEqual((cfg.strategy, cfg.udp_ports), ("tasks-7010", "443,8443"))
             for rule in ("", "0999", "12345", "0000"):
                 with self.subTest(rule=rule), self.assertRaises(ValueError):
@@ -168,7 +177,7 @@ class WorkloadTests(unittest.TestCase):
                 self.assertEqual(verify.call_args.args[0][1:], ["verify-flow", backup])
 
     def test_gui_select_save_checkpoint_and_help(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):
             root = tk.Tk()
             try:
                 app = App(root, Path(tmp), ROOT / "run.pyw")
@@ -192,7 +201,9 @@ class WorkloadTests(unittest.TestCase):
                 page.methods[0].current(0)
                 page.restore()
                 self.assertEqual(page.rules(), cfg.task_rules)
-                self.assertTrue(load_settings(app.settings_path).task_good)
+                self.assertEqual(app.settings_path.parent, Path(tmp) / "FLURUX")
+                checkpoints = json.loads(load_settings(app.settings_path).task_good)
+                self.assertEqual(checkpoints[page.network.get()]["version"], "2.0.0")
                 self.assertIn("zapret_tasks", {a.key for a in ARTICLES})
                 app.help.show("zapret_tasks")
                 self.assertIn("медиасегмент", app.help.body.get("1.0", "end").lower())

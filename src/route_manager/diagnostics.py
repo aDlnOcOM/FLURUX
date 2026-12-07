@@ -20,6 +20,15 @@ from route_manager.windows import system_curl
 
 DEFAULT_VIDEO = "https://speed.cloudflare.com/__down?bytes=1048576"
 DEFAULT_UDP = "stun.cloudflare.com:3478"
+MEDIA_TYPES = (
+    "video/",
+    "audio/",
+    "application/octet-stream",
+    "application/mp4",
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "application/dash+xml",
+)
 
 
 @dataclass(frozen=True)
@@ -204,7 +213,8 @@ def http_sample(
         host_name = (uri.hostname or "").rstrip(".").encode("idna").decode("ascii")
         if host_name != address:
             value = f"[{address}]" if ":" in address else address
-            args.extend(("--resolve", f"{host_name}:{uri.port or 443}:{value}"))
+            port = uri.port or (443 if uri.scheme == "https" else 80)
+            args.extend(("--resolve", f"{host_name}:{port}:{value}"))
     if connect_to:
         args.extend(("--connect-to", connect_to))
     elif follow:

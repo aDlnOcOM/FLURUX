@@ -85,9 +85,15 @@ class TaskPanel(ttk.Frame):
         ttk.Button(history, text="Вернуть настройки", command=self.restore).pack(
             side="left", padx=4
         )
+        support = ttk.Frame(home)
+        support.grid(row=3, column=0, columnspan=2, sticky="w", pady=5)
         ttk.Button(
-            home, text="Как выбрать метод · F1", command=lambda: self.app.help.show("zapret_tasks")
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=5)
+            support,
+            text="Как выбрать метод · F1",
+            command=lambda: self.app.help.show("zapret_tasks"),
+        ).pack(side="left")
+        self.base_menu = panel.base_menu(support)
+        self.base_menu.pack(side="left", padx=4)
         for index, (role, options) in enumerate(ROLES.items()):
             value = tk.StringVar(value=options[int(rules[index])])
             self.method_vars.append(value)
@@ -153,6 +159,7 @@ class TaskPanel(ttk.Frame):
         """Select this backend explicitly when the user applies or edits a method."""
         self.panel.profile.set(TASK_LABEL)
         self.panel._sync_present()
+        self.app._refresh_controls()
 
     def changed(self, event: object = None) -> None:
         """Mark manually edited methods as a custom combination."""
@@ -187,9 +194,7 @@ class TaskPanel(ttk.Frame):
             self.panel.notice.set("Завершите текущую операцию и откройте обычное окно FLURUX.")
             return
         if not self.panel.present:
-            self.panel.notice.set(
-                "Установите пакет на вкладке «Управление», затем примените задачи."
-            )
+            self.panel.notice.set("Нажмите «Установить базу 2.0.0», затем примените задачи.")
             return
         self.app.start_zapret()
         self.verify_next = bool(
@@ -236,14 +241,12 @@ class TaskPanel(ttk.Frame):
                 raise ValueError(
                     "Укажите название сети до 64 символов. Можно сохранить до десяти сетей."
                 )
-            profiles[key] = {"version": self.panel.installed, "settings": state}
+            profiles[key] = {"version": "2.0.0", "settings": state}
             snapshot = json.dumps(profiles, ensure_ascii=False)
             self.network_box.configure(values=tuple(profiles))
             save_settings(self.app.settings_path, replace(old, task_good=snapshot))
             self.good = snapshot
-            self.panel.notice.set(
-                "Рабочие настройки запомнены для Flowseal " + self.panel.installed
-            )
+            self.panel.notice.set("Рабочие настройки запомнены для Flowseal 2.0.0.")
         except (OSError, ValueError) as exc:
             self.panel.notice.set(str(exc))
 

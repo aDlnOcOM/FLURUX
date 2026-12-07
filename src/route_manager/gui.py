@@ -215,7 +215,9 @@ class App:
             current = select_key(MODES, self.mode.get())
             key = {
                 "Каскады": self.advanced.current["kind"],
-                "Zapret": "zapret_tasks"
+                "Zapret": "game_chat"
+                if self.zapret.pages.select() == str(self.zapret.chat)  # type: ignore[no-untyped-call]
+                else "zapret_tasks"
                 if self.zapret.pages.select() == str(self.zapret.tasks)  # type: ignore[no-untyped-call]
                 else "zapret",
                 "Mesh": "mesh",
@@ -550,6 +552,7 @@ class App:
             task_rules=self.zapret.tasks.rules(),
             task_checks=self.zapret.tasks.options().encode(),
             task_good=self.zapret.tasks.good,
+            **self.zapret.chat.values(),
             flow_ipset=select_key(IPSETS, self.zapret.tasks.ipset.get()),
             auto_flow="on" if self.zapret.auto.get() else "off",
             winws=self.winws.get().strip(),
@@ -617,6 +620,7 @@ class App:
                     auto_flow=draft.auto_flow,
                     task_rules=draft.task_rules,
                     task_good=draft.task_good,
+                    **self.zapret.chat.values(),
                     task_checks=draft.task_checks,
                     flow_ipset=draft.flow_ipset,
                     strategy=draft.strategy,
@@ -717,7 +721,7 @@ class App:
             if prepared is not None or self.mode.get() == MODES["zapret"]:
                 self.show_zapret()
                 if not self.zapret.present:
-                    self.zapret.show_engine()
+                    self.zapret.show_setup_for_profile()
                 self.zapret.notice.set(str(exc))
             else:
                 messagebox.showerror("Проверьте настройки", str(exc), parent=self.root)
