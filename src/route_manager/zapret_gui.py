@@ -17,6 +17,8 @@ from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
 from route_manager.config import STRATEGIES, Settings, load_settings, parse_domains, save_settings
 from route_manager.runtime import Update
+from route_manager.task_gui import TaskPanel
+from route_manager.task_policy import IPSETS, TASK_LABEL, TASK_MODE
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -99,7 +101,13 @@ class ZapretPanel(ttk.Frame):
         ttk.Button(
             title,
             text="Сравнить профили",
-            command=lambda: app.diagnostics.open("flow" if self.selected_profile() else "zapret"),
+            command=lambda: app.diagnostics.open(
+                "tasks"
+                if self.selected_profile() == TASK_MODE
+                else "flow"
+                if self.selected_profile()
+                else "zapret"
+            ),
         ).pack(side="right", padx=4)
         ttk.Button(
             title, text="Тест стратегии", command=lambda: app.diagnostics.open("selected")
@@ -110,10 +118,12 @@ class ZapretPanel(ttk.Frame):
         extra = ttk.Frame(self.pages, padding=(7, 5))
         engine = ttk.Frame(self.pages, padding=(7, 5))
         library = ttk.Frame(self.pages, padding=(7, 5))
+        self.tasks = TaskPanel(self.pages, self, saved)
         self.engine = engine
         self.route = route
         for page, label in (
             (engine, "Управление"),
+            (self.tasks, "Zapret FLURUX"),
             (route, "Списки адресов"),
             (library, "Каталог FLURUX"),
             (extra, "Порты и сеть"),
@@ -290,6 +300,17 @@ class ZapretPanel(ttk.Frame):
             style="CardMuted.TLabel",
             wraplength=278,
         ).pack(anchor="w", pady=6)
+        app._caption(ports, "IPSet для стратегий Flowseal")
+        self.ipset_box = named(
+            ttk.Combobox(
+                ports,
+                textvariable=self.tasks.ipset,
+                values=tuple(IPSETS.values()),
+                state="readonly",
+            ),
+            "IPSet Flowseal",
+        )
+        self.ipset_box.pack(fill="x")
         self._strategy()
         self.tcp.trace_add("write", self._port_name)
         self.udp.trace_add("write", self._port_name)
@@ -350,6 +371,8 @@ class ZapretPanel(ttk.Frame):
         tools.pack(fill="x", pady=4)
         self.delete = ttk.Button(tools, text="Удалить…", command=self.remove)
         self.delete.pack(side="left")
+        self.rollback = ttk.Button(tools, text="Откатить", command=self.rollback_package)
+        self.rollback.pack(side="left", padx=3)
         ttk.Button(
             tools, text="О выпуске ↗", command=lambda: webbrowser.open(feed.REPO + "/releases")
         ).pack(side="left", padx=(4, 0))
@@ -381,12 +404,19 @@ class ZapretPanel(ttk.Frame):
     def _versions(self, selected: str) -> None:
         self.installed = packages.installed_version(packages.folder())
         self.installed_folder = packages.folder().is_dir()
+        previous = packages.installed_version(packages.folder().with_name("flowseal.backup"))
+        self.has_backup = bool(
+            self.installed and previous and feed.version(previous) < feed.version(self.installed)
+        )
         ids = packages.profile_names(packages.folder()) if self.installed else feed.STANDARD
         self.profile_labels = {feed.label(i): i for i in ids}
         self.profile_labels["Свой профиль FLURUX"] = ""
+        self.profile_labels[TASK_LABEL] = TASK_MODE
         self.profile_box.configure(values=tuple(self.profile_labels))
         self.profile.set(
-            feed.label(selected)
+            TASK_LABEL
+            if selected == TASK_MODE
+            else feed.label(selected)
             if selected in ids
             else "General"
             if selected
@@ -411,7 +441,8 @@ class ZapretPanel(ttk.Frame):
         legacy = packages.folder().parent / "engine" / "winws2.exe"
         self.present = bool(self.installed) or (not self.selected_profile() and legacy.is_file())
 
-        custom = not self.selected_profile()
+        custom = self.selected_profile() in ("", TASK_MODE)
+        self.ipset_box.configure(state="disabled" if custom else "readonly")
         self.port_chooser.configure(state="readonly" if custom else "disabled")
         self.tcp_field.configure(state="normal" if custom else "disabled")
         for option in self.flow_choices:
@@ -420,6 +451,8 @@ class ZapretPanel(ttk.Frame):
 
     def _profile_changed(self, event: object = None) -> None:
         self._sync_present()
+        if self.selected_profile() == TASK_MODE:
+            self.pages.select(self.tasks)  # type: ignore[no-untyped-call]
         self.notice.set("Нажмите «Сохранить» или примените настройки запуском профиля.")
         self.app._refresh_controls()
 
@@ -504,6 +537,8 @@ class ZapretPanel(ttk.Frame):
             self.pages.select(self.route)  # type: ignore[no-untyped-call]
 
     def _page_changed(self, event: object = None) -> None:
+        if self.pages.select() == str(self.tasks):  # type: ignore[no-untyped-call]
+            self.tasks.activate()
         if self.pages.select() == str(self.engine):  # type: ignore[no-untyped-call]
             self.component_link.pack_forget()
         else:
@@ -642,6 +677,14 @@ class ZapretPanel(ttk.Frame):
         ):
             self.operate("remove")
 
+    def rollback_package(self) -> None:
+        """Roll back only the protected previous installation after explicit selection."""
+        old = packages.installed_version(packages.folder().with_name("flowseal.backup"))
+        if old and messagebox.askyesno(
+            "Предыдущий пакет", f"Вернуть проверенный пакет Flowseal {old}?", parent=self
+        ):
+            self.operate("rollback")
+
     def operate(self, action: str, source: Path | None = None) -> None:
         """Perform a maintenance job outside the Tk event loop."""
         if (
@@ -661,6 +704,7 @@ class ZapretPanel(ttk.Frame):
         self.notice.set(
             {
                 "install": "Подготовка установки…",
+                "rollback": "Подтвердите возврат к предыдущей версии в окне Windows.",
                 "verify": "Проверяем файлы движка…",
                 "remove": "Подтвердите удаление в окне Windows.",
             }[action]
@@ -687,6 +731,8 @@ class ZapretPanel(ttk.Frame):
                     bundle.install(local, self.cancel, progress)
                 elif action == "verify":
                     bundle.verify_installed()
+                elif action == "rollback":
+                    bundle.rollback()
                 else:
                     bundle.remove()
                 event = Update(
@@ -695,6 +741,7 @@ class ZapretPanel(ttk.Frame):
                     {
                         "install": "Движок готов. Укажите сайты и нажмите «Запустить Zapret».",
                         "verify": "Проверка завершена. Файлы совпадают с комплектом FLURUX.",
+                        "rollback": "Предыдущий пакет восстановлен.",
                         "remove": "Движок удалён. Списки сайтов сохранены.",
                     }[action],
                 )
@@ -773,6 +820,13 @@ class ZapretPanel(ttk.Frame):
             state="disabled"
             if app.check_running or app.closing or app.diagnostics.busy
             else "normal"
+        )
+        if self.selected_profile() == TASK_MODE:
+            self.udp_field.configure(state="normal")
+        self.rollback.configure(
+            state="normal"
+            if not locked and not active and not self.checking and self.has_backup
+            else "disabled"
         )
         for button in (self.setup, self.offline, self.verify, self.delete):
             enabled = (

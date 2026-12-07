@@ -117,6 +117,7 @@ bool domains_ok(const wstring& csv){
 #include "engine_setup.h"
 #include "route_lists.h"
 #include "flowseal.h"
+#include "task_profiles.h"
 struct Signals{
     Handle parent,stop,ready;
     Signals(const wstring& pid,const wstring& nonce){
@@ -131,12 +132,13 @@ struct Signals{
     }
 };
 int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
-           const wstring& tcp,const wstring& udp,const wstring& family){
+           const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package"){
+    const bool tasks=strategy.rfind(L"tasks-",0)==0;
     const bool official=strategy.rfind(L"fs-",0)==0;
-    require(official || strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic");
+    require(tasks || official || strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic");
     require(family==L"both" || family==L"ipv4" || family==L"ipv6");
     bool quic=strategy==L"quic" || strategy==L"disorder_quic";
-    if(!official)require(valid_ports(tcp) && valid_ports(udp) && (!lists.text[0].empty() || !lists.text[2].empty()));
+    if(!official && !tasks)require(valid_ports(tcp) && valid_ports(udp) && (!lists.text[0].empty() || !lists.text[2].empty()));
     Handle lock(engine_lock(dir.parent_path()));
     auto release=dir.parent_path()/L"flowseal";
     auto previous=dir.parent_path()/L"flowseal.previous";
@@ -144,7 +146,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
         verify_flow(previous,true); fs::rename(previous,release);
     }
     bool modern=fs::is_directory(release);
-    require(!official || modern,ERROR_FILE_NOT_FOUND);
+    require((!official && !tasks) || modern,ERROR_FILE_NOT_FOUND);
     if(modern)verify_flow(release,true);
     else {recover_engine(dir.parent_path()); verify_engine(dir,true);}
     auto cwd=modern?release/L"bin":dir;
@@ -153,7 +155,8 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     active_lists.write(lists);
     wstring line=L"\""+exe.wstring()+L"\"";
     if(family!=L"both")line+=L" --wf-l3="+family;
-    if(official)line+=L" "+flow_arguments(release,strategy.substr(3),tcp,udp,lists);
+    if(tasks)line+=L" "+task_arguments(release,strategy.substr(6),lists,tcp,udp);
+    else if(official)line+=L" "+flow_arguments(release,strategy.substr(3),tcp,udp,lists,ipset);
     else {
         wstring exceptions;
         if (!lists.text[1].empty()) exceptions += wstring(L" --hostlist-exclude=../") + list_files[1];
@@ -178,7 +181,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
             if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+scope+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
         }
     }
-    if(modern && !official){
+    if(modern && !official && !tasks){
         for(auto name:list_files)substitute(line,L"=../../"+wstring(name),L"=\""+(release.parent_path()/name).wstring()+L"\"");
         for(auto name:{L"zapret-lib.lua",L"zapret-antidpi.lua"})
             substitute(line,L"@../lua/"+wstring(name),L"@\""+(release/L"lua"/name).wstring()+L"\"");
@@ -221,7 +224,11 @@ int wmain(int argc,wchar_t** argv){
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
         if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
-        if(argc==9 && wstring(argv[1])==L"zapret")return zapret(dir/L"engine",signals,argv[4],read_lists(argv[5],wstring(argv[4]).rfind(L"fs-",0)==0),argv[6],argv[7],argv[8]);
+        if((argc==9 || argc==10) && wstring(argv[1])==L"zapret"){
+            const wstring mode=argv[4];
+            return zapret(dir/L"engine",signals,mode,read_lists(argv[5],mode.rfind(L"fs-",0)==0 ||
+                mode.rfind(L"tasks-",0)==0),argv[6],argv[7],argv[8],argc==10?argv[9]:L"package");
+        }
         if(argc==8 && wstring(argv[1])==L"lock"){network_lock(signals,argv[4],argv[5],argv[6],argv[7]);return 0;}
         return ERROR_INVALID_PARAMETER;
     }catch(const fs::filesystem_error& e){return e.code().value()?e.code().value():ERROR_INVALID_DATA;}

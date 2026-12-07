@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from route_manager import flowseal
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
+from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -63,6 +64,10 @@ class Settings:
     snowflake_bridges: str = ""
     socks_port: str = "19050"
     target: str = ""
+    task_rules: str = DEFAULT_RULES
+    task_checks: str = "{}"
+    flow_ipset: str = "package"
+    task_good: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,8 @@ class ZapretConfig:
 
     ips: tuple[str, ...] = ()
     excluded_ips: tuple[str, ...] = ()
+
+    ipset: str = "package"
 
     @property
     def lists(self) -> Lists:
@@ -296,10 +303,23 @@ def zapret_options(
     excluded = parse_domains(settings.exclude_domains)
     ips = parse_ips(settings.ips)
     validate_size((domains, excluded, ips, parse_ips(settings.exclude_ips)))
-    if settings.flow_profile and (
-        not re.fullmatch("[a-z0-9-]{1,48}", settings.flow_profile)
-        or settings.game_filter not in flowseal.GAME
-        or settings.youtube_ws not in flowseal.YOUTUBE
+    tasks = settings.flow_profile == TASK_MODE
+    if settings.flow_ipset not in IPSETS:
+        raise ValueError("Выберите область IPSet из списка.")
+    if tasks:
+        rules = validate_rules(settings.task_rules)
+        if require_domains and rules[:3] == "000" and (rules[3] == "0" or not (domains or ips)):
+            raise ValueError("Включите метод хотя бы для одной задачи с адресами.")
+        if bridges and rules[3] == "0":
+            raise ValueError("Для мостов включите метод в строке «Мои домены и IP».")
+    if (
+        settings.flow_profile
+        and not tasks
+        and (
+            not re.fullmatch("[a-z0-9-]{1,48}", settings.flow_profile)
+            or settings.game_filter not in flowseal.GAME
+            or settings.youtube_ws not in flowseal.YOUTUBE
+        )
     ):
         raise ValueError("Выберите профиль Flowseal и режимы из списка.")
     if not domains and not ips and require_domains and not settings.flow_profile:
@@ -310,10 +330,10 @@ def zapret_options(
         labels = name.split(".")
         return any(".".join(labels[i:]) in excluded_set for i in range(len(labels)))
 
-    tcp = "443" if settings.flow_profile else port_list(settings.tcp_ports)
+    tcp = "443" if settings.flow_profile and not tasks else port_list(settings.tcp_ports)
     udp = (
         port_list(settings.udp_ports)
-        if not settings.flow_profile and settings.strategy in QUIC_METHODS
+        if tasks or (not settings.flow_profile and settings.strategy in QUIC_METHODS)
         else "443"
     )
     if bridges and ("443" not in tcp.split(",") or any(skipped(b) for b in bridges)):
@@ -334,6 +354,18 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
     domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
     if not exe.is_file() or (settings.flow_profile and not modern):
         raise ValueError("Откройте «Zapret → Управление» и установите пакет Flowseal.")
+    if settings.flow_profile == TASK_MODE:
+        return ZapretConfig(
+            exe,
+            "tasks-" + settings.task_rules,
+            domains,
+            excluded,
+            tcp,
+            udp,
+            settings.ip_family,
+            parse_ips(settings.ips),
+            parse_ips(settings.exclude_ips),
+        )
     if settings.flow_profile:
         if not (package / "profiles" / (settings.flow_profile + ".txt")).is_file():
             raise ValueError("Профиль отсутствует в установленном выпуске. Выберите другой.")
@@ -347,6 +379,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             settings.ip_family,
             parse_ips(settings.ips),
             parse_ips(settings.exclude_ips),
+            settings.flow_ipset,
         )
     required = [
         "lua/zapret-lib.lua",

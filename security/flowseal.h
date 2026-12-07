@@ -39,7 +39,7 @@ inline wstring template_text(const fs::path& path){
     return wstring(bytes.begin(),bytes.end());
 }
 inline wstring flow_arguments(const fs::path& root,const wstring& profile,const wstring& game,
-                              const wstring& youtube,const RouteLists& lists){
+                              const wstring& youtube,const RouteLists& lists,const wstring& ipset=L"package"){
     require(!profile.empty() && profile.size()<=48 &&
             profile.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789-")==wstring::npos);
     require(game==L"off" || game==L"tcp" || game==L"udp" || game==L"both");
@@ -61,10 +61,16 @@ inline wstring flow_arguments(const fs::path& root,const wstring& profile,const 
     if(!lists.text[3].empty())exclusions+=L" --ipset-exclude=../../active-excluded-ips.lst";
     for(auto protocol:{L" --filter-tcp=",L" --filter-udp="})
         substitute(args,protocol,exclusions+protocol);
-    if(!lists.text[2].empty()){
-        wstring base=L"--ipset=\"../lists/ipset-all.txt\"";
-        substitute(args,base,base+L" --ipset=../../active-ips.lst");
-    }
+    const wstring base=L"--ipset=\"../lists/ipset-all.txt\"";
+    wstring scope=base;
+    if(ipset==L"loaded"){
+        require(fs::is_regular_file(root/L"lists"/L"ipset-all.txt.backup"),ERROR_FILE_NOT_FOUND);
+        scope=L"--ipset=\"../lists/ipset-all.txt.backup\"";
+    }else if(ipset==L"none")scope=L"--ipset-ip=203.0.113.113/32";
+    else if(ipset==L"any")scope.clear();
+    else require(ipset==L"package");
+    if(!lists.text[2].empty() && ipset!=L"any")scope+=L" --ipset=../../active-ips.lst";
+    substitute(args,base,scope);
     // Cygwin mounts a folder named bin as /usr/bin. Resolve siblings as Windows paths.
     substitute(args,L"\"../lists/",L"\""+(root/L"lists").wstring()+L"\\");
     substitute(args,L"\"../lua/",L"\""+(root/L"lua").wstring()+L"\\");

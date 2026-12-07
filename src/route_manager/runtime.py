@@ -120,6 +120,7 @@ class Session:
                     config.tcp_ports,
                     config.udp_ports,
                     config.ip_family,
+                    *([config.ipset] if config.ipset != "package" else []),
                 ],
                 self.stop,
             ) as worker,

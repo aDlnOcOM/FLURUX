@@ -168,6 +168,7 @@ def http_sample(
     family: str = "both",
     follow: bool = True,
     address: str = "",
+    content_types: tuple[str, ...] = (),
 ) -> tuple[int, float | None, float | None, str]:
     """Request a page or bounded video sample, recording negotiated HTTP version and timing."""
     args = [
@@ -217,6 +218,8 @@ def http_sample(
     status, ttfb, size, speed, version, mime = parts
     if code and not (code == 63 and not video and int(status) >= 200):
         return 0, None, None, f"curl {code}"
+    if content_types and (not int(size) or not mime.lower().startswith(content_types)):
+        return 0, float(ttfb) * 1000, None, "Неожиданный тип ответа или пустой файл"
     mbps = (
         float(speed) * 8 / 1e6
         if video

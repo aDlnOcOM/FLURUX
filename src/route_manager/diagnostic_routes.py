@@ -7,7 +7,7 @@ import secrets
 import socket
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -30,6 +30,8 @@ from route_manager.diagnostics import Result, Targets, cancelled, measure, outpu
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, start_route
 from route_manager.runtime import Session, Update
+from route_manager.task_checks import TaskChecks, workload_results
+from route_manager.task_policy import TASK_LABEL, TASK_MODE
 from route_manager.zapret_lists import parse_ips
 from route_manager.zapret_presets import FAMILIES, METHODS, PRESETS, QUIC_METHODS
 
@@ -43,12 +45,34 @@ class Case:
     profile: Obj | None = None
     skip: str = ""
     active: bool = False
+    checks: TaskChecks | None = None
+    saved_lists: bool = False
+    family: str = "both"
 
 
 def catalogue(
     settings: Settings, profiles: list[Obj], scope: str, current: Obj | None = None
 ) -> list[Case]:
     """Build the comparison inventory, including strategies without saved endpoints."""
+    if scope in ("tasks", "tasks_live") or (
+        scope == "selected" and settings.flow_profile == TASK_MODE
+    ):
+        options = TaskChecks.load(settings.task_checks)
+        options.validate()
+        draft = replace(settings, mode="zapret", flow_profile=TASK_MODE)
+        row = Case(
+            TASK_LABEL,
+            draft,
+            active=scope == "tasks_live",
+            checks=options,
+            saved_lists=options.scope == "saved",
+            family=draft.ip_family,
+        )
+        return (
+            [Case("Прямое подключение", checks=options, family=draft.ip_family), row]
+            if scope == "tasks"
+            else [row]
+        )
     if scope == "system":
         return [Case("Системное подключение")]
     if scope == "profile" and current is not None:
@@ -120,6 +144,8 @@ def catalogue(
                 rows.append(
                     Case(title, skip="Сохраните профиль этой стратегии во вкладке «Каскады».")
                 )
+    if scope == "all" and settings.flow_profile == TASK_MODE:
+        rows.extend(catalogue(settings, profiles, "selected"))
     return rows
 
 
@@ -182,7 +208,7 @@ def _temporary_settings(settings: Settings, targets: Targets) -> Settings:
         settings.ips.strip() and not settings.domains.strip()
     ):
         return settings
-    names = []
+    names = list(parse_domains(settings.domains))
     for url in (targets.web, targets.video):
         if url:
             try:
@@ -368,13 +394,45 @@ def run_case(
     entry: Path,
     admin: bool,
     bench: Benchmark | None = None,
+    progress: Callable[[list[Result]], None] | None = None,
 ) -> list[Result]:
     """Exercise the route's actual protocol and return separate legs for parallel routing."""
     cancelled(stop)
     if case.skip:
         return [Result(case.name, status="Нужен профиль", detail=case.skip)]
+    if case.checks is not None:
+        opts = case.checks
+        if case.base is None:
+            return workload_results(case.name, opts, case.family, stop, progress)
+        cfg = case.base
+        if case.active:
+            return workload_results(case.name, opts, cfg.ip_family, stop, progress)
+        if admin:
+            return [Result(case.name, status="Нужно обычное окно")]
+        if not case.saved_lists:
+            names = list(parse_domains(cfg.domains))
+            for url in opts.urls():
+                try:
+                    names.append(_site_domain(url if "://" in url else "https://" + url))
+                except ValueError:
+                    continue
+            cfg = replace(cfg, domains="\n".join(dict.fromkeys(names)))
+        with ExitStack() as stack:
+            try:
+                alive = stack.enter_context(basic_session(cfg, cache, entry, stop))
+            except InterruptedError:
+                raise
+            except (ValueError, OSError) as exc:
+                return [Result(case.name, status="Движок не запущен", detail=str(exc))]
+            rows = workload_results(case.name, opts, cfg.ip_family, stop, progress)
+            alive()
+            return rows
     if case.base is not None:
-        cfg = case.base if case.active else _temporary_settings(case.base, targets)
+        cfg = (
+            case.base
+            if case.active or case.saved_lists
+            else _temporary_settings(case.base, targets)
+        )
         web_reason, web_ip = (
             _test_address(targets.web, cfg) if cfg.mode in ("zapret", "both") else ("", "")
         )
@@ -411,9 +469,12 @@ def run_case(
                         follow=False,
                         web_ip=web_ip,
                         video_ip=video_ip,
-                        quic=cfg.strategy in QUIC_METHODS
-                        and str(urlsplit(targets.web).port or 443)
-                        in port_list(cfg.udp_ports).split(","),
+                        quic=bool(cfg.flow_profile)
+                        or (
+                            cfg.strategy in QUIC_METHODS
+                            and str(urlsplit(targets.web).port or 443)
+                            in port_list(cfg.udp_ports).split(",")
+                        ),
                         family=cfg.ip_family,
                     )
                     row.detail += " · ICMP идёт по системному маршруту. GAME по STUN доступен в системной проверке."

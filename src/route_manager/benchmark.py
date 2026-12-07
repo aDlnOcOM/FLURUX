@@ -15,6 +15,7 @@ from route_manager import flowseal
 from route_manager.config import ZapretConfig
 from route_manager.private_files import kernel
 from route_manager.security import guard_path
+from route_manager.task_policy import IPSETS
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
 from route_manager.zapret_lists import Lists, shared_lists
 from route_manager.zapret_presets import PRESETS, Preset
@@ -75,13 +76,14 @@ class Benchmark:
         if cfg.strategy.startswith("fs-"):
             profile = cfg.strategy[3:].encode("ascii")
             payload = struct.pack(
-                "<II49sBBB",
+                "<II49sBBBB",
                 60,
                 0,
                 profile,
                 tuple(flowseal.GAME).index(cfg.tcp_ports),
                 tuple(flowseal.YOUTUBE).index(cfg.udp_ports),
                 ("both", "ipv4", "ipv6").index(cfg.ip_family),
+                tuple(IPSETS).index(cfg.ipset),
             )
         else:
             index = PRESETS.index(Preset(cfg.strategy, cfg.ip_family, cfg.tcp_ports))

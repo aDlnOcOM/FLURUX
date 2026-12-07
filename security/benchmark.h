@@ -29,10 +29,12 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
                 wstring id;
                 for(size_t i=0;i<49 && data[i];++i)id.push_back(data[i]);
                 unsigned game=data[49],youtube=data[50],family=data[51];
-                require(id.size()<=48 && game<4 && youtube<4 && family<3);
+                unsigned list=data[52];
+                require(id.size()<=48 && game<4 && youtube<4 && family<3 && list<4);
+                const wchar_t* sets[]={L"package",L"none",L"loaded",L"any"};
                 const wchar_t* games[]={L"off",L"tcp",L"udp",L"both"};
                 const wchar_t* ws[]={L"ws-disorder",L"ws-disorder2",L"ws-fake",L"disabled"};
-                rc=zapret(dir,signals,L"fs-"+id,lists,games[game],ws[youtube],families[family]);
+                rc=zapret(dir,signals,L"fs-"+id,lists,games[game],ws[youtube],families[family],sets[list]);
             }else{
             auto scope=ports[index%5];
             rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3]);

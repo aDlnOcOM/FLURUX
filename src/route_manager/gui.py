@@ -35,6 +35,7 @@ from route_manager.help_gui import HelpPanel
 from route_manager.private_files import private_directory
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
+from route_manager.task_policy import IPSETS, TASK_MODE
 from route_manager.theme import (
     ACCENT,
     HERO,
@@ -214,7 +215,9 @@ class App:
             current = select_key(MODES, self.mode.get())
             key = {
                 "Каскады": self.advanced.current["kind"],
-                "Zapret": "zapret",
+                "Zapret": "zapret_tasks"
+                if self.zapret.pages.select() == str(self.zapret.tasks)  # type: ignore[no-untyped-call]
+                else "zapret",
                 "Mesh": "mesh",
                 "Настройки": "settings",
                 "Тесты": "diagnostics",
@@ -544,6 +547,10 @@ class App:
             flow_profile=self.zapret.selected_profile(),
             game_filter=select_key(flowseal.GAME, self.zapret.game.get()),
             youtube_ws=select_key(flowseal.YOUTUBE, self.zapret.youtube.get()),
+            task_rules=self.zapret.tasks.rules(),
+            task_checks=self.zapret.tasks.options().encode(),
+            task_good=self.zapret.tasks.good,
+            flow_ipset=select_key(IPSETS, self.zapret.tasks.ipset.get()),
             auto_flow="on" if self.zapret.auto.get() else "off",
             winws=self.winws.get().strip(),
             strategy=select_key(STRATEGIES, self.strategy.get()),
@@ -608,6 +615,10 @@ class App:
                     game_filter=draft.game_filter,
                     youtube_ws=draft.youtube_ws,
                     auto_flow=draft.auto_flow,
+                    task_rules=draft.task_rules,
+                    task_good=draft.task_good,
+                    task_checks=draft.task_checks,
+                    flow_ipset=draft.flow_ipset,
                     strategy=draft.strategy,
                     domains=draft.domains,
                     exclude_domains=draft.exclude_domains,
@@ -896,6 +907,15 @@ class App:
                     style = "CardError.TLabel"
                 self.status[event.engine].configure(text=event.message, style=style)
                 if event.engine == "zapret" and event.ready:
+                    if (
+                        self.zapret.tasks.verify_next
+                        and self.running_settings
+                        and self.running_settings.flow_profile == TASK_MODE
+                        and self.session
+                        and not self.session.stop.is_set()
+                    ):
+                        self.zapret.tasks.verify_next = False
+                        self.diagnostics.open("tasks_live")
                     self.zapret.notice.set(
                         "Движок запущен. Проверьте доступ к одному из сайтов списка."
                     )
@@ -911,6 +931,8 @@ class App:
             elif event.kind == "done":
                 if self.diagnostics.uses_active:
                     self.diagnostics.cancel.set()
+                if event.engine == "zapret" and self.restart_zapret is None:
+                    self.zapret.tasks.verify_next = False
                 self.pending.discard(event.engine)
                 self._refresh_controls()
             elif event.kind == "check":

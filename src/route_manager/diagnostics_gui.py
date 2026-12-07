@@ -5,6 +5,7 @@ import csv
 import threading
 import tkinter as tk
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from queue import SimpleQueue
@@ -15,6 +16,8 @@ from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
 from route_manager.diagnostic_routes import Case, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
+from route_manager.task_checks import comparison_summary
+from route_manager.task_policy import TASK_MODE
 from route_manager.theme import PANEL, NeonFrame
 from route_manager.zapret_lists import entries
 
@@ -23,6 +26,8 @@ if TYPE_CHECKING:
 
 SCOPES = {
     "system": "Системное подключение",
+    "tasks": "Сравнить Zapret FLURUX с прямым",
+    "tasks_live": "Проверить работающий Zapret FLURUX",
     "active": "Активный маршрут",
     "selected": "Выбранный профиль Zapret",
     "zapret": "60 профилей FLURUX",
@@ -53,6 +58,7 @@ class DiagnosticsPanel(ttk.Frame):
         self.video = tk.StringVar(value=DEFAULT_VIDEO)
         self.udp = tk.StringVar(value=DEFAULT_UDP)
         self.summary = tk.StringVar(value="Выберите маршрут и запустите проверку.")
+        self.saved_lists = tk.BooleanVar(value=True)
         self.detail = tk.StringVar(value="Выберите строку результата, чтобы посмотреть измерения.")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
@@ -62,6 +68,7 @@ class DiagnosticsPanel(ttk.Frame):
         ttk.Button(
             header, text="Как читать результаты", command=lambda: app.help.show("diagnostics")
         ).pack(side="right")
+        ttk.Checkbutton(header, text="Мои списки", variable=self.saved_lists).pack(side="right")
         form = ttk.Frame(self)
         form.grid(row=1, column=0, sticky="ew", pady=(5, 4))
         form.columnconfigure((0, 1, 2), weight=1, uniform="targets")
@@ -177,12 +184,27 @@ class DiagnosticsPanel(ttk.Frame):
             return
         try:
             scope = next(k for k, v in SCOPES.items() if v == self.scope.get())
-            targets = Targets.parse(self.web.get(), self.video.get(), self.udp.get())
+            workload = scope in ("tasks", "tasks_live") or (
+                scope == "selected" and app.zapret.selected_profile() == TASK_MODE
+            )
+            targets = (
+                Targets.parse("example.org", "", "")
+                if workload
+                else Targets.parse(self.web.get(), self.video.get(), self.udp.get())
+            )
             if app.zapret.busy or app.check_running or app.downloading or app.advanced.mesh_busy:
                 raise ValueError("Дождитесь окончания текущей операции.")
             active = bool(app.pending or app.advanced.busy)
             settings = app._settings_snapshot()
-            if active and scope != "active":
+            if scope == "tasks_live" and not (
+                app.pending
+                and app.running_settings
+                and app.running_settings.flow_profile == TASK_MODE
+                and app.expected_engines == {"zapret"}
+                and app.ready_engines == app.expected_engines
+            ):
+                raise ValueError("Сначала запустите режим «Zapret FLURUX» и дождитесь готовности.")
+            if active and scope not in ("active", "tasks_live"):
                 if (
                     scope == "selected"
                     and app.expected_engines == {"zapret"}
@@ -190,6 +212,8 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings.strategy == settings.strategy
                     and app.running_settings.ip_family == settings.ip_family
                     and app.running_settings.flow_profile == settings.flow_profile
+                    and app.running_settings.flow_ipset == settings.flow_ipset
+                    and app.running_settings.task_rules == settings.task_rules
                     and app.running_settings.game_filter == settings.game_filter
                     and app.running_settings.youtube_ws == settings.youtube_ws
                     and app.running_settings.tcp_ports == settings.tcp_ports
@@ -200,11 +224,13 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings.exclude_ips == settings.exclude_ips
                     and app.pending
                 ):
-                    scope = "active"
+                    scope = "tasks_live" if settings.flow_profile == TASK_MODE else "active"
                 else:
                     raise ValueError(
                         "Для сравнения остановите текущий маршрут или выберите «Активный маршрут»."
                     )
+            if scope == "tasks_live" and app.running_settings:
+                settings = replace(app.running_settings, task_checks=settings.task_checks)
             if scope == "active":
                 if (
                     app.pending
@@ -226,18 +252,28 @@ class DiagnosticsPanel(ttk.Frame):
                     scope,
                     app.advanced.collect() if scope == "profile" else None,
                 )
+            if scope == "active" and cases[0].base and cases[0].base.flow_profile == TASK_MODE:
+                if app.expected_engines == {"zapret"}:
+                    cases = catalogue(
+                        replace(cases[0].base, task_checks=settings.task_checks), [], "tasks_live"
+                    )
+            if self.saved_lists.get():
+                cases = [replace(c, saved_lists=True) if c.checks is None else c for c in cases]
         except (OSError, ValueError) as exc:
             self.summary.set(str(exc))
             return
-        if scope in ("all", "zapret", "flow", "selected", "profile"):
+        if scope in ("all", "zapret", "flow", "selected", "profile", "tasks"):
             msg = f"В плане проверок: {len(cases)}. FLURUX временно запустит подходящие маршруты и остановит их после замеров. Для zapret2 Windows запросит разрешение. Для каждой строки загружается до 1 МиБ видеопробы, если задан файл. Продолжить?"
+            if any(c.checks for c in cases):
+                msg = f"Маршрутов в плане: {len(cases)}. FLURUX выполнит выбранные проверки. Временный сеанс потребует разрешения Windows и завершится после измерений. Продолжить?"
             if not messagebox.askokcancel("Проверка маршрутов", msg, parent=self):
                 return
+        self.task_report = next((c.checks for c in cases if c.checks is not None), None)
         self.targets = targets
         self.stamp = datetime.now().astimezone().isoformat(timespec="seconds")
         self.cancel.clear()
         self.busy = True
-        self.uses_active = scope == "active"
+        self.uses_active = scope in ("active", "tasks_live")
         self.active_advanced = self.uses_active and cases[0].profile is not None
         app.advanced.diagnosing = True
         app._refresh_controls()
@@ -274,6 +310,7 @@ class DiagnosticsPanel(ttk.Frame):
                             self.app.entry,
                             self.app.admin,
                             bench,
+                            lambda partial: self.queue.put((i, partial, "")),
                         )
                     except InterruptedError:
                         break
@@ -353,7 +390,8 @@ class DiagnosticsPanel(ttk.Frame):
         self.abort.state(["disabled"])
         rows = list(self.results.values())
         count = sum(
-            r.http is not None
+            r.status in ("Успешно", "Частично", "Ответ STUN")
+            or r.http is not None
             or r.ping_ms is not None
             or r.loss is not None
             or r.status == "Узел доступен"
@@ -362,6 +400,8 @@ class DiagnosticsPanel(ttk.Frame):
         self.summary.set(
             f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)} · в карточках указано, сколько маршрутов подошло из оценённых"
         )
+        if self.task_report and not self.cancel.is_set():
+            self.summary.set(comparison_summary(rows, self.task_report))
         if rows and not self.table.selection():
             self.table.selection_set(next(iter(self.results)))
         self.selection()
@@ -404,11 +444,18 @@ class DiagnosticsPanel(ttk.Frame):
                     )
                 )
                 for row in self.results.values():
+                    workload = (
+                        getattr(self, "task_report", None)
+                        if row.via in ("Прямое подключение", "Zapret FLURUX · по задачам")
+                        else None
+                    )
                     vals = (
                         self.stamp,
-                        self.targets.web,
-                        self.targets.video,
-                        f"{self.targets.udp_host}:{self.targets.udp_port}"
+                        workload.web if workload else self.targets.web,
+                        workload.media or workload.speed if workload else self.targets.video,
+                        workload.udp
+                        if workload
+                        else f"{self.targets.udp_host}:{self.targets.udp_port}"
                         if self.targets.udp_host
                         else "",
                         row.name,
