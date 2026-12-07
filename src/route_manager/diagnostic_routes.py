@@ -39,7 +39,7 @@ from route_manager.diagnostics import (
 )
 from route_manager.dns_catalog import PROTOCOLS, Resolver
 from route_manager.profiles import STRATEGIES, Obj, port, validate
-from route_manager.routes import binary, mesh_peers, start_route
+from route_manager.routes import binary, mesh_peers, profile_session
 from route_manager.runtime import Session, Update
 from route_manager.task_checks import TaskChecks, workload_results
 from route_manager.task_policy import TASK_LABEL, TASK_MODE
@@ -293,39 +293,6 @@ def basic_session(
         session.stop.set()
         while pending:
             read(0.15)
-
-
-@contextmanager
-def profile_session(p: Obj, cache: Path, stop: threading.Event) -> Iterator[Callable[[], None]]:
-    local = threading.Event()
-    ready = threading.Event()
-    errors: list[str] = []
-
-    def worker() -> None:
-        try:
-            start_route(p, local, lambda _: None, cache, ready=ready.set)
-        except Exception as exc:
-            errors.append(str(exc))
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-
-    def alive() -> None:
-        if not thread.is_alive():
-            raise OSError(errors[0] if errors else "Профиль остановлен.")
-
-    try:
-        limit = monotonic() + 45
-        while not ready.wait(0.1):
-            cancelled(stop)
-            alive()
-            if monotonic() > limit:
-                raise TimeoutError("Профиль не запустился за 45 секунд.")
-        alive()
-        yield alive
-    finally:
-        local.set()
-        thread.join()
 
 
 def dns_sample(local: int, hostname: str) -> float:

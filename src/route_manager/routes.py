@@ -11,8 +11,8 @@ import ssl
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic
 
@@ -35,6 +35,7 @@ from route_manager.security import (
     verify_external,
 )
 from route_manager.topology import authority, capsule, client, server, xray_ws
+from route_manager.tor_exits import TorExits, connect, control_args
 from route_manager.windows import managed_process, wait_handle
 
 type Notify = Callable[[str], None]
@@ -557,6 +558,7 @@ def start_route(
     *,
     ready: Callable[[], None] | None = None,
     background: bool = False,
+    exits: TorExits | None = None,
 ) -> None:
     """Supervise one route and tear down its processes on stop."""
     if (p["system_tun"] or p["kind"] == "awg") and not ctypes.windll.shell32.IsUserAnAdmin():
@@ -568,6 +570,14 @@ def start_route(
         cache / "sessions-v3", admin=bool(p["system_tun"] or p["kind"] == "awg")
     ) as folder:
         args, desc = setup(p, folder, cache)
+        if exits:
+            if engine_name(p["kind"]) != "tor":
+                raise ValueError("Регион Tor требует профиль Tor.")
+            args.extend(control_args(folder))
+            for flag, name in (("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")):
+                data = Path(args[0]).parent.parent / "data" / name
+                if data.is_file():
+                    args.extend((flag, str(data)))
         options = Noise.read(p.get("noise", {})) if background else Noise()
         cover = CoverTraffic(options, notify)
         if p["kind"] == "awg":
@@ -641,17 +651,78 @@ def start_route(
                     raise ValueError(
                         f"Движок {engine_name(p['kind'])} завершился с кодом {proc.returncode}. Проверьте реквизиты и версию."
                     )
+                if exits and reported:
+                    region = exits.pending()
+                    if region is not None:
+                        notify(
+                            exits.select(folder, port(p["local_port"]), region, stop.is_set, notify)
+                        )
                 if not reported and monotonic() - since > 1:
+                    if exits:
+                        if not (folder / "control.addr").is_file():
+                            continue
+                        with connect(folder) as ctl:
+                            phase = ctl.command("GETINFO status/bootstrap-phase")
+                        if not any("PROGRESS=100 " in line for line in phase):
+                            since = monotonic()
+                            continue
+                        notice = exits.select(
+                            folder, port(p["local_port"]), exits.region, stop.is_set, notify
+                        )
+                        notify(notice)
                     stack.callback(cover.close)
                     cover.start(
                         None
                         if https_path(p["kind"], p["system_tun"]) == "system"
                         else port(p["local_port"])
                     )
-                    notify(desc + " · процесс запущен")
+                    if not exits:
+                        notify(desc + " · процесс запущен")
                     if ready:
                         ready()
                     reported = True
+
+
+@contextmanager
+def profile_session(
+    p: Obj,
+    cache: Path,
+    stop: threading.Event,
+    notify: Notify = lambda _: None,
+    *,
+    background: bool = False,
+) -> Iterator[Callable[[], None]]:
+    """Supervise a route on its local port and join its worker on all exit paths."""
+    local = threading.Event()
+    ready = threading.Event()
+    errors: list[str] = []
+
+    def worker() -> None:
+        try:
+            start_route(p, local, notify, cache, ready=ready.set, background=background)
+        except Exception as exc:
+            errors.append(str(exc))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+
+    def alive() -> None:
+        if not thread.is_alive():
+            raise OSError(errors[0] if errors else "Профиль остановлен.")
+
+    try:
+        limit = monotonic() + 45
+        while not ready.wait(0.1):
+            if stop.is_set():
+                raise InterruptedError("Операция остановлена.")
+            alive()
+            if monotonic() > limit:
+                raise TimeoutError("Профиль не запустился за 45 секунд.")
+        alive()
+        yield alive
+    finally:
+        local.set()
+        thread.join()
 
 
 def mesh_peers(exe: str = "") -> list[Obj]:

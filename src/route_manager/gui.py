@@ -31,6 +31,7 @@ from route_manager.config import (
     zapret_options,
 )
 from route_manager.diagnostics_gui import DiagnosticsPanel
+from route_manager.exit_gui import edit_exit
 from route_manager.help_gui import HelpPanel
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
@@ -51,6 +52,7 @@ from route_manager.theme import (
     text_navigation,
 )
 from route_manager.tor_bundle import install_bundle, installed_tor
+from route_manager.tor_exits import TorExits
 from route_manager.zapret_gui import ZapretPanel
 from route_manager.zapret_presets import FAMILIES
 
@@ -96,6 +98,7 @@ class App:
             saved = Settings()
             load_error = str(exc)
         self.events: SimpleQueue[Update] = SimpleQueue()
+        self.exit_country = saved.exit_country
         self.noise_profiles = saved.noise_profiles
         self.download_stop = threading.Event()
         self.downloading = False
@@ -387,6 +390,8 @@ class App:
             check, text="Подтвердить выход Tor", command=lambda: self.check(True, identity=True)
         )
         self.ip_check.pack(anchor="w", pady=(0, 5))
+        self.exit_button = ttk.Button(check, text="Выходной IP…", command=self.choose_exit)
+        self.exit_button.pack(anchor="w")
         feedback = ttk.Frame(check, style="Card.TFrame")
         feedback.pack(side="bottom", fill="x")
         ttk.Separator(feedback).pack(fill="x", pady=(0, 6))
@@ -532,6 +537,7 @@ class App:
         else:
             self.zapret_link.pack_forget()
             self.tor_clients.pack(fill="x", side="bottom", pady=(7, 0))
+        self._refresh_controls()
 
     def _transport_changed(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
         self.bridge_sets[self.shown_transport] = self.bridges.get("1.0", "end-1c")
@@ -554,6 +560,7 @@ class App:
         return Settings(
             mode=select_key(MODES, self.mode.get()),
             noise_profiles=self.noise_profiles,
+            exit_country=self.exit_country,
             flow_profile=self.zapret.selected_profile(),
             game_filter=select_key(flowseal.GAME, self.zapret.game.get()),
             youtube_ws=select_key(flowseal.YOUTUBE, self.zapret.youtube.get()),
@@ -579,6 +586,28 @@ class App:
             webtunnel_bridges=self.bridge_sets["webtunnel"],
             obfs4_bridges=self.bridge_sets["obfs4"],
             snowflake_bridges=self.bridge_sets["snowflake"],
+        )
+
+    def choose_exit(self) -> None:
+        """Save an exit preference or request a new verified IP from the active Tor session."""
+        active = self.tor_ready and self.session is not None
+
+        def apply(region: str) -> None:
+            saved = load_settings(self.settings_path)
+            save_settings(self.settings_path, replace(saved, exit_country=region))
+            self.exit_country = region
+            if active and self.session and self.session.exits and self.tor_ready:
+                self.tor_ready = False
+                self.session.exits.changes.put(region)
+                self.probe_result.set("Подбор нового выхода Tor…")
+                self._refresh_controls()
+
+        edit_exit(
+            self.root,
+            self.exit_country,
+            active=active,
+            apply=apply,
+            hint="Страна относится к выходу Tor. WebTunnel и другие мосты сохраняются. IP подтверждает Tor Project, страну определяет GeoIP Tor.",
         )
 
     def edit_noise(self, *, standalone: bool = False) -> None:
@@ -756,6 +785,7 @@ class App:
             if settings.mode != "zapret" and not settings.tor:
                 self._get_tor()
                 return
+            exits = TorExits(settings.exit_country) if settings.mode != "zapret" else None
             cascade = settings.mode == "cascade"
             tor = prepare_tor(settings) if settings.mode != "zapret" else None
             bridge_domains = webtunnel_domains(tor) if cascade and tor else ()
@@ -787,6 +817,7 @@ class App:
         self._log("app", f"Выбран режим {MODES[settings.mode]}.")
         self.running_settings = settings
         self.session = Session(self.data, self.entry, self.events)
+        self.session.exits = exits
         self.session.cover_engine = "tor" if tor else "zapret"
         self.session.cover = CoverTraffic(
             settings.noise(), lambda msg: self.events.put(Update("app", "log", msg))
@@ -890,6 +921,18 @@ class App:
 
     def _refresh_controls(self) -> None:
         self.zapret.controls()
+        self.advanced.refresh_exit()
+        self.exit_button.state(
+            [
+                "disabled"
+                if self.closing
+                or self.diagnostics.busy
+                or self.downloading
+                or (self.pending and not self.tor_ready)
+                or self.mode.get() == MODES["zapret"]
+                else "!disabled"
+            ]
+        )
         active = bool(self.pending) or self.downloading
         stopping = (
             self.download_stop.is_set()
@@ -987,6 +1030,9 @@ class App:
                     self.zapret.tasks.verify_next = False
                 self.pending.discard(event.engine)
                 self._refresh_controls()
+            elif event.kind == "exit":
+                self.probe_result.set(event.message)
+                self._log("tor", event.message)
             elif event.kind == "check":
                 self.check_running = False
                 self.probe_result.set(event.message)

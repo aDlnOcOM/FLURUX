@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from route_manager.dns_catalog import Resolver
+from route_manager.exits import country
 from route_manager.noise import Noise, https_path
 
 type Obj = dict[str, Any]
@@ -90,6 +91,9 @@ def template(kind: str) -> Obj:
     return {
         **({"resolver": {}} if kind == "dns_catalog" else {}),
         "noise": {},
+        "exit_group": "",
+        "exit_country": "",
+        "exit_select": False,
         "id": uuid.uuid4().hex,
         "kind": kind,
         "name": STRATEGIES[kind][0],
@@ -154,6 +158,10 @@ def validate(p: Obj) -> None:
     if not re.fullmatch("[0-9a-f]{32}", p["id"]) or p["kind"] not in STRATEGIES:
         raise ValueError("Неизвестный профиль.")
     port(p["local_port"])
+    group = p.get("exit_group", "")
+    if not isinstance(group, str) or len(group) > 100 or (group and not group.isprintable()):
+        raise ValueError("Укажите название группы выходов до 100 символов.")
+    country(p.get("exit_country", ""))
     Noise.read(p.get("noise", {})).validate(
         https_path(p["kind"], p["system_tun"]), tor=p["kind"].startswith("tor_"), zapret=False
     )

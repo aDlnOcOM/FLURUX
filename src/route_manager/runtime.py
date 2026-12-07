@@ -18,6 +18,7 @@ from route_manager.config import (
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.security import guard_session
+from route_manager.tor_exits import TorExits, control_args
 from route_manager.windows import (
     managed_process,
     process_exit_code,
@@ -75,6 +76,7 @@ class Session:
         self.zapret_finished = threading.Event()
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
+        self.exits: TorExits | None = None
 
     def start(self, zapret: ZapretConfig | None, tor: TorConfig | None, cascade: bool) -> None:
         """Start the configured engines and choose whether Tor waits for zapret2."""
@@ -172,11 +174,36 @@ class Session:
                 path = config.exe.parent.parent / "data" / file
                 if path.is_file():
                     args.extend((option, str(path)))
+            exits = self.exits
+            if exits:
+                args.extend(control_args(folder))
+
+            def cancelled() -> bool:
+                return self.stop.is_set() or (cascade and self.zapret_finished.is_set())
+
+            def report(message: str) -> None:
+                self.emit("tor", "status", message)
+
+            def choose(region: str) -> None:
+                if exits:
+                    report("Подбор выходного IP…")
+                    try:
+                        message = exits.select(folder, config.port, region, cancelled, report)
+                    except (OSError, ValueError) as err:
+                        self.emit("tor", "exit", str(err))
+                        raise
+                    self.emit("tor", "exit", message)
+                    self.emit("tor", "status", "Подключён · 100%", ready=True)
+
             self.emit("tor", "status", "Подключение · 0%")
             with managed_process(args, cwd, log_file) as process:
                 while not self.stop.wait(0.15):
                     if cascade and self.zapret_finished.is_set():
                         raise OSError("zapret2 завершился. Каскад Tor остановлен.")
+                    if exits and exits.current:
+                        requested = exits.pending()
+                        if requested is not None:
+                            choose(requested)
                     code = process.poll()
                     for line in tail.read(final=code is not None):
                         self.emit("tor", "log", URL_LOG.sub("[URL скрыт]", line))
@@ -184,6 +211,8 @@ class Session:
                         if match and code is None:
                             progress = int(match[1])
                             if progress == 100:
+                                if exits and not exits.current:
+                                    choose(exits.region)
                                 if self.cover_engine == "tor":
                                     self.cover.start(config.port)
                                 self.emit("tor", "status", "Подключён · 100%", ready=True)

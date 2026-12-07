@@ -72,6 +72,41 @@ class DesktopTests(unittest.TestCase):
             return
         self.fail("Заголовок вкладки недоступен: " + title)
 
+    def test_exit_country_selection_persists_and_updates_a_running_session(self) -> None:
+        from route_manager.config import MODES
+        from route_manager.runtime import Session
+        from route_manager.tor_exits import TorExits
+
+        self.app.mode.set(MODES["tor"])
+        self.app._mode_changed()
+
+        def select(label: str, action: str) -> None:
+            self.app.exit_button.invoke()
+            dialog = next(
+                w
+                for w in self.root.winfo_children()
+                if isinstance(w, tk.Toplevel) and "Выходной IP" in w.title()
+            )
+            frame = dialog.winfo_children()[0]
+            box = next(w for w in frame.winfo_children() if isinstance(w, ttk.Combobox))
+            box.set(label)
+            bar = next(w for w in frame.winfo_children() if isinstance(w, ttk.Frame))
+            next(
+                w for w in bar.winfo_children() if isinstance(w, ttk.Button) and w["text"] == action
+            ).invoke()
+
+        select("Германия", "Применить")
+        self.assertEqual(load_settings(self.app.settings_path).exit_country, "DE")
+        self.app.session = Session(self.app.data, self.app.entry, self.app.events)
+        self.app.session.exits = TorExits("DE")
+        self.app.tor_ready = True
+        self.app.pending = {"tor"}
+        self.app._refresh_controls()
+        select("США", "Сменить IP")
+        self.assertEqual(self.app.session.exits.pending(), "US")
+        self.assertEqual(load_settings(self.app.settings_path).exit_country, "US")
+        self.app.pending.clear()
+
     def test_dns_picker_and_profile_noise(self) -> None:
         self.app.advanced.open_dns()
         dialog = next(w for w in self.root.winfo_children() if isinstance(w, DnsDialog))
@@ -273,7 +308,11 @@ class DesktopTests(unittest.TestCase):
     def test_profile_tabs_fit_and_fields_are_reachable(self) -> None:
         panel = self.app.advanced
         tabs = self.app.help.tabs
-        help_button = next(w for w in panel.footer.winfo_children() if isinstance(w, ttk.Button))
+        help_button = next(
+            w
+            for w in panel.footer.winfo_children()
+            if isinstance(w, ttk.Button) and w.cget("text") == "Справка · F1"
+        )
         for size in ("800x590", "900x620"):
             self.root.geometry(size)
             for kind in STRATEGIES:
@@ -288,6 +327,7 @@ class DesktopTests(unittest.TestCase):
                             *panel.action_buttons,
                             panel.stop_button,
                             panel.status_label,
+                            panel.exit_button,
                             help_button,
                         ):
                             self.assertTrue(w.winfo_ismapped())

@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from route_manager.accessibility import named
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_gui import AddressBook, DnsDialog
+from route_manager.exit_gui import edit_exit
 from route_manager.form_view import FormView
 from route_manager.noise import CoverTraffic, Noise, https_path
 from route_manager.noise_gui import edit_noise
@@ -28,6 +29,7 @@ from route_manager.profiles import (
     update_profile,
     validate,
 )
+from route_manager.proxy_pool import ProxyPool, supports
 from route_manager.routes import (
     binary,
     command,
@@ -40,6 +42,7 @@ from route_manager.routes import (
 )
 from route_manager.security import unlock_network
 from route_manager.theme import NeonFrame
+from route_manager.tor_exits import TorExits
 
 
 class AdvancedPanel:
@@ -68,6 +71,8 @@ class AdvancedPanel:
         self.mesh_busy = False
         self.diagnosing = False
         self.active_profile: Obj | None = None
+        self.tor_exits: TorExits | None = None
+        self.exit_pool: ProxyPool | None = None
         self.available_exits: set[str] = set()
         self.busy = False
         self.closing = False
@@ -133,7 +138,12 @@ class AdvancedPanel:
         self.footer.grid(row=3, column=0, sticky="ew")
         self.footer.columnconfigure(0, weight=1)
         self.status_label = ttk.Label(self.footer, textvariable=self.status, wraplength=570)
-        self.status_label.grid(row=0, column=0, sticky="w")
+        self.status_label.grid(row=0, column=0, sticky="ew")
+        self.status_label.bind(
+            "<Configure>", lambda ev: self.status_label.configure(wraplength=max(100, ev.width - 4))
+        )
+        self.exit_button = ttk.Button(self.footer, text="Выходной IP…", command=self.choose_exit)
+        self.exit_button.grid(row=0, column=3, sticky="e", padx=3)
         self.mesh_status = tk.StringVar(value="Нажмите «Обновить», чтобы загрузить список узлов.")
         self.mesh_buttons: list[ttk.Button] = []
         self.disabled_fields: list[ttk.Widget] = []
@@ -228,6 +238,8 @@ class AdvancedPanel:
                 row=4, column=1, sticky="w"
             )
         self.field(main, 0, p, "name", "Название")
+        if supports(dict(p, system_tun=False)):
+            self.field(main, 13, p, "exit_group", "Группа выходов (для подбора IP)")
         if engine_name(p["kind"]) != "python":
             self.field(main, 1, p, "engine_path", engine_name(p["kind"]) + ".exe", file=True)
         if p["kind"] not in ("ech", "awg", "mesh_exit", "mesh_relay"):
@@ -275,6 +287,8 @@ class AdvancedPanel:
             flag = tk.BooleanVar(value=p["system_tun"])
 
             def toggle_dns(*args: str) -> None:
+                p["system_tun"] = flag.get()
+                self.refresh_exit()
                 btn.state(["!disabled" if flag.get() else "disabled"])
 
             toggle_dns()
@@ -426,6 +440,46 @@ class AdvancedPanel:
                 row=row, column=2
             )
 
+    def choose_exit(self) -> None:
+        """Edit the current route's country, or rotate its verified exit."""
+        if (
+            self.admin
+            or self.closing
+            or self.diagnosing
+            or (self.busy and self.active_profile is None)
+        ):
+            return
+        try:
+            p = self.collect()
+            if not (p["kind"].startswith("tor_") or supports(p)):
+                raise ValueError("Выбор выхода доступен для Tor и профилей с локальным SOCKS5.")
+        except ValueError as err:
+            self.status.set(str(err))
+            return
+        active = self.busy
+
+        def apply(region: str) -> None:
+            if active:
+                worker = self.tor_exits or self.exit_pool
+                if not self.busy or worker is None:
+                    raise ValueError(
+                        "Для подбора по готовым профилям сохраните группу выходов и подключитесь заново."
+                    )
+                worker.changes.put(region)
+            self.current.update(exit_country=region, exit_select=True)
+            self.status.set(
+                "Подбор нового выхода…"
+                if active
+                else "Страна выхода выбрана. Сохраните профиль или подключитесь."
+            )
+
+        hint = (
+            "IP подтверждает Tor Project, страну определяет GeoIP Tor."
+            if p["kind"].startswith("tor_")
+            else "Для перебора серверов укажите одинаковую группу выходов в своих SOCKS5-профилях. Публичный IP и страну проверяет Cloudflare через каждый маршрут."
+        )
+        edit_exit(self.root, p.get("exit_country", ""), active=active, hint=hint, apply=apply)
+
     def edit_noise(self) -> None:
         """Edit the current cascade profile without saving unrelated draft fields."""
         if self.busy or self.closing or self.diagnosing:
@@ -543,7 +597,24 @@ class AdvancedPanel:
         """Post a status message from a worker."""
         self.queue.put(("status", message))
 
+    def refresh_exit(self) -> None:
+        """Expose the picker only for a compatible editable or running route."""
+        p = self.current
+        enabled = (
+            not self.admin
+            and not self.closing
+            and not self.diagnosing
+            and bool(p)
+            and (
+                bool(self.active_profile and (self.exit_pool or self.tor_exits))
+                if self.busy
+                else p["kind"].startswith("tor_") or supports(p)
+            )
+        )
+        self.exit_button.state(["!disabled" if enabled else "disabled"])
+
     def _editing_controls(self) -> None:
+        self.refresh_exit()
         widgets: list[ttk.Widget] = [self.kind, self.pick, self.new_button, *self.action_buttons]
         if self.busy:
             for page in self.editor.winfo_children():
@@ -665,6 +736,17 @@ class AdvancedPanel:
             self.status.set(str(err))
             return
 
+        tor_exit = TorExits(p.get("exit_country", "")) if p["kind"].startswith("tor_") else None
+        pool = (
+            ProxyPool(self.saved, p)
+            if supports(p) and (p.get("exit_group", "").strip() or p.get("exit_select"))
+            else None
+        )
+        self.tor_exits, self.exit_pool = tor_exit, pool
+
+        def ready(chosen: Obj) -> None:
+            self.queue.put(("route-ready", copy.deepcopy(chosen)))
+
         def work() -> None:
             if self.admin:
                 if not (
@@ -694,14 +776,17 @@ class AdvancedPanel:
                         self.stop_event.wait()
                     finally:
                         cover.close()
+            elif pool:
+                pool.run(self.cache, self.stop_event, self.notify, ready)
             else:
                 start_route(
                     p,
                     self.stop_event,
                     self.notify,
                     self.cache,
-                    ready=lambda: self.queue.put(("route-ready", copy.deepcopy(p))),
+                    ready=lambda: ready(p),
                     background=True,
+                    exits=tor_exit,
                 )
                 self.notify("Маршрут остановлен.")
 
@@ -788,7 +873,9 @@ class AdvancedPanel:
                 self._mesh_controls()
             elif kind == "route-ready" and isinstance(value, dict):
                 self.active_profile = value
+                self.refresh_exit()
             elif kind == "done":
+                self.tor_exits, self.exit_pool = None, None
                 self.active_profile = None
                 self.busy = False
                 self.stop_button.state(["disabled"])

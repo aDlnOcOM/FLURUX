@@ -87,6 +87,7 @@ class Settings:
     chat_media_udp: str = ""
     chat_media_quic: str = "443"
 
+    exit_country: str = ""
     noise_profiles: str = "{}"
 
     def noise_key(self) -> str:
