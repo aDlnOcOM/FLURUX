@@ -458,15 +458,22 @@ class AdvancedPanel:
             return
         active = self.busy
 
-        def apply(region: str) -> None:
+        worker = self.tor_exits or self.exit_pool
+
+        def apply(region: str, remember: bool) -> None:
             if active:
-                worker = self.tor_exits or self.exit_pool
-                if not self.busy or worker is None:
-                    raise ValueError(
-                        "Для подбора по готовым профилям сохраните группу выходов и подключитесь заново."
-                    )
+                if (
+                    worker is None
+                    or worker is not (self.tor_exits or self.exit_pool)
+                    or self.active_profile is None
+                    or self.stop_event.is_set()
+                ):
+                    raise ValueError("Сеанс изменился. Откройте выбор IP заново.")
+                self.active_profile = None
+                self.refresh_exit()
                 worker.changes.put(region)
-            self.current.update(exit_country=region, exit_select=True)
+            if remember:
+                self.current.update(exit_country=region, exit_select=True)
             self.status.set(
                 "Подбор нового выхода…"
                 if active
@@ -478,7 +485,13 @@ class AdvancedPanel:
             if p["kind"].startswith("tor_")
             else "Для перебора серверов укажите одинаковую группу выходов в своих SOCKS5-профилях. Публичный IP и страну проверяет Cloudflare через каждый маршрут."
         )
-        edit_exit(self.root, p.get("exit_country", ""), active=active, hint=hint, apply=apply)
+        edit_exit(
+            self.root,
+            p.get("exit_country", ""),
+            current=worker.current if active and worker else None,
+            hint=hint,
+            apply=apply,
+        )
 
     def edit_noise(self) -> None:
         """Edit the current cascade profile without saving unrelated draft fields."""

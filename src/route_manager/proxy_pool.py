@@ -38,6 +38,7 @@ class ProxyPool:
         self.port = port(initial["local_port"])
         self.region = country(initial.get("exit_country", ""))
         self.changes: SimpleQueue[str] = SimpleQueue()
+        self.current: ExitIP | None = None
 
     def _rank(
         self,
@@ -77,12 +78,12 @@ class ProxyPool:
     ) -> None:
         """Probe through each saved route, then verify the winner on the user's port."""
         active: Obj | None = None
-        current: ExitIP | None = None
         check: Callable[[], None] | None = None
         region: str | None = self.region
         with ExitStack() as live:
             while not stop.is_set():
                 if region is not None:
+                    current = self.current
                     ranked = self._rank(
                         region,
                         current.ip if current else "",
@@ -112,7 +113,7 @@ class ProxyPool:
                             if stop.is_set():
                                 return
                             continue
-                        current, active = measured, final
+                        self.current, active = measured, final
                         self.region = region
                         ready(final)
                         notify(f"{final['name']} · {measured.label()}")
@@ -130,7 +131,7 @@ class ProxyPool:
                             if recovered.ip != current.ip or recovered.country != current.country:
                                 raise OSError("Не удалось восстановить прежний выход.")
                             active = old
-                            ready(old)
+                        ready(old)
                         notify("Новый подходящий IP не найден. Сохранён выход · " + current.label())
                     region = None
                 if check:

@@ -20,6 +20,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from route_manager.config import TRANSPORTS, load_settings  # noqa: E402
 from route_manager.dns_gui import DnsDialog  # noqa: E402
+from route_manager.exits import ExitIP  # noqa: E402
 from route_manager.form_view import FormView  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, template  # noqa: E402
@@ -92,20 +93,66 @@ class DesktopTests(unittest.TestCase):
             box.set(label)
             bar = next(w for w in frame.winfo_children() if isinstance(w, ttk.Frame))
             next(
-                w for w in bar.winfo_children() if isinstance(w, ttk.Button) and w["text"] == action
+                w
+                for w in [*frame.winfo_children(), *bar.winfo_children()]
+                if isinstance(w, ttk.Button) and w["text"] == action
             ).invoke()
 
         select("Германия", "Применить")
         self.assertEqual(load_settings(self.app.settings_path).exit_country, "DE")
         self.app.session = Session(self.app.data, self.app.entry, self.app.events)
-        self.app.session.exits = TorExits("DE")
+        select("Авто · по задержке", "Применить")
+        self.app.session.exits = TorExits("")
+        self.app.session.exits.current = ExitIP("1.1.1.1", "DE", 70)
         self.app.tor_ready = True
         self.app.pending = {"tor"}
+        self.app._refresh_controls()
+        select("США", "Другой IP в этой стране")
+        self.assertEqual(self.app.session.exits.pending(), "DE")
+        self.assertEqual(load_settings(self.app.settings_path).exit_country, "")
+        self.assertEqual(self.app.exit_country, "")
+        self.assertTrue(self.app.exit_button.instate(["disabled"]))
+        self.app.tor_ready = True
         self.app._refresh_controls()
         select("США", "Сменить IP")
         self.assertEqual(self.app.session.exits.pending(), "US")
         self.assertEqual(load_settings(self.app.settings_path).exit_country, "US")
         self.app.pending.clear()
+
+    def test_cascade_rotates_within_verified_country_after_auto(self) -> None:
+        from route_manager.proxy_pool import ProxyPool
+
+        panel = self.app.advanced
+        p = template("https")
+        p.update(exit_group="home", exit_country="")
+        panel.edit(p)
+        panel.busy = True
+        panel.active_profile = p
+        pool = ProxyPool([p], p)
+        pool.current = ExitIP("8.8.8.8", "US", 58)
+        panel.exit_pool = pool
+        panel.refresh_exit()
+        panel.exit_button.invoke()
+        dialog = next(
+            w
+            for w in self.root.winfo_children()
+            if isinstance(w, tk.Toplevel) and "Выходной IP" in w.title()
+        )
+        children = dialog.winfo_children()[0].winfo_children()
+        self.assertTrue(
+            any(isinstance(w, ttk.Label) and "США · 8.8.8.8" in w["text"] for w in children)
+        )
+        next(w for w in children if isinstance(w, ttk.Combobox)).set("Германия")
+        next(
+            w
+            for w in children
+            if isinstance(w, ttk.Button) and w["text"] == "Другой IP в этой стране"
+        ).invoke()
+        self.assertEqual(pool.changes.get_nowait(), "US")
+        self.assertEqual(panel.current["exit_country"], "")
+        self.assertTrue(panel.exit_button.instate(["disabled"]))
+        panel.queue.put(("route-ready", p))
+        self.pump(lambda: panel.exit_button.instate(["!disabled"]))
 
     def test_dns_picker_and_profile_noise(self) -> None:
         self.app.advanced.open_dns()

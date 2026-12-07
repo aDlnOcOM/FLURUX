@@ -657,6 +657,8 @@ def start_route(
                         notify(
                             exits.select(folder, port(p["local_port"]), region, stop.is_set, notify)
                         )
+                        if ready:
+                            ready()
                 if not reported and monotonic() - since > 1:
                     if exits:
                         if not (folder / "control.addr").is_file():

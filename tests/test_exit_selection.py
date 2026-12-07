@@ -92,10 +92,14 @@ class ExitTests(unittest.TestCase):
             self.assertIn(
                 "SocksPort=127.0.0.1:19050 ExitNodes=$" + "B" * 40, ctl.command.call_args.args[0]
             )
-            sample.side_effect = [b, b, b]
+            sample.side_effect = [a, b, c]
             message = selection.select(Path("."), 19050, "US", lambda: False, lambda _: None)
             self.assertEqual(selection.current, b)
             self.assertIn("Сохранён", message)
+            new_us = ExitIP("8.8.4.4", "US", 200)
+            sample.side_effect = [b, c, new_us, new_us]
+            selection.select(Path("."), 19050, "US", lambda: False, lambda _: None)
+            self.assertEqual(selection.current, new_us)
             sample.side_effect = [b, a, c, c]
             selection.select(Path("."), 19050, "DE", lambda: False, lambda _: None)
             self.assertEqual(selection.current, c)
@@ -107,14 +111,15 @@ class ExitTests(unittest.TestCase):
         other = dict(seed, id="b" * 32, name="Second server")
         pool = ProxyPool([seed, other], seed)
         first = ExitIP("8.8.8.8", "US", 60)
-        second = ExitIP("1.1.1.1", "DE", 70)
+        second = ExitIP("8.8.4.4", "US", 70)
         stop = threading.Event()
         profiles = []
         notes = []
 
         def ready(p: dict) -> None:
             profiles.append((p["id"], p["local_port"]))
-            pool.changes.put("DE")
+            assert pool.current is not None
+            pool.changes.put(pool.current.country)
 
         def status(message: str) -> None:
             notes.append(message)
@@ -122,7 +127,9 @@ class ExitTests(unittest.TestCase):
                 stop.set()
 
         with (
-            patch.object(pool, "_rank", side_effect=[[(first, seed)], [(second, other)], []]),
+            patch.object(
+                pool, "_rank", side_effect=[[(first, seed)], [(second, other)], []]
+            ) as rank,
             patch(
                 "route_manager.proxy_pool.profile_session",
                 side_effect=lambda *args, **kwargs: nullcontext(lambda: None),
@@ -130,8 +137,15 @@ class ExitTests(unittest.TestCase):
             patch("route_manager.proxy_pool.probe", side_effect=[first, second]),
         ):
             pool.run(Path("."), stop, status, ready)
-        self.assertEqual(profiles, [(seed["id"], 19089), (other["id"], 19089)])
-        self.assertIn("1.1.1.1", notes[-1])
+        self.assertEqual(
+            profiles, [(seed["id"], 19089), (other["id"], 19089), (other["id"], 19089)]
+        )
+        self.assertEqual(
+            [entry.args[:2] for entry in rank.call_args_list],
+            [("", ""), ("US", first.ip), ("US", second.ip)],
+        )
+        self.assertEqual(pool.current, second)
+        self.assertIn(second.ip, notes[-1])
 
     def test_only_explicit_pool_members_are_measured(self) -> None:
         p = template("https")

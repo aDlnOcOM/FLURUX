@@ -116,8 +116,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(installed){
             unsigned major=0,minor=0,patch=0;
             choice.newer=swscanf_s(version,L"%u.%u.%u",&major,&minor,&patch)!=3 ||
-                         major>0 || minor>5 || (minor==5 && patch>6);
-            choice.older=!choice.newer && choice.version!=L"0.5.6";
+                         major>0 || minor>5 || (minor==5 && patch>7);
+            choice.older=!choice.newer && choice.version!=L"0.5.7";
         }
         auto action=DialogBoxParamW(GetModuleHandleW(nullptr),
             MAKEINTRESOURCEW(installed?IDD_MAINTAIN:IDD_INSTALL),nullptr,setup_dialog,
@@ -134,7 +134,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                 return rc;
             }
             if(rc==ERROR_INSTALL_USEREXIT)return rc;
-            if(choice.version!=L"0.5.6" || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
+            if(choice.version!=L"0.5.7" || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
                 auto message=L"Не удалось удалить FLURUX. Код Windows Installer: "+std::to_wstring(rc);
                 MessageBoxW(nullptr,message.c_str(),L"FLURUX",MB_ICONERROR);return rc;
             }

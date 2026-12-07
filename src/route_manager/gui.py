@@ -590,22 +590,28 @@ class App:
 
     def choose_exit(self) -> None:
         """Save an exit preference or request a new verified IP from the active Tor session."""
-        active = self.tor_ready and self.session is not None
+        session = self.session if self.tor_ready else None
+        exits = session.exits if session else None
 
-        def apply(region: str) -> None:
-            saved = load_settings(self.settings_path)
-            save_settings(self.settings_path, replace(saved, exit_country=region))
-            self.exit_country = region
-            if active and self.session and self.session.exits and self.tor_ready:
+        def apply(region: str, remember: bool) -> None:
+            if session and (
+                session is not self.session or session.stop.is_set() or not self.tor_ready
+            ):
+                raise ValueError("Сеанс изменился. Откройте выбор IP заново.")
+            if remember:
+                saved = load_settings(self.settings_path)
+                save_settings(self.settings_path, replace(saved, exit_country=region))
+                self.exit_country = region
+            if exits:
                 self.tor_ready = False
-                self.session.exits.changes.put(region)
+                exits.changes.put(region)
                 self.probe_result.set("Подбор нового выхода Tor…")
                 self._refresh_controls()
 
         edit_exit(
             self.root,
             self.exit_country,
-            active=active,
+            current=exits.current if exits else None,
             apply=apply,
             hint="Страна относится к выходу Tor. WebTunnel и другие мосты сохраняются. IP подтверждает Tor Project, страну определяет GeoIP Tor.",
         )
