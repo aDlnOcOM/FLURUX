@@ -22,7 +22,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool select_tab = argc==3 && (operation==L"/ordinary" || operation==L"/open") &&
         (tab==L"connection" || tab==L"settings" || tab==L"mesh" || tab==L"zapret");
     const bool package = argc==3 && operation==L"/flowseal" &&
-        (tab==L"remove" || (tab.size()==32 && tab.find_first_not_of(L"0123456789abcdef")==std::wstring::npos));
+        (tab==L"remove" || tab==L"rollback" || (tab.size()==32 && tab.find_first_not_of(L"0123456789abcdef")==std::wstring::npos));
     if (argc!=1 && !vpn && !select_tab && !package) return ERROR_INVALID_PARAMETER;
     const bool elevated = IsUserAnAdmin() != FALSE;
     if (package && !elevated) return ERROR_ELEVATION_REQUIRED;

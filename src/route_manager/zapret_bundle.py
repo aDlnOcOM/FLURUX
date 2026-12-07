@@ -73,6 +73,11 @@ def install(source: Path, stop: threading.Event, progress: Callable[[str], None]
         _maintenance(nonce)
 
 
+def rollback() -> None:
+    """Ask the installed launcher to restore its verified previous package."""
+    _maintenance("rollback")
+
+
 def remove() -> None:
     """Remove the protected Flowseal installation."""
     _maintenance("remove")

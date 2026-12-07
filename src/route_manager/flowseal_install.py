@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import zipfile
 from collections.abc import Iterator
 from ctypes import wintypes as wt
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from route_manager import flowseal as feed
 from route_manager.private_files import Attributes, adv, kernel, ptr
-from route_manager.security import program_files, protected_path
+from route_manager.security import guard_path, program_files, protected_path
 
 PROFILE = re.compile(r"general(?: \(([A-Z0-9 ]{1,48})\))?\.bat", re.I)
 MEMBER = re.compile(
@@ -230,7 +231,7 @@ def _write_stage(stage: Path, members: dict[str, bytes]) -> None:
         kernel.LocalFree(descriptor)
 
 
-def activate(root: Path, members: dict[str, bytes], tag: str) -> None:
+def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool = False) -> None:
     """Stage all files and restore the prior installation on a failed swap under the lease."""
     stage = root.with_name("flowseal.stage")
     previous = root.with_name("flowseal.previous")
@@ -241,7 +242,8 @@ def activate(root: Path, members: dict[str, bytes], tag: str) -> None:
             previous.rename(root)
     if stage.exists():
         shutil.rmtree(stage)
-    if (old := installed_version(root)) and feed.version(tag) < feed.version(old):
+    old = installed_version(root)
+    if old and feed.version(tag) < feed.version(old) and not rollback:
         raise ValueError("Установлена более новая версия Flowseal.")
     try:
         _write_stage(stage, members)
@@ -257,7 +259,31 @@ def activate(root: Path, members: dict[str, bytes], tag: str) -> None:
         if stage.exists():
             shutil.rmtree(stage)
     if previous.exists():
-        shutil.rmtree(previous)
+        archive = root.with_name("flowseal.backup")
+        if old and feed.version(old) < feed.version(tag):
+            if archive.exists():
+                shutil.rmtree(archive)
+            previous.rename(archive)
+        else:
+            shutil.rmtree(previous)
+
+
+def restore_package(root: Path) -> None:
+    """Verify the protected backup and activate it while the maintenance lease is held."""
+    backup = root.with_name("flowseal.backup")
+    tag = installed_version(backup)
+    current = installed_version(root)
+    if not tag or not current or feed.version(tag) >= feed.version(current):
+        raise ValueError("Предыдущая версия недоступна.")
+    check = subprocess.run(
+        [guard_path(), "verify-flow", backup], timeout=45, creationflags=subprocess.CREATE_NO_WINDOW
+    )
+    if check.returncode:
+        raise ValueError("Сохранённый пакет не прошёл проверку.")
+    members = {
+        p.relative_to(backup).as_posix(): p.read_bytes() for p in backup.rglob("*") if p.is_file()
+    }
+    activate(root, members, tag, rollback=True)
 
 
 def maintenance(nonce: str) -> int:
@@ -265,9 +291,9 @@ def maintenance(nonce: str) -> int:
     root = folder()
     try:
         protected_path(root.parent)
-        if nonce != "remove" and not NONCE.fullmatch(nonce):
+        if nonce not in ("remove", "rollback") and not NONCE.fullmatch(nonce):
             return 87
-        if nonce != "remove":
+        if nonce not in ("remove", "rollback"):
             # Snapshot the bytes before hashing. No archive path crosses the elevation boundary.
             with mmap.mmap(
                 -1,
@@ -284,6 +310,7 @@ def maintenance(nonce: str) -> int:
                 root,
                 root.with_name("flowseal.stage"),
                 root.with_name("flowseal.previous"),
+                root.with_name("flowseal.backup"),
             ):
                 if path.exists():
                     protected_path(path)
@@ -294,9 +321,12 @@ def maintenance(nonce: str) -> int:
                     root,
                     root.with_name("flowseal.previous"),
                     root.with_name("flowseal.stage"),
+                    root.with_name("flowseal.backup"),
                 ):
                     if path.exists():
                         shutil.rmtree(path)
+            elif nonce == "rollback":
+                restore_package(root)
             else:
                 activate(root, members, tag)
         return 0
