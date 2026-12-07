@@ -5,7 +5,8 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from route_manager.accessibility import named
-from route_manager.exits import REGIONS, ExitIP, country
+from route_manager.countries import REGIONS
+from route_manager.exits import ExitIP, country
 
 
 def edit_exit(
@@ -31,14 +32,27 @@ def edit_exit(
     ttk.Label(body, text="Страна выходного IP", style="Section.TLabel").pack(anchor="w")
     value = tk.StringVar(win, value=REGIONS.get(region, region))
     box = named(
-        ttk.Combobox(body, textvariable=value, values=tuple(REGIONS.values())),
+        ttk.Combobox(body, textvariable=value, values=tuple(REGIONS.values()), height=14),
         "Страна выходного IP",
     )
+
+    def filter_countries() -> None:
+        query = value.get().strip().casefold()
+        names = tuple(REGIONS.values())
+        if query and not any(query == name.casefold() for name in names):
+            names = tuple(
+                name
+                for code, name in REGIONS.items()
+                if query in name.casefold() or query == code.lower()
+            )
+        box.configure(values=names)
+
+    box.configure(postcommand=filter_countries)
     box.pack(fill="x", pady=6)
     ttk.Label(
         body,
         text=hint
-        + " Можно ввести двухбуквенный код страны. В режиме «Авто» используется выход с наименьшим временем ответа HTTPS среди проверенных.",
+        + " Введите часть названия и раскройте список или укажите код страны. Доступность зависит от выходных узлов. «Авто» выбирает самый быстрый из проверенных выходов по времени ответа HTTPS.",
         wraplength=400,
     ).pack(fill="x")
     message = tk.StringVar(win)
@@ -65,3 +79,4 @@ def edit_exit(
     win.bind("<Escape>", lambda _: win.destroy())
     win.grab_set()
     box.focus_set()
+    box.selection_range(0, "end")

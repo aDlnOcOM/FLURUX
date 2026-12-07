@@ -1,7 +1,6 @@
 """A client-drawn title bar with the native Windows move, size and system menus."""
 
 import ctypes as ct
-import sys
 import tkinter as tk
 from collections.abc import Callable
 from ctypes import wintypes as wt
@@ -9,7 +8,7 @@ from tkinter import ttk
 from uuid import UUID
 
 from route_manager.accessibility import named
-from route_manager.theme import NeonFrame, brand
+from route_manager.theme import brand
 
 _word = ct.c_size_t
 _result = ct.c_ssize_t
@@ -36,13 +35,19 @@ _user.TrackPopupMenu.argtypes = [
 _user.PostMessageW.argtypes = [wt.HWND, wt.UINT, _word, _result]
 _user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 _user.IsZoomed.argtypes = [wt.HWND]
-_user.IsIconic.argtypes = [wt.HWND]
+_user.GetWindowLongW.argtypes = [wt.HWND, ct.c_int]
+_user.GetWindowLongW.restype = wt.LONG
+_user.SetWindowLongW.argtypes = [wt.HWND, ct.c_int, wt.LONG]
+_user.SetWindowLongW.restype = wt.LONG
 _user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
-_user.SetWindowRgn.argtypes = [wt.HWND, wt.HRGN, wt.BOOL]
-_gdi = ct.windll.gdi32
-_gdi.CreatePolygonRgn.argtypes = [ct.POINTER(wt.POINT), ct.c_int, ct.c_int]
-_gdi.CreatePolygonRgn.restype = wt.HRGN
-_gdi.DeleteObject.argtypes = [wt.HANDLE]
+_dwm = ct.windll.dwmapi
+_dwm.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD]
+_GWL_STYLE = -16
+_WS_CAPTION = 0x00C00000
+
+
+class _StyleStruct(ct.Structure):
+    _fields_ = [("old", wt.DWORD), ("new", wt.DWORD)]
 
 
 _iid_accessible = (ct.c_ubyte * 16).from_buffer_copy(
@@ -81,14 +86,12 @@ class WindowBar:
         close: Callable[[], None],
         version: str,
         admin: bool,
-        shell: NeonFrame,
+        shell: ttk.Frame,
     ) -> None:
         self.root = root
         self.minimum = root.minsize()
         self.heading = heading
         self.shell = shell
-        self.shape: tuple[int, int, bool] | None = None
-        shell.bind("<Configure>", self._shape_changed, add="+")
         shell.bind("<Motion>", self._edge_cursor)
         shell.bind("<ButtonPress-1>", self._edge_press)
         self.hwnd = 0
@@ -157,19 +160,18 @@ class WindowBar:
             self.attach()
 
     def attach(self) -> None:
-        """Let the client paint the window up to its shaped outer edge."""
+        """Use a rectangular client area with only the in-app caption controls."""
         hwnd = _user.GetAncestor(self.root.winfo_id(), 2)
         if not hwnd or self.hwnd == hwnd:
             return
         if _common.SetWindowSubclass(hwnd, self.callback, 1, 0):
             self.hwnd = hwnd
-            self.shape = None
-            if sys.getwindowsversion().build >= 22000:
-                # Windows 11 otherwise draws its own rectangle around the client contour.
-                no_border = wt.DWORD(0xFFFFFFFE)
-                ct.windll.dwmapi.DwmSetWindowAttribute(
-                    wt.HWND(hwnd), 34, ct.byref(no_border), ct.sizeof(no_border)
-                )
+            style = _user.GetWindowLongW(hwnd, _GWL_STYLE)
+            _user.SetWindowLongW(hwnd, _GWL_STYLE, style & ~_WS_CAPTION)
+            # Windows 11 corner preference and border color. Older systems ignore these.
+            for attribute, value in ((33, 1), (34, 0xFFFFFFFE)):
+                setting = wt.DWORD(value)
+                _dwm.DwmSetWindowAttribute(hwnd, attribute, ct.byref(setting), ct.sizeof(setting))
             for button, name in zip(self.controls, self.names(), strict=True):
                 handle = button.winfo_id()
                 if handle not in self.buttons_by_handle and _common.SetWindowSubclass(
@@ -180,33 +182,6 @@ class WindowBar:
             _user.SetWindowPos(
                 hwnd, None, 0, 0, 0, 0, 0x37
             )  # FRAMECHANGED, preserve placement and activation.
-            self._shape_changed()
-
-    def _shape_changed(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
-        if not self.hwnd or _user.IsIconic(self.hwnd):
-            return
-        bounds = wt.RECT()
-        if not _user.GetWindowRect(self.hwnd, ct.byref(bounds)):
-            return
-        w, h = bounds.right - bounds.left, bounds.bottom - bounds.top
-        zoomed = bool(_user.IsZoomed(self.hwnd))
-        key = (w, h, zoomed)
-        if self.shape == key or w < 2 or h < 2:
-            return
-        self.shape = key
-        if zoomed:
-            _user.SetWindowRgn(self.hwnd, None, True)
-            return
-        k = min(self.shell.cut, w // 2, h // 2)
-        vertices = ((k, 0), (w - k, 0), (w, k), (w, h - k), (w - k, h), (k, h), (0, h - k), (0, k))
-        points = (wt.POINT * 8)(*(wt.POINT(x, y) for x, y in vertices))
-        region = _gdi.CreatePolygonRgn(points, 8, 1)
-        # Windows owns the region after a successful transfer.
-        if not region:
-            self.shape = None
-        elif not _user.SetWindowRgn(self.hwnd, region, True):
-            _gdi.DeleteObject(region)
-            self.shape = None
 
     def _edge(self, x: int, y: int) -> int:
         if not self.hwnd or _user.IsZoomed(self.hwnd):
@@ -217,12 +192,7 @@ class WindowBar:
         ):
             return 0
         left, right, top, bottom = x - r.left, r.right - 1 - x, y - r.top, r.bottom - 1 - y
-        k = self.shell.cut
-        if (
-            min(left, right) < k
-            and min(top, bottom) < k
-            and min(left, right) + min(top, bottom) <= k + 6
-        ):
+        if min(left, right) < 12 and min(top, bottom) < 12:
             if top < bottom:
                 return 13 if left < right else 14
             return 16 if left < right else 17
@@ -254,6 +224,15 @@ class WindowBar:
             _user.PostMessageW(self.hwnd, 0xA1, edge, point)
 
     def _window_message(self, hwnd: int, msg: int, wp: int, lp: int, sub: int, ref: int) -> int:
+        if msg == 0x7C and ct.c_int(wp).value == _GWL_STYLE and lp:  # WM_STYLECHANGING
+            # Tk can reapply the caption when restoring or remapping its wrapper.
+            result = _common.DefSubclassProc(hwnd, msg, wp, lp)
+            _StyleStruct.from_address(lp).new &= ~_WS_CAPTION
+            return int(result)
+        if msg == 0x85:  # WM_NCPAINT: the entire visible window is client-drawn.
+            return 0
+        if msg == 0x86:  # WM_NCACTIVATE: process activation without native repaint.
+            return int(_common.DefSubclassProc(hwnd, msg, wp, -1))
         if msg == 0x24 and lp:  # WM_GETMINMAXINFO
             result = _common.DefSubclassProc(hwnd, msg, wp, lp)
             # Tk includes the native frame in its track limits. The restored client fills the window.
@@ -343,7 +322,6 @@ class WindowBar:
     def _state(self, event: "tk.Event[tk.Misc]") -> None:
         if event.widget is self.root:
             self._sync_state()
-            self._shape_changed()
 
     def _sync_state(self) -> None:
         zoomed = self.root.state() == "zoomed"

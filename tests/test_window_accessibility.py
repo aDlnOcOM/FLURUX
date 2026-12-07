@@ -14,7 +14,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 from tkinter import ttk  # noqa: E402
 
 from route_manager.chrome import WindowBar  # noqa: E402
-from route_manager.theme import NeonFrame, apply_style  # noqa: E402
+from route_manager.theme import apply_style  # noqa: E402
 
 
 class Variant(ct.Structure):
@@ -61,9 +61,9 @@ def test_assistive_default_action_maximizes_window() -> None:
     root = tk.Tk()
     try:
         apply_style(root)
-        shell = NeonFrame(root)
+        shell = ttk.Frame(root, padding=5, borderwidth=0, relief="flat")
         shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell.body)
+        header = ttk.Frame(shell)
         header.pack(fill="x")
         chrome = WindowBar(root, header, root.destroy, "test", False, shell)
         root.update()

@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from route_manager.accessibility import named
 from route_manager.dns_catalog import Resolver
-from route_manager.dns_gui import AddressBook, DnsDialog
+from route_manager.dns_gui import AddressBook, DnsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.form_view import FormView
 from route_manager.noise import CoverTraffic, Noise, https_path
@@ -87,6 +87,11 @@ class AdvancedPanel:
         self.bindings: list[tuple[Obj, str, tk.StringVar | tk.BooleanVar]] = []
         self.page = ttk.Frame(tabs, padding=6)
         tabs.add(self.page, text="Каскады")
+        self.dns_page = ttk.Frame(tabs)
+        tabs.add(self.dns_page, text="База DNS")
+        self.dns_panel: DnsPanel | None = None
+        self.dns_context: tuple[str, bool, Resolver] | None = None
+        self.dns_page.bind("<Map>", self._dns_visible)
         self.page.columnconfigure(0, weight=1)
         self.page.rowconfigure(1, weight=1)
         form = ttk.Frame(self.page)
@@ -510,27 +515,45 @@ class AdvancedPanel:
             save=lambda value: p.update(noise=asdict(value)),
         )
 
-    def open_dns(self, *, tunneled: bool = False) -> None:
-        """Open the address book and apply the chosen resolver to a DNS profile."""
-        if self.busy or self.closing or self.diagnosing:
-            self.status.set("Завершите текущую операцию перед выбором DNS.")
-            return
+    def _dns_visible(self, event: "tk.Event[tk.Misc]") -> None:
+        if event.widget is self.dns_page:
+            tunneled = bool(
+                self.dns_context
+                and self.dns_context[:2] == (self.current["id"], True)
+                and self.current.get("system_tun")
+            )
+            self._show_dns(tunneled)
 
-        def apply(item: Resolver) -> bool:
+    def open_dns(self, *, tunneled: bool = False) -> None:
+        """Navigate from a route profile to the shared DNS tab."""
+        self._show_dns(tunneled)
+        self.tabs.select(self.dns_page)  # type: ignore[no-untyped-call]
+
+    def _show_dns(self, tunneled: bool) -> None:
+        profile_id = self.current["id"]
+
+        def apply(item: Resolver) -> None:
+            if self.busy or self.closing or self.diagnosing:
+                raise ValueError("Завершите текущую операцию перед применением DNS к профилю.")
+            if self.current["id"] != profile_id or (
+                tunneled and not self.current.get("system_tun")
+            ):
+                raise ValueError("Профиль изменился. Откройте базу заново для нужного профиля.")
             if tunneled:
                 p = self.collect()
                 p["tunnel_dns"] = asdict(item)
                 baseline = self.baseline
                 self.edit(p)
                 self.baseline = baseline
+                self.tabs.select(self.page)  # type: ignore[no-untyped-call]
                 self.status.set("DNS туннеля выбран. Сохраните профиль или подключитесь.")
-                return True
+                return
             if self.current["kind"] == "dns_catalog":
                 p = self.collect()
             elif self._can_leave():
                 p = template("dns_catalog")
             else:
-                return False
+                return
             p["resolver"] = asdict(item)
             if p["name"] == STRATEGIES["dns_catalog"][0]:
                 p["name"] = item.name
@@ -539,26 +562,56 @@ class AdvancedPanel:
             self.edit(p)
             self.baseline = previous
             self.status.set("DNS выбран. Сохраните профиль или нажмите «Подключить».")
-            return True
 
         try:
-            DnsDialog(
-                self.root,
-                AddressBook(self.cache / "dns.sqlite3"),
-                (
+            if tunneled:
+                resolver = (
                     Resolver.read(self.current["tunnel_dns"], tunneled=True)
                     if self.current.get("tunnel_dns")
                     else Resolver(
                         "Cloudflare", "https", "1.1.1.1", 443, "cloudflare-dns.com", "/dns-query"
                     )
                 )
-                if tunneled
-                else Resolver.read(self.current.get("resolver", {})),
+            else:
+                resolver = Resolver.read(self.current.get("resolver", {}))
+            context = (profile_id, tunneled, resolver)
+            if self.dns_context == context and self.dns_panel is not None:
+                return
+            for child in self.dns_page.winfo_children():
+                child.destroy()
+            self.dns_panel = DnsPanel(
+                self.dns_page,
+                AddressBook(self.cache / "dns.sqlite3"),
+                resolver,
                 apply,
                 tunneled=tunneled,
+                target="DNS туннеля · " + self.current["name"] if tunneled else "Серверы DNS",
             )
+            if (
+                self.current.get("system_tun")
+                and engine_name(self.current["kind"]) == "sing-box"
+                and not self.current["kind"].startswith(("relay_", "dns_"))
+            ):
+                ttk.Button(
+                    self.dns_page,
+                    text="Выбрать для отдельного DNS-профиля"
+                    if tunneled
+                    else "Выбрать для текущего туннеля",
+                    command=lambda: self._show_dns(not tunneled),
+                ).pack(side="bottom", anchor="e", padx=14, pady=4)
+            self.dns_panel.pack(fill="both", expand=True)
+            self.dns_context = context
         except (ValueError, OSError, sqlite3.Error) as exc:
-            messagebox.showerror("База DNS", str(exc), parent=self.root)
+            self.dns_panel = None
+            self.dns_context = None
+            for child in self.dns_page.winfo_children():
+                child.destroy()
+            ttk.Label(
+                self.dns_page, text=f"Не удалось открыть базу DNS. {exc}", wraplength=500
+            ).pack(anchor="w", padx=14, pady=10)
+            ttk.Button(
+                self.dns_page, text="Попробовать снова", command=lambda: self._show_dns(tunneled)
+            ).pack(anchor="w", padx=14)
 
     def certificate(self, node: Obj) -> None:
         """Import a trusted public PEM from disk."""

@@ -154,13 +154,12 @@ class App:
         )
         root.protocol("WM_DELETE_WINDOW", self.close)
         apply_style(root)
-        shell = NeonFrame(root, cut=18)
+        shell = ttk.Frame(root, padding=5, borderwidth=0, relief="flat")
         shell.pack(fill="both", expand=True)
-        header = ttk.Frame(shell.body, padding=(6, 0, 2, 0))
+        header = ttk.Frame(shell, padding=(6, 0, 2, 0))
         header.pack(fill="x")
         self.chrome = WindowBar(root, header, self.close, VERSION, admin, shell)
-        ttk.Separator(shell.body).pack(fill="x")
-        outer = ttk.Frame(shell.body, padding=(5, 4, 5, 3))
+        outer = ttk.Frame(shell, padding=(5, 4, 5, 3))
         outer.pack(fill="both", expand=True)
         tabs = named(ttk.Notebook(outer, style="Main.TNotebook"), "Разделы FLURUX")
         tabs.pack(fill="both", expand=True)
@@ -199,6 +198,7 @@ class App:
         tabs.insert(1, self.advanced.page)
         tabs.insert(2, self.advanced.mesh_page)
         tabs.insert(1, zapret_page)
+        tabs.insert(settings, self.advanced.dns_page)
         tabs.enable_traversal()
         if admin:
             for name, page in self.user_tabs.items():
@@ -227,6 +227,7 @@ class App:
                 if self.zapret.pages.select() == str(self.zapret.tasks)  # type: ignore[no-untyped-call]
                 else "zapret",
                 "Mesh": "mesh",
+                "База DNS": "dns_catalog",
                 "Настройки": "settings",
                 "Тесты": "diagnostics",
                 "Журнал": "journal",
@@ -417,9 +418,6 @@ class App:
         ).pack(anchor="w", pady=8)
         ttk.Button(zapret, text="Управление Zapret", command=self.show_zapret).pack(
             anchor="w", pady=(0, 9)
-        )
-        ttk.Button(zapret, text="База DNS…", command=lambda: self.advanced.open_dns()).pack(
-            anchor="w"
         )
         ttk.Button(
             zapret, text="Сохранить настройки", style="Primary.TButton", command=self.save

@@ -54,7 +54,7 @@ class AddressBook:
             db.execute("DELETE FROM entries WHERE id=?", (key,))
 
 
-class DnsDialog(tk.Toplevel):
+class DnsPanel(ttk.Frame):
     """Select, customize and apply a resolver to the FLURUX DNS profile."""
 
     def __init__(
@@ -62,22 +62,17 @@ class DnsDialog(tk.Toplevel):
         parent: tk.Misc,
         book: AddressBook,
         current: Resolver,
-        apply: Callable[[Resolver], bool],
+        apply: Callable[[Resolver], None],
         *,
         tunneled: bool = False,
+        target: str,
     ) -> None:
         self.book, self.apply_profile = book, apply
         self.tunneled = tunneled
-        self.items = book.entries()
-        super().__init__(parent)
-        self.title("База DNS · FLURUX")
-        self.transient(parent.winfo_toplevel())
-        frame = ttk.Frame(self, padding=14)
-        frame.pack(fill="both", expand=True)
+        super().__init__(parent, padding=14)
+        frame = self
         frame.columnconfigure(1, weight=1)
-        ttk.Label(frame, text="База DNS", style="Section.TLabel").grid(
-            row=0, columnspan=2, sticky="w"
-        )
+        ttk.Label(frame, text=target, style="Section.TLabel").grid(row=0, columnspan=2, sticky="w")
         ttk.Label(frame, text="Запись").grid(row=1, column=0, sticky="w")
         self.selected = named(ttk.Combobox(frame, state="readonly", width=42), "Запись из базы DNS")
         self.selected.grid(row=1, column=1, sticky="ew")
@@ -129,12 +124,8 @@ class DnsDialog(tk.Toplevel):
         ttk.Button(
             row2, text="Применить к профилю", style="Primary.TButton", command=self.use
         ).pack(side="left")
-        ttk.Button(row2, text="Закрыть", command=self.destroy).pack(side="left", padx=4)
         self.current = current
         self.refresh()
-        self.grab_set()
-        self.selected.focus_set()
-        self.bind("<Escape>", lambda _: self.destroy())
 
     def refresh(self, key: int | None = None) -> None:
         """Reload the picker after a library change."""
@@ -212,8 +203,7 @@ class DnsDialog(tk.Toplevel):
     def use(self) -> None:
         """Copy the selected DNS into a profile draft."""
         try:
-            if self.apply_profile(self.value()):
-                self.destroy()
+            self.apply_profile(self.value())
         except (ValueError, OSError) as exc:
             self.message.set(str(exc))
 

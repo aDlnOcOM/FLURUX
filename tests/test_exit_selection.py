@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from route_manager.countries import REGIONS
 from route_manager.exits import ExitIP, country, eligible, probe
 from route_manager.profiles import template
 from route_manager.proxy_pool import ProxyPool
@@ -17,6 +18,10 @@ from route_manager.tor_exits import Control, TorExits, relays
 
 class ExitTests(unittest.TestCase):
     def test_country_filter_and_previous_ip(self) -> None:
+        self.assertEqual(len(REGIONS) - 1, 249)
+        self.assertTrue(all(country(name) == code for code, name in REGIONS.items()))
+        self.assertEqual(country("  мадагаскар "), "MG")
+        self.assertEqual(country("Авто"), "")
         self.assertEqual(country("  de "), "DE")
         self.assertEqual(country(""), "")
         self.assertEqual(country("США"), "US")

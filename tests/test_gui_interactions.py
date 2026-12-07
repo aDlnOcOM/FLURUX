@@ -19,7 +19,6 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
 from route_manager.config import TRANSPORTS, load_settings  # noqa: E402
-from route_manager.dns_gui import DnsDialog  # noqa: E402
 from route_manager.exits import ExitIP  # noqa: E402
 from route_manager.form_view import FormView  # noqa: E402
 from route_manager.gui import App  # noqa: E402
@@ -90,6 +89,11 @@ class DesktopTests(unittest.TestCase):
             )
             frame = dialog.winfo_children()[0]
             box = next(w for w in frame.winfo_children() if isinstance(w, ttk.Combobox))
+            self.assertEqual(len(box["values"]), 250)
+            for query, match in (("Ислан", "Исландия"), ("uy", "Уругвай")):
+                box.set(query)
+                box.tk.call(box["postcommand"])
+                self.assertEqual(box["values"], (match,))
             box.set(label)
             bar = next(w for w in frame.winfo_children() if isinstance(w, ttk.Frame))
             next(
@@ -98,8 +102,8 @@ class DesktopTests(unittest.TestCase):
                 if isinstance(w, ttk.Button) and w["text"] == action
             ).invoke()
 
-        select("Германия", "Применить")
-        self.assertEqual(load_settings(self.app.settings_path).exit_country, "DE")
+        select("Уругвай", "Применить")
+        self.assertEqual(load_settings(self.app.settings_path).exit_country, "UY")
         self.app.session = Session(self.app.data, self.app.entry, self.app.events)
         select("Авто · по задержке", "Применить")
         self.app.session.exits = TorExits("")
@@ -154,9 +158,32 @@ class DesktopTests(unittest.TestCase):
         panel.queue.put(("route-ready", p))
         self.pump(lambda: panel.exit_button.instate(["!disabled"]))
 
+    def test_dns_tab_applies_to_the_selected_tunnel(self) -> None:
+        routes = self.app.advanced
+        tunnel = template("ss")
+        tunnel["system_tun"] = True
+        routes.edit(tunnel)
+        routes.open_dns(tunneled=True)
+        self.root.update()
+        editor = routes.dns_panel
+        assert editor is not None
+        self.assertTrue(editor.tunneled)
+        self.assertEqual(self.app.help.tabs.select(), str(routes.dns_page))
+        routes.busy = True
+        editor.use()
+        self.assertIn("Завершите", editor.message.get())
+        self.assertFalse(routes.current.get("tunnel_dns"))
+        routes.busy = False
+        editor.use()
+        self.assertEqual(self.app.help.tabs.select(), str(routes.page))
+        self.assertEqual(routes.current["id"], tunnel["id"])
+        self.assertEqual(routes.current["tunnel_dns"]["address"], "1.1.1.1")
+
     def test_dns_picker_and_profile_noise(self) -> None:
-        self.app.advanced.open_dns()
-        dialog = next(w for w in self.root.winfo_children() if isinstance(w, DnsDialog))
+        self.click_top_tab("База DNS")
+        dialog = self.app.advanced.dns_panel
+        assert dialog is not None
+        self.assertIsNone(self.root.grab_current())
         idx = next(
             i
             for i, (_, item) in enumerate(dialog.rows)
@@ -165,9 +192,14 @@ class DesktopTests(unittest.TestCase):
         dialog.selected.current(idx)
         dialog.select()
         dialog.fields["name"].set("Рабочий DNS")
+        self.click_top_tab("Настройки")
+        self.click_top_tab("База DNS")
+        self.assertIs(self.app.advanced.dns_panel, dialog)
+        self.assertEqual(dialog.fields["name"].get(), "Рабочий DNS")
         dialog.save(copy=True)
         self.assertIn("сохранена", dialog.message.get())
         dialog.use()
+        self.assertEqual(self.app.help.tabs.select(), str(self.app.advanced.page))
         self.app.advanced.save()
         self.assertEqual(load_profiles(self.app.advanced.path)[0]["resolver"]["address"], "9.9.9.9")
         self.app.advanced.edit_noise()
@@ -217,21 +249,27 @@ class DesktopTests(unittest.TestCase):
         self.click_top_tab("Каскады")
         self.click_top_tab("Подключение")
 
-    def test_restored_window_clips_native_corners_and_keeps_resize_targets(self) -> None:
-        """Compare native clipping and client bounds after resizing and restoring the window."""
+    def test_rectangular_window_has_no_caption_or_clipping_and_keeps_resize_targets(self) -> None:
+        """Check native styling, client bounds and resize hits after a placement change."""
         u, g = ct.windll.user32, ct.windll.gdi32
         g.CreateRectRgn.restype = wt.HRGN
         region = wt.HRGN(g.CreateRectRgn(0, 0, 1, 1))
         self.assertTrue(region)
         self.addCleanup(g.DeleteObject, region)
         hwnd = wt.HWND(self.app.chrome.hwnd)
+        self.assertIsInstance(self.app.chrome.shell, ttk.Frame)
+        self.assertEqual(int(self.app.chrome.shell.cget("borderwidth")), 0)
+        # Simulate Tk requesting the caption again during a window style change.
+        u.SetWindowLongW(hwnd, -16, u.GetWindowLongW(hwnd, -16) | 0x00C00000)
+        self.assertEqual(u.GetWindowLongW(hwnd, -16) & 0x00C00000, 0)
         self.root.state("zoomed")
         self.root.update()
         self.root.state("normal")
         for size in ("840x600", "1024x700"):
             self.root.geometry(size)
             self.root.update()
-            self.assertEqual(u.GetWindowRgn(hwnd, region), 3)  # COMPLEXREGION
+            self.assertEqual(u.GetWindowRgn(hwnd, region), 0)  # No custom clipping region.
+            self.assertEqual(u.GetWindowLongW(hwnd, -16) & 0x00C00000, 0)
             limits = (wt.POINT * 5)()
             u.SendMessageW(hwnd, 0x24, 0, ct.byref(limits))
             self.assertEqual((limits[3].x, limits[3].y), self.root.minsize())
@@ -240,9 +278,6 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(u.GetClientRect(hwnd, ct.byref(client)))
             width, height = outer.right - outer.left, outer.bottom - outer.top
             self.assertEqual((width, height), (client.right, client.bottom))
-            for x in (0, width - 1):
-                for y in (0, height - 1):
-                    self.assertFalse(g.PtInRegion(region, x, y))
             for x, y, hit in (
                 (1, height // 2, 10),
                 (width - 2, height // 2, 11),
@@ -253,7 +288,6 @@ class DesktopTests(unittest.TestCase):
                 (10, height - 11, 16),
                 (width - 11, height - 11, 17),
             ):
-                self.assertTrue(g.PtInRegion(region, x, y))
                 point = ((outer.left + x) & 0xFFFF) | (((outer.top + y) & 0xFFFF) << 16)
                 self.assertEqual(u.SendMessageW(hwnd, 0x84, 0, point), hit)
 

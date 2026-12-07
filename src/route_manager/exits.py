@@ -10,19 +10,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
 
+from route_manager.countries import REGIONS
 from route_manager.windows import system_curl
 
-REGIONS = {"": "Авто · по задержке", "US": "США", "DE": "Германия"}
 TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 
 
 def country(value: str) -> str:
     """Convert a display name or an ISO country code to its stored form."""
-    for code, label in REGIONS.items():
-        if value == label:
-            return code
     if not isinstance(value, str):
         raise ValueError("Укажите страну в виде двухбуквенного кода.")
+    name = value.strip().casefold()
+    if name == "авто":
+        return ""
+    for code, label in REGIONS.items():
+        if name == label.casefold():
+            return code
     code = value.strip().upper()
     if code and not re.fullmatch("[A-Z]{2}", code):
         raise ValueError("Выберите страну или введите её двухбуквенный код, например US или DE.")
