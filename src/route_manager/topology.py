@@ -1,3 +1,4 @@
+from route_manager.dns_catalog import Resolver
 from route_manager.profiles import ENDPOINT_TYPES, Obj, port, source_network
 
 
@@ -166,19 +167,27 @@ def bootstrap_dns() -> Obj:
 def client(p: Obj) -> Obj:
     """Build the active client topology."""
     nodes = p["nodes"]
-    if p["kind"] in ("dns_https", "dns_tls"):
-        n = nodes[0]
-        resolver = {
-            "type": "https" if n["type"] == "doh" else "tls",
-            "tag": "secure",
-            "server": n["host"],
-            "server_port": port(n["port"]),
-            "tls": tls(n),
-            "domain_resolver": "bootstrap",
-        }
+    if p["kind"].startswith("dns_"):
+        if p["kind"] == "dns_catalog":
+            servers = [Resolver.read(p.get("resolver", {})).server()]
+            default = "secure"
+        else:
+            n = nodes[0]
+            servers = [
+                {
+                    "type": "https" if n["type"] == "doh" else "tls",
+                    "tag": "secure",
+                    "server": n["host"],
+                    "server_port": port(n["port"]),
+                    "tls": tls(n),
+                    "domain_resolver": "bootstrap",
+                },
+                bootstrap_dns(),
+            ]
+            default = "bootstrap"
         return {
             "dns": {
-                "servers": [resolver, bootstrap_dns()],
+                "servers": servers,
                 "final": "secure",
             },
             "inbounds": [
@@ -190,7 +199,7 @@ def client(p: Obj) -> Obj:
                 }
             ],
             "route": {
-                "default_domain_resolver": "bootstrap",
+                "default_domain_resolver": default,
                 "rules": [{"inbound": ["dns-in"], "action": "hijack-dns"}],
             },
         }
@@ -217,8 +226,13 @@ def client(p: Obj) -> Obj:
         (endpoints if n["type"] in ENDPOINT_TYPES else outs).append(leg)
     rules = [{"port": 53, "action": "hijack-dns"}] if p["system_tun"] else []
     result = config([listener(p)], outs, endpoints, previous, rules)
+    tunnel_dns = (
+        Resolver.read(p["tunnel_dns"], tunneled=True).server(tunneled=True)
+        if p["system_tun"] and p.get("tunnel_dns")
+        else bootstrap_dns()
+    )
     result["dns"] = {
-        "servers": [bootstrap_dns(), dict(bootstrap_dns(), tag="tunnel-dns", detour=previous)],
+        "servers": [bootstrap_dns(), dict(tunnel_dns, tag="tunnel-dns", detour=previous)],
         "final": "tunnel-dns",
     }
     result["route"]["default_domain_resolver"] = "bootstrap"

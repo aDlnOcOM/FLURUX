@@ -32,6 +32,8 @@ from route_manager.config import (
 )
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.help_gui import HelpPanel
+from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
+from route_manager.noise_gui import edit_noise
 from route_manager.private_files import private_directory
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
@@ -94,6 +96,7 @@ class App:
             saved = Settings()
             load_error = str(exc)
         self.events: SimpleQueue[Update] = SimpleQueue()
+        self.noise_profiles = saved.noise_profiles
         self.download_stop = threading.Event()
         self.downloading = False
         self.session: Session | None = None
@@ -352,6 +355,7 @@ class App:
         self.start_button.pack(side="left", padx=(0, 6))
         self.stop_button = ttk.Button(actions, text="Остановить", command=self.stop)
         self.stop_button.pack(side="left")
+        ttk.Button(actions, text="Шум…", command=self.edit_noise).pack(side="left", padx=4)
         proxy = ttk.Frame(profile, style="Card.TFrame")
         self.tor_clients = proxy
         self.zapret_link = ttk.Button(profile, text="Управление Zapret", command=self.show_zapret)
@@ -408,6 +412,9 @@ class App:
         ).pack(anchor="w", pady=8)
         ttk.Button(zapret, text="Управление Zapret", command=self.show_zapret).pack(
             anchor="w", pady=(0, 9)
+        )
+        ttk.Button(zapret, text="База DNS…", command=lambda: self.advanced.open_dns()).pack(
+            anchor="w"
         )
         ttk.Button(
             zapret, text="Сохранить настройки", style="Primary.TButton", command=self.save
@@ -546,6 +553,7 @@ class App:
         self.bridge_sets[self.shown_transport] = self.bridges.get("1.0", "end-1c")
         return Settings(
             mode=select_key(MODES, self.mode.get()),
+            noise_profiles=self.noise_profiles,
             flow_profile=self.zapret.selected_profile(),
             game_filter=select_key(flowseal.GAME, self.zapret.game.get()),
             youtube_ws=select_key(flowseal.YOUTUBE, self.zapret.youtube.get()),
@@ -571,6 +579,42 @@ class App:
             webtunnel_bridges=self.bridge_sets["webtunnel"],
             obfs4_bridges=self.bridge_sets["obfs4"],
             snowflake_bridges=self.bridge_sets["snowflake"],
+        )
+
+    def edit_noise(self, *, standalone: bool = False) -> None:
+        """Edit noise for this exact mode or the standalone Zapret selection."""
+        try:
+            draft = self._settings_snapshot()
+            if standalone:
+                draft = replace(draft, mode="zapret")
+            value = draft.noise()
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Настройки шума", str(exc), parent=self.root)
+            return
+
+        def persist(options: Noise) -> None:
+            saved = load_settings(self.settings_path)
+            updated = with_noise(saved.noise_profiles, draft.noise_key(), options)
+            save_settings(self.settings_path, replace(saved, noise_profiles=updated))
+            self.noise_profiles = updated
+
+        labels = [MODES[draft.mode]]
+        if draft.mode != "zapret":
+            labels.append(TRANSPORTS[draft.transport])
+        if draft.mode != "tor":
+            labels.append(
+                self.zapret.profile.get()
+                if draft.flow_profile
+                else f"{STRATEGIES[draft.strategy]} · {FAMILIES[draft.ip_family]} · {draft.tcp_ports}/{draft.udp_ports}"
+            )
+        edit_noise(
+            self.root,
+            " · ".join(labels),
+            value,
+            https_path(draft.mode),
+            tor=draft.mode != "zapret",
+            zapret=draft.has_fake(),
+            save=persist,
         )
 
     def choose_file(self, variable: tk.StringVar, name: str) -> None:
@@ -743,6 +787,10 @@ class App:
         self._log("app", f"Выбран режим {MODES[settings.mode]}.")
         self.running_settings = settings
         self.session = Session(self.data, self.entry, self.events)
+        self.session.cover_engine = "tor" if tor else "zapret"
+        self.session.cover = CoverTraffic(
+            settings.noise(), lambda msg: self.events.put(Update("app", "log", msg))
+        )
         self.session.start(zapret, tor, cascade)
         self._refresh_controls()
 

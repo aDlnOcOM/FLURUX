@@ -37,6 +37,7 @@ from route_manager.diagnostics import (
     output,
     stun,
 )
+from route_manager.dns_catalog import PROTOCOLS, Resolver
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, start_route
 from route_manager.runtime import Session, Update
@@ -360,7 +361,9 @@ def _profile_test(case: Case, p: Obj, t: Targets, stop: threading.Event) -> Resu
         dns_ms = dns_sample(local, urlsplit(t.web).hostname or "")
         return Result(
             name,
-            kind[4:].upper(),
+            PROTOCOLS[Resolver.read(p.get("resolver", {})).protocol]
+            if kind == "dns_catalog"
+            else kind[4:].upper(),
             "DNS работает",
             dns_ms,
             "DNS",

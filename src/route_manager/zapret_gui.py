@@ -394,6 +394,9 @@ class ZapretPanel(ttk.Frame):
         self.stop.pack(side="left", padx=5)
         self.save = ttk.Button(footer, text="Сохранить", command=app.save_zapret)
         self.save.pack(side="left")
+        ttk.Button(footer, text="Шум…", command=lambda: app.edit_noise(standalone=True)).pack(
+            side="left", padx=4
+        )
         self.component_link = ttk.Button(
             footer, textvariable=self.component, command=self.show_engine
         )

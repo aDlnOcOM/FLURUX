@@ -11,12 +11,16 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from route_manager.dns_catalog import Resolver
+from route_manager.noise import Noise, https_path
+
 type Obj = dict[str, Any]
 
 # Entry and exit describe the order seen by the client.
 STRATEGIES = {
     "ovpn_http": ("OpenVPN TCP через HTTP CONNECT", ("http", "openvpn")),
     "ovpn_socks": ("OpenVPN TCP через SOCKS5", ("socks", "openvpn")),
+    "dns_catalog": ("База DNS · локальный резолвер", ()),
     "dns_https": ("DNS через HTTPS · DoH", ("doh",)),
     "dns_tls": ("DNS через TLS · DoT", ("dot",)),
     "ech": ("Firefox · ECH и DoH", ("doh",)),
@@ -84,10 +88,12 @@ def template(kind: str) -> Obj:
             }
         )
     return {
+        **({"resolver": {}} if kind == "dns_catalog" else {}),
+        "noise": {},
         "id": uuid.uuid4().hex,
         "kind": kind,
         "name": STRATEGIES[kind][0],
-        "local_port": 5353 if kind in ("dns_https", "dns_tls") else 1088,
+        "local_port": 5353 if kind.startswith("dns_") else 1088,
         "sync_on_connect": True,
         "access_cidr": "",
         "psiphon_config": "",
@@ -148,6 +154,13 @@ def validate(p: Obj) -> None:
     if not re.fullmatch("[0-9a-f]{32}", p["id"]) or p["kind"] not in STRATEGIES:
         raise ValueError("Неизвестный профиль.")
     port(p["local_port"])
+    Noise.read(p.get("noise", {})).validate(
+        https_path(p["kind"], p["system_tun"]), tor=p["kind"].startswith("tor_"), zapret=False
+    )
+    if p["system_tun"] and p.get("tunnel_dns"):
+        Resolver.read(p["tunnel_dns"], tunneled=True)
+    if p["kind"] == "dns_catalog":
+        Resolver.read(p.get("resolver", {}))
     roles = STRATEGIES[p["kind"]][1]
     if len(roles) != len(p["nodes"]):
         raise ValueError("Неверное количество узлов.")

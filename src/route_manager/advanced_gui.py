@@ -1,15 +1,21 @@
 import copy
 import os
+import sqlite3
 import threading
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
 from route_manager.accessibility import named
+from route_manager.dns_catalog import Resolver
+from route_manager.dns_gui import AddressBook, DnsDialog
 from route_manager.form_view import FormView
+from route_manager.noise import CoverTraffic, Noise, https_path
+from route_manager.noise_gui import edit_noise
 from route_manager.private_files import clean_sessions, private_directory
 from route_manager.profiles import (
     CHAIN_TYPES,
@@ -40,6 +46,7 @@ class AdvancedPanel:
     """Edit route profiles and manage their SSH hosts and Tailscale peers."""
 
     def __init__(self, tabs: ttk.Notebook, data: Path, *, admin: bool = False) -> None:
+        self.tabs = tabs
         self.root = tabs.winfo_toplevel()
         self.admin = admin
         self.cache = data
@@ -71,6 +78,7 @@ class AdvancedPanel:
         )
         self.title = tk.StringVar()
         self.current: Obj = {}
+        self.baseline: Obj = {}
         self.bindings: list[tuple[Obj, str, tk.StringVar | tk.BooleanVar]] = []
         self.page = ttk.Frame(tabs, padding=6)
         tabs.add(self.page, text="Каскады")
@@ -208,6 +216,17 @@ class AdvancedPanel:
         first = FormView(self.editor, "Профиль")
         main = first.body
         pages = [first]
+        ttk.Button(main, text="Настройки шума…", command=self.edit_noise).grid(
+            row=11, column=0, columnspan=3, sticky="w", pady=3
+        )
+        if p["kind"] == "dns_catalog":
+            resolver = Resolver.read(p.get("resolver", {}))
+            ttk.Button(main, text="База DNS…", command=self.open_dns).grid(
+                row=4, column=0, sticky="w"
+            )
+            ttk.Label(main, text=resolver.name + " · " + (resolver.address or "Windows")).grid(
+                row=4, column=1, sticky="w"
+            )
         self.field(main, 0, p, "name", "Название")
         if engine_name(p["kind"]) != "python":
             self.field(main, 1, p, "engine_path", engine_name(p["kind"]) + ".exe", file=True)
@@ -235,7 +254,31 @@ class AdvancedPanel:
             self.field(main, 4, p, "psiphon_config", "Конфигурация Tunnel Core (JSON)", file=True)
             self.field(main, 5, p, "psiphon_servers", "Список серверов (необязательно)", file=True)
         if engine_name(p["kind"]) == "sing-box" and not p["kind"].startswith(("relay_", "dns_")):
+            dns_name = p.get("tunnel_dns", {}).get("name", "По умолчанию")
+            choices = ttk.Frame(main)
+            choices.grid(row=12, columnspan=3, sticky="w")
+            btn = ttk.Button(
+                choices, text="DNS туннеля…", command=lambda: self.open_dns(tunneled=True)
+            )
+            btn.pack(side="left")
+            ttk.Label(choices, text=dns_name).pack(side="left", padx=4)
+            if p.get("tunnel_dns"):
+
+                def reset_dns() -> None:
+                    draft = self.collect()
+                    draft.pop("tunnel_dns", None)
+                    previous = self.baseline
+                    self.edit(draft)
+                    self.baseline = previous
+
+                ttk.Button(choices, text="Сбросить", command=reset_dns).pack(side="left")
             flag = tk.BooleanVar(value=p["system_tun"])
+
+            def toggle_dns(*args: str) -> None:
+                btn.state(["!disabled" if flag.get() else "disabled"])
+
+            toggle_dns()
+            flag.trace_add("write", toggle_dns)
             self.bindings.append((p, "system_tun", flag))
             ttk.Checkbutton(
                 main,
@@ -264,6 +307,7 @@ class AdvancedPanel:
         if p["kind"] in ("relay_tcp", "relay_udp"):
             self.field(main, 7, p, "access_cidr", "Разрешённая исходная сеть CIDR")
         hints = {
+            "dns_catalog": "Выберите запись из базы DNS. Направьте DNS-запросы приложения на 127.0.0.1 и указанный локальный порт.",
             "nested": "Компьютер устанавливает оба VPN. Внутренний туннель достигает выхода через первый.",
             "forwarded": "Входной сервер пересылает трафик во второй VPN. Для своей пары укажите SSH обоих узлов.",
             "mesh_exit": "Укажите адрес или DNS-имя узла Tailscale. После установки подтвердите выход в консоли tailnet.",
@@ -381,6 +425,73 @@ class AdvancedPanel:
             named(ttk.Button(frame, text="Обзор", command=browse), "Обзор — " + label).grid(
                 row=row, column=2
             )
+
+    def edit_noise(self) -> None:
+        """Edit the current cascade profile without saving unrelated draft fields."""
+        if self.busy or self.closing or self.diagnosing:
+            return
+        for obj, field, var in self.bindings:
+            obj[field] = var.get()
+        p = self.current
+        edit_noise(
+            self.root,
+            p["name"],
+            Noise.read(p.get("noise", {})),
+            https_path(p["kind"], p["system_tun"]),
+            tor=p["kind"].startswith("tor_"),
+            zapret=False,
+            save=lambda value: p.update(noise=asdict(value)),
+        )
+
+    def open_dns(self, *, tunneled: bool = False) -> None:
+        """Open the address book and apply the chosen resolver to a DNS profile."""
+        if self.busy or self.closing or self.diagnosing:
+            self.status.set("Завершите текущую операцию перед выбором DNS.")
+            return
+
+        def apply(item: Resolver) -> bool:
+            if tunneled:
+                p = self.collect()
+                p["tunnel_dns"] = asdict(item)
+                baseline = self.baseline
+                self.edit(p)
+                self.baseline = baseline
+                self.status.set("DNS туннеля выбран. Сохраните профиль или подключитесь.")
+                return True
+            if self.current["kind"] == "dns_catalog":
+                p = self.collect()
+            elif self._can_leave():
+                p = template("dns_catalog")
+            else:
+                return False
+            p["resolver"] = asdict(item)
+            if p["name"] == STRATEGIES["dns_catalog"][0]:
+                p["name"] = item.name
+            previous = self.baseline if p["id"] == self.current["id"] else template("dns_catalog")
+            self.tabs.select(self.page)  # type: ignore[no-untyped-call]
+            self.edit(p)
+            self.baseline = previous
+            self.status.set("DNS выбран. Сохраните профиль или нажмите «Подключить».")
+            return True
+
+        try:
+            DnsDialog(
+                self.root,
+                AddressBook(self.cache / "dns.sqlite3"),
+                (
+                    Resolver.read(self.current["tunnel_dns"], tunneled=True)
+                    if self.current.get("tunnel_dns")
+                    else Resolver(
+                        "Cloudflare", "https", "1.1.1.1", 443, "cloudflare-dns.com", "/dns-query"
+                    )
+                )
+                if tunneled
+                else Resolver.read(self.current.get("resolver", {})),
+                apply,
+                tunneled=tunneled,
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            messagebox.showerror("База DNS", str(exc), parent=self.root)
 
     def certificate(self, node: Obj) -> None:
         """Import a trusted public PEM from disk."""
@@ -574,6 +685,15 @@ class AdvancedPanel:
                 self.notify("Выход Tailscale выбран. Отключение доступно на вкладке Mesh.")
             elif p["kind"] == "mesh_relay":
                 self.notify(self.mesh_ping(p["nodes"][0]["host"], p["engine_path"]))
+            if p["kind"].startswith("mesh_"):
+                options = Noise.read(p.get("noise", {}))
+                if options.path != "off":
+                    cover = CoverTraffic(options, self.notify)
+                    try:
+                        cover.start(None)
+                        self.stop_event.wait()
+                    finally:
+                        cover.close()
             else:
                 start_route(
                     p,
@@ -581,11 +701,16 @@ class AdvancedPanel:
                     self.notify,
                     self.cache,
                     ready=lambda: self.queue.put(("route-ready", copy.deepcopy(p))),
+                    background=True,
                 )
                 self.notify("Маршрут остановлен.")
 
         self.status.set("Подключение…")
-        self.task(work, stoppable=not p["kind"].startswith("mesh_"))
+        self.task(
+            work,
+            stoppable=not p["kind"].startswith("mesh_")
+            or Noise.read(p.get("noise", {})).path != "off",
+        )
 
     def mesh_exe(self) -> str:
         """Reuse a configured Mesh engine path if available."""

@@ -19,6 +19,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
 from route_manager.config import TRANSPORTS, load_settings  # noqa: E402
+from route_manager.dns_gui import DnsDialog  # noqa: E402
 from route_manager.form_view import FormView  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, template  # noqa: E402
@@ -70,6 +71,47 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(tabs.tab(tabs.select(), "text"), title)
             return
         self.fail("Заголовок вкладки недоступен: " + title)
+
+    def test_dns_picker_and_profile_noise(self) -> None:
+        self.app.advanced.open_dns()
+        dialog = next(w for w in self.root.winfo_children() if isinstance(w, DnsDialog))
+        idx = next(
+            i
+            for i, (_, item) in enumerate(dialog.rows)
+            if item.name == "Quad9" and item.protocol == "https"
+        )
+        dialog.selected.current(idx)
+        dialog.select()
+        dialog.fields["name"].set("Рабочий DNS")
+        dialog.save(copy=True)
+        self.assertIn("сохранена", dialog.message.get())
+        dialog.use()
+        self.app.advanced.save()
+        self.assertEqual(load_profiles(self.app.advanced.path)[0]["resolver"]["address"], "9.9.9.9")
+        self.app.advanced.edit_noise()
+        win = next(
+            w
+            for w in self.root.winfo_children()
+            if isinstance(w, tk.Toplevel) and "Настройки шума" in w.title()
+        )
+        frame = win.winfo_children()[0]
+        toggle = next(w for w in frame.winfo_children() if isinstance(w, ttk.Checkbutton))
+        toggle.invoke()
+        fields = [
+            w
+            for w in frame.winfo_children()
+            if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox)
+        ]
+        fields[0].insert(0, "https://example.org/padding")
+        actions = next(w for w in frame.winfo_children() if isinstance(w, ttk.Frame))
+        next(
+            w
+            for w in actions.winfo_children()
+            if isinstance(w, ttk.Button) and w["text"] == "Применить"
+        ).invoke()
+        self.app.advanced.save()
+        noise = load_profiles(self.app.advanced.path)[0]["noise"]
+        self.assertEqual((noise["path"], noise["url"]), ("system", "https://example.org/padding"))
 
     def test_window_controls_preserve_placement_and_keyboard_access(self) -> None:
         chrome = self.app.chrome

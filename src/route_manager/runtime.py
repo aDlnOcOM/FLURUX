@@ -15,6 +15,7 @@ from route_manager.config import (
     ZapretConfig,
     torrc,
 )
+from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.security import guard_session
 from route_manager.windows import (
@@ -72,6 +73,8 @@ class Session:
         self.stop = threading.Event()
         self.zapret_ready = threading.Event()
         self.zapret_finished = threading.Event()
+        self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
+        self.cover_engine = ""
 
     def start(self, zapret: ZapretConfig | None, tor: TorConfig | None, cascade: bool) -> None:
         """Start the configured engines and choose whether Tor waits for zapret2."""
@@ -104,6 +107,8 @@ class Session:
             self.emit(engine, "status", status)
             self.emit(engine, "log", message)
         finally:
+            if engine == self.cover_engine:
+                self.cover.close()
             if engine == "zapret":
                 self.zapret_finished.set()
             self.emit(engine, "done", "")
@@ -120,12 +125,15 @@ class Session:
                     config.tcp_ports,
                     config.udp_ports,
                     config.ip_family,
-                    *([config.ipset] if config.ipset != "package" else []),
+                    *([config.ipset] if config.repeats or config.ipset != "package" else []),
+                    *([str(config.repeats)] if config.repeats else []),
                 ],
                 self.stop,
             ) as worker,
         ):
             self.zapret_ready.set()
+            if self.cover_engine == "zapret":
+                self.cover.start(None)
             self.emit("zapret", "status", "Работает", ready=True)
             while not self.stop.wait(0.15):
                 if wait_handle(worker):
@@ -176,6 +184,8 @@ class Session:
                         if match and code is None:
                             progress = int(match[1])
                             if progress == 100:
+                                if self.cover_engine == "tor":
+                                    self.cover.start(config.port)
                                 self.emit("tor", "status", "Подключён · 100%", ready=True)
                             else:
                                 self.emit("tor", "status", f"Подключение · {progress}%")

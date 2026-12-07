@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
+from route_manager.noise import CoverTraffic, Noise, https_path
 from route_manager.private_files import private_directory, private_session
 from route_manager.profiles import (
     Obj,
@@ -494,6 +495,7 @@ def setup(p: Obj, folder: Path, cache: Path) -> tuple[list[str], str]:
         lines = [
             f"SocksPort {local}",
             f"{option} {authority(n['host'], port(n['port']))}",
+            *Noise.read(p.get("noise", {})).tor_lines(),
             "Log notice stdout",
         ]
         if n["password"]:
@@ -540,7 +542,7 @@ def setup(p: Obj, folder: Path, cache: Path) -> tuple[list[str], str]:
         else [exe, "run", "-test", "-c", str(file)]
     )
     command(check, details=False)
-    if kind in ("dns_https", "dns_tls"):
+    if kind.startswith("dns_"):
         return args, "DNS " + local
     if kind.startswith("relay_"):
         return args, kind[6:].upper() + " " + local
@@ -554,6 +556,7 @@ def start_route(
     cache: Path,
     *,
     ready: Callable[[], None] | None = None,
+    background: bool = False,
 ) -> None:
     """Supervise one route and tear down its processes on stop."""
     if (p["system_tun"] or p["kind"] == "awg") and not ctypes.windll.shell32.IsUserAnAdmin():
@@ -565,6 +568,8 @@ def start_route(
         cache / "sessions-v3", admin=bool(p["system_tun"] or p["kind"] == "awg")
     ) as folder:
         args, desc = setup(p, folder, cache)
+        options = Noise.read(p.get("noise", {})) if background else Noise()
+        cover = CoverTraffic(options, notify)
         if p["kind"] == "awg":
             if not ctypes.windll.shell32.IsUserAnAdmin():
                 raise ValueError(
@@ -586,8 +591,10 @@ def start_route(
                 notify(desc + " · служба запущена")
                 if ready:
                     ready()
+                cover.start(None)
                 stop.wait()
             finally:
+                cover.close()
                 command([args[0], "/uninstalltunnelservice", name])
             return
         if p["system_tun"] and not ctypes.windll.shell32.IsUserAnAdmin():
@@ -635,6 +642,12 @@ def start_route(
                         f"Движок {engine_name(p['kind'])} завершился с кодом {proc.returncode}. Проверьте реквизиты и версию."
                     )
                 if not reported and monotonic() - since > 1:
+                    stack.callback(cover.close)
+                    cover.start(
+                        None
+                        if https_path(p["kind"], p["system_tun"]) == "system"
+                        else port(p["local_port"])
+                    )
                     notify(desc + " · процесс запущен")
                     if ready:
                         ready()

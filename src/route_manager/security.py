@@ -225,7 +225,12 @@ def guard_session(mode: str, args: list[str], stop: Event) -> Iterator[int]:
             deadline = monotonic() + 25
             while not wait_handle(handles[1], 100):
                 if wait_handle(child):
-                    raise OSError(f"Помощник FLURUX завершился с кодом {process_exit_code(child)}.")
+                    code = process_exit_code(child)
+                    if mode == "zapret" and len(args) == 7 and code == 50:
+                        raise OSError(
+                            "В активных правилах нет действия Fake. Выберите штатные повторы в настройках шума."
+                        )
+                    raise OSError(f"Помощник FLURUX завершился с кодом {code}.")
                 if stop.is_set() or monotonic() > deadline:
                     raise OSError("Запуск помощника прерван.")
             yield child

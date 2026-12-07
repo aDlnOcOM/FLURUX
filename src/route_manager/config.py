@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 from route_manager import flowseal, flowseal_install, game_chat
+from route_manager.noise import Noise, https_path, stored
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
 from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
@@ -86,6 +87,33 @@ class Settings:
     chat_media_udp: str = ""
     chat_media_quic: str = "443"
 
+    noise_profiles: str = "{}"
+
+    def noise_key(self) -> str:
+        """Identify the selected route, including the catalogue preset or Flowseal profile."""
+        parts = [self.mode]
+        if self.mode != "zapret":
+            parts.append(self.transport)
+        if self.mode != "tor":
+            parts.extend(
+                [self.flow_profile]
+                if self.flow_profile
+                else [self.strategy, self.ip_family, self.tcp_ports.strip(), self.udp_ports.strip()]
+            )
+        if self.mode != "tor" and self.flow_profile == TASK_MODE:
+            parts.append(self.task_rules)
+        return json.dumps(parts, separators=(",", ":"))
+
+    def noise(self) -> Noise:
+        """Read and validate only the selected route's overrides."""
+        value = Noise.read(stored(self.noise_profiles).get(self.noise_key(), {}))
+        value.validate(https_path(self.mode), tor=self.mode != "zapret", zapret=self.has_fake())
+        return value
+
+    def has_fake(self) -> bool:
+        """Identify strategies that can contain native Fake actions."""
+        return self.mode != "tor" and (bool(self.flow_profile) or self.strategy in QUIC_METHODS)
+
     def chat_policy(self, *, draft: bool = False) -> game_chat.ChatPolicy:
         """Compile the game-chat settings including global IP exclusions."""
         return game_chat.ChatPolicy.parse(
@@ -112,6 +140,7 @@ class TorConfig:
     transport: str
     bridges: tuple[str, ...]
     port: int
+    noise: Noise = Noise()
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +161,7 @@ class ZapretConfig:
 
     ipset: str = "package"
     chat: game_chat.ChatPolicy | None = None
+    repeats: int = 0
 
     @property
     def lists(self) -> Lists:
@@ -249,7 +279,7 @@ def prepare_tor(settings: Settings) -> TorConfig:
         raise ValueError("Выберите транспорт Tor.")
     port = socks_port(settings.socks_port)
     if transport == "direct":
-        return TorConfig(exe, None, transport, (), port)
+        return TorConfig(exe, None, transport, (), port, settings.noise())
     bridge_sets = {
         "webtunnel": settings.webtunnel_bridges,
         "obfs4": settings.obfs4_bridges,
@@ -279,7 +309,7 @@ def prepare_tor(settings: Settings) -> TorConfig:
             "Распакуйте Tor Expert Bundle целиком. Для моста нужен транспорт из сборки."
         )
     verify_external(plugin, plugin.stem)
-    return TorConfig(exe, plugin, transport, bridges, port)
+    return TorConfig(exe, plugin, transport, bridges, port, settings.noise())
 
 
 def webtunnel_domains(config: TorConfig) -> tuple[str, ...]:
@@ -390,6 +420,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             tcp_ports=policy.tcp or "off",
             udp_ports=policy.udp or "off",
             chat=policy,
+            repeats=settings.noise().repeats,
         )
     domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
     if settings.flow_profile == TASK_MODE:
@@ -404,6 +435,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             settings.ip_family,
             parse_ips(settings.ips),
             parse_ips(settings.exclude_ips),
+            repeats=settings.noise().repeats,
         )
     package = security / "flowseal"
     modern = package.is_dir()
@@ -424,6 +456,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             parse_ips(settings.ips),
             parse_ips(settings.exclude_ips),
             settings.flow_ipset,
+            repeats=settings.noise().repeats,
         )
     required = [
         "lua/zapret-lib.lua",
@@ -452,6 +485,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
         settings.ip_family,
         parse_ips(settings.ips),
         parse_ips(settings.exclude_ips),
+        repeats=settings.noise().repeats,
     )
 
 
@@ -521,7 +555,7 @@ def zapret_args(config: ZapretConfig, hostlist: Path) -> list[str]:
                     *exceptions,
                     "--out-range=-d10",
                     "--payload=quic_initial",
-                    "--lua-desync=fake:blob=quic:repeats=6",
+                    f"--lua-desync=fake:blob=quic:repeats={config.repeats or 6}",
                 )
             )
     return args
@@ -535,6 +569,7 @@ def torrc(config: TorConfig) -> str:
         "SafeLogging 1",
         "Log notice stdout",
         "AvoidDiskWrites 1",
+        *config.noise.tor_lines(),
     ]
     if config.plugin:
         directives.extend(

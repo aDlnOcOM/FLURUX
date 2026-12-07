@@ -132,8 +132,38 @@ struct Signals{
         require(parent.h && stop.h && ready.h,ERROR_INVALID_HANDLE);
     }
 };
+// Only adjust existing Fake actions in authenticated templates. Other actions retain their options.
+void fake_repeats(wstring& line, const wstring& count){
+    require(count.size()==1 && count[0]>=L'1' && count[0]<=L'8');
+    const wstring action=L"--lua-desync=fake", option=L":repeats=";
+    bool matched=false;
+    for(size_t i=0;i<line.size();){
+        if(iswspace(line[i])){++i;continue;}
+        size_t end=i;
+        bool quoted=false;
+        for(;end<line.size();++end){
+            if(line[end]==L'"')quoted=!quoted;
+            if(!quoted && iswspace(line[end]))break;
+        }
+        auto token=line.substr(i,end-i);
+        if(token==action || token.rfind(action+L":",0)==0){
+            auto at=token.find(option);
+            if(at==wstring::npos)token+=option+count;
+            else{
+                auto start=at+option.size(), next=token.find(L':',start);
+                token.replace(start,next==wstring::npos?wstring::npos:next-start,count);
+            }
+            line.replace(i,end-i,token);
+            end=i+token.size();
+            matched=true;
+        }
+        i=end;
+    }
+    require(matched,ERROR_NOT_SUPPORTED);
+    require(line.size()<32767);
+}
 int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
-           const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package"){
+           const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package",const wstring& repeats=L""){
     const bool tasks=strategy.rfind(L"tasks-",0)==0;
     const bool official=strategy.rfind(L"fs-",0)==0;
     const bool chat=strategy==L"chat200";
@@ -192,6 +222,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
         for(auto name:{L"zapret-lib.lua",L"zapret-antidpi.lua"})
             substitute(line,L"@../lua/"+wstring(name),L"@\""+(release/L"lua"/name).wstring()+L"\"");
     }
+    if(!repeats.empty())fake_repeats(line,repeats);
     wchar_t win[MAX_PATH]{};require(GetWindowsDirectoryW(win,MAX_PATH)>0);
     // No user-controlled PATH, Lua paths, HOME or CYGWIN settings in the elevated engine.
     wstring env=L"PATH="+wstring(win)+L"\\System32";env.push_back(0);
@@ -219,6 +250,9 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
 int wmain(int argc,wchar_t** argv){
     try{
         if(argc==2 && wstring(argv[1])==L"self-test"){
+            wstring sample=L"tool --lua-desync=fake:blob=a:repeats=12:payload=all --lua-desync=fake:blob=b --lua-desync=fakedsplit";
+            fake_repeats(sample,L"3");
+            require(sample==L"tool --lua-desync=fake:blob=a:repeats=3:payload=all --lua-desync=fake:blob=b:repeats=3 --lua-desync=fakedsplit");
             require(domains_ok(L"example.org,xn--e1afmkfd.xn--p1ai") && !domains_ok(L"-bad") && !domains_ok(L"a,b.") && !domains_ok(L"a --x"));
             return 0;
         }
@@ -234,10 +268,10 @@ int wmain(int argc,wchar_t** argv){
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
         if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
-        if((argc==9 || argc==10) && wstring(argv[1])==L"zapret"){
+        if((argc>=9 && argc<=11) && wstring(argv[1])==L"zapret"){
             const wstring mode=argv[4];
             return zapret(dir/L"engine",signals,mode,read_lists(argv[5],mode.rfind(L"fs-",0)==0 ||
-                mode.rfind(L"tasks-",0)==0 || mode==L"chat200",mode==L"chat200"),argv[6],argv[7],argv[8],argc==10?argv[9]:L"package");
+                mode.rfind(L"tasks-",0)==0 || mode==L"chat200",mode==L"chat200"),argv[6],argv[7],argv[8],argc>=10?argv[9]:L"package",argc==11?argv[10]:L"");
         }
         if(argc==8 && wstring(argv[1])==L"lock"){network_lock(signals,argv[4],argv[5],argv[6],argv[7]);return 0;}
         return ERROR_INVALID_PARAMETER;
