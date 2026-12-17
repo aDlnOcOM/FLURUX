@@ -39,6 +39,7 @@ from route_manager.help_gui import HelpPanel
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
 from route_manager.private_files import private_directory
+from route_manager.route_motion import RouteMotion
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
 from route_manager.simple_gui import ModeSwitch, SimplePanel
@@ -160,6 +161,7 @@ class App:
         )
         root.protocol("WM_DELETE_WINDOW", self.close)
         apply_style(root)
+        self.motion = RouteMotion(root, saved.motion, self._save_motion, admin=admin)
         shell = ttk.Frame(root, padding=5, borderwidth=0, relief="flat")
         shell.pack(fill="both", expand=True)
         header = ttk.Frame(shell, padding=(6, 0, 2, 0))
@@ -276,6 +278,13 @@ class App:
             self._log("app", f"Настройки не загружены. {load_error}")
         root.after(100, self._poll)
 
+    def _save_motion(self, preference: str) -> None:
+        try:
+            saved = load_settings(self.settings_path)
+            save_settings(self.settings_path, replace(saved, motion=preference))
+        except (OSError, ValueError) as exc:
+            self._log("app", str(exc))
+
     def _show_mode(self) -> None:
         if self.dumb_mode.get():
             self.help.tabs.pack_forget()
@@ -386,15 +395,8 @@ class App:
             label = ttk.Label(box, text="Остановлен", style="EngineState.TLabel", wraplength=144)
             label.pack(anchor="w")
             self.status[engine] = label
-        art = tk.Canvas(
-            hero, bg=HERO, highlightthickness=0, borderwidth=0, width=1, height=1, takefocus=False
-        )
+        art = self.motion.canvas(hero)
         art.grid(row=0, column=1, sticky="nsew", padx=(0, 4), pady=2)
-        self.route_art = tk.PhotoImage(
-            master=self.root, file=Path(__file__).with_name("assets") / "route.png"
-        )
-        image = art.create_image(0, 0, image=self.route_art)
-        art.bind("<Configure>", lambda e: art.coords(image, e.width / 2, e.height / 2))
 
         profile = self._card(parent, "Маршрут", row=1, column=0, padding=(0, 0, 5, 0))
         self._caption(profile, "Режим подключения")
@@ -616,6 +618,7 @@ class App:
             mode=select_key(MODES, self.mode.get()),
             dumb_mode="on" if self.dumb_mode.get() else "off",
             simple_options=self.simple.options().encode(),
+            motion=self.motion.preference,
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,
             flow_profile=self.zapret.selected_profile(),
@@ -1036,6 +1039,9 @@ class App:
             summary = "Отключено"
         if self.overview.get() != summary:
             self.overview.set(summary)
+        self.motion.connected = bool(
+            self.pending and self.expected_engines == self.ready_engines and not stopping
+        )
         if self.dumb_mode.get():
             self.simple.refresh()
         self.start_button.configure(
@@ -1185,6 +1191,8 @@ class App:
         if self.closing:
             return
         self.closing = True
+        self.motion.playing = False
+        self.motion.stop()
         self.check_stop.set()
         self.zapret.cancel.set()
         self.zapret.update_stop.set()

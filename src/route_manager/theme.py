@@ -48,6 +48,16 @@ def apply_style(root: tk.Tk) -> None:
     s.configure("Section.TLabel", font=(DISPLAY, 17, "bold"))
     s.configure("Hero.TFrame", background=HERO)
     s.configure("Hero.TLabel", background=HERO, foreground=TEXT)
+    s.configure(
+        "Motion.TButton",
+        font=("Segoe UI Symbol", 10),
+        padding=(2, 2),
+        foreground=MUTED,
+        background=HERO,
+        bordercolor=HERO,
+        lightcolor=HERO,
+        darkcolor=HERO,
+    )
     s.configure("HeroTitle.TLabel", background=HERO, font=(DISPLAY, 32, "bold"))
     s.configure("Kicker.TLabel", background=HERO, foreground=ACCENT, font=(MONO, 10, "bold"))
     s.configure("Engine.TLabel", background=HERO, foreground=TEXT, font=(MONO, 10, "bold"))

@@ -210,6 +210,9 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         app = temp / "FLURUX.exe"
         compile_gui(SOURCE / "launcher.cpp", app, ico)
         files = runtime_files(temp, runtime)
+        motion = temp / "RouteMotion.dll"
+        subprocess.run([sys.executable, SOURCE / "build_motion.py", motion], check=True)
+        files[Path("src/route_manager/assets/RouteMotion.dll")] = motion
         files.update({Path("FLURUX.exe"): app, Path("FLURUX.ico"): ico})
         spec = importlib.util.spec_from_file_location("build_msi", ROOT / "security/build_msi.py")
         if spec is None or spec.loader is None:

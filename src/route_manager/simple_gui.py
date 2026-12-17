@@ -145,12 +145,8 @@ class SimplePanel(ttk.Notebook):
             bar, text="Открыть Edge", command=lambda: self.app.open_edge(simple=True)
         )
         self.browser.pack(side="left", padx=7)
-        art = tk.Canvas(
-            hero, bg=HERO, height=1, width=1, highlightthickness=0, borderwidth=0, takefocus=False
-        )
+        art = self.app.motion.canvas(hero)
         art.grid(row=0, column=1, sticky="nsew")
-        image = art.create_image(0, 0, image=self.app.route_art)
-        art.bind("<Configure>", lambda e: art.coords(image, e.width / 2, e.height / 2))
 
         left = self.app._card(page, "Что подключить", row=1, column=0, padding=(0, 0, 5, 0))
         self.route_box = self._choice(left, self.route, tuple(ROUTES.values()), "Что подключить")

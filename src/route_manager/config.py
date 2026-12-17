@@ -92,6 +92,7 @@ class Settings:
     flurux_options: str = "{}"
     dumb_mode: str = "on"
     simple_options: str = "{}"
+    motion: str = "system"
 
     def noise_key(self) -> str:
         """Identify the selected route, including the catalogue preset or Flowseal profile."""

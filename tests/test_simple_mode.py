@@ -120,6 +120,17 @@ class SimpleDesktopTests(TestCase):
         self.assertTrue(self.panel.winfo_ismapped())
         self.assertEqual(load_settings(self.app.settings_path).dumb_mode, "on")
 
+    def test_drag_switch_in_both_directions(self) -> None:
+        switch = self.app.mode_switch
+        right = switch.winfo_width() - 8
+        for x, end, expected in ((right, right - 32, False), (right - 32, right, True)):
+            switch.event_generate("<ButtonPress-1>", x=x, y=8)
+            switch.event_generate("<B1-Motion>", x=end, y=8)
+            switch.event_generate("<ButtonRelease-1>", x=end, y=8)
+            self.root.update()
+            self.assertEqual(self.app.dumb_mode.get(), expected)
+            self.assertEqual(self.panel.winfo_ismapped(), expected)
+
     def test_tor_rotation_and_live_switch_preserve_profile(self) -> None:
         app = self.app
         p = self.panel
