@@ -30,6 +30,7 @@ from route_manager.config import (
     webtunnel_domains,
     zapret_options,
 )
+from route_manager.countries import REGIONS
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.flurux_gui import FluruxPanel
@@ -40,6 +41,7 @@ from route_manager.noise_gui import edit_noise
 from route_manager.private_files import private_directory
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
+from route_manager.simple_gui import ModeSwitch, SimplePanel
 from route_manager.task_policy import IPSETS, TASK_MODE
 from route_manager.theme import (
     ACCENT,
@@ -101,6 +103,8 @@ class App:
             load_error = str(exc)
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
+        self.dumb_mode = tk.BooleanVar(value=not admin and saved.dumb_mode != "off")
+        self.return_mode: str | None = None
         self.noise_profiles = saved.noise_profiles
         self.download_stop = threading.Event()
         self.downloading = False
@@ -161,6 +165,9 @@ class App:
         header = ttk.Frame(shell, padding=(6, 0, 2, 0))
         header.pack(fill="x")
         self.chrome = WindowBar(root, header, self.close, VERSION, admin, shell)
+        self.mode_switch = ModeSwitch(self.chrome.switch_slot, self)
+        if not admin:
+            self.mode_switch.pack(side="left", padx=(4, 12))
         outer = ttk.Frame(shell, padding=(5, 4, 5, 3))
         outer.pack(fill="both", expand=True)
         tabs = named(ttk.Notebook(outer, style="Main.TNotebook"), "Разделы FLURUX")
@@ -223,8 +230,13 @@ class App:
             tabs.select(self.advanced.page)  # type: ignore[no-untyped-call]
         self.diagnostics = DiagnosticsPanel(tabs, self)
         self.help = HelpPanel(tabs)
+        self.simple = SimplePanel(outer, self, saved)
+        self._show_mode()
 
         def context_help(event: object = None) -> str:
+            if self.dumb_mode.get():
+                self.simple.show_settings()
+                return "break"
             where = tabs.tab(tabs.select(), "text")  # type: ignore[no-untyped-call]  # Tk stubs
             current = select_key(MODES, self.mode.get())
             key = {
@@ -263,6 +275,42 @@ class App:
         if load_error:
             self._log("app", f"Настройки не загружены. {load_error}")
         root.after(100, self._poll)
+
+    def _show_mode(self) -> None:
+        if self.dumb_mode.get():
+            self.help.tabs.pack_forget()
+            self.simple.pack(fill="both", expand=True)
+            self.simple.refresh()
+        else:
+            self.simple.pack_forget()
+            self.help.tabs.pack(fill="both", expand=True)
+
+    def toggle_mode(self) -> None:
+        """Keep the session and edits intact when switching desktop workspaces."""
+        if self.admin:
+            return
+        self._show_mode()
+        self.mode_switch.focus_set()
+        try:
+            saved = load_settings(self.settings_path)
+            save_settings(
+                self.settings_path,
+                replace(
+                    saved,
+                    dumb_mode="on" if self.dumb_mode.get() else "off",
+                    simple_options=self.simple.options().encode(),
+                ),
+            )
+        except (OSError, ValueError) as exc:
+            self.simple.message.set(str(exc))
+            self._log("app", str(exc))
+
+    def show_full_tab(self, tab: str) -> None:
+        """Honor a direct launcher request without saving a mode preference."""
+        if not self.admin and tab in self.user_tabs:
+            self.dumb_mode.set(False)
+            self._show_mode()
+            self.help.tabs.select(self.user_tabs[tab])  # type: ignore[no-untyped-call]
 
     def open_user_tab(self, tab: str) -> None:
         """Open the selected page with the current account’s ordinary permissions."""
@@ -566,6 +614,8 @@ class App:
         self.bridge_sets[self.shown_transport] = self.bridges.get("1.0", "end-1c")
         return Settings(
             mode=select_key(MODES, self.mode.get()),
+            dumb_mode="on" if self.dumb_mode.get() else "off",
+            simple_options=self.simple.options().encode(),
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,
             flow_profile=self.zapret.selected_profile(),
@@ -606,15 +656,7 @@ class App:
                 session is not self.session or session.stop.is_set() or not self.tor_ready
             ):
                 raise ValueError("Сеанс изменился. Откройте выбор IP заново.")
-            if remember:
-                saved = load_settings(self.settings_path)
-                save_settings(self.settings_path, replace(saved, exit_country=region))
-                self.exit_country = region
-            if exits:
-                self.tor_ready = False
-                exits.changes.put(region)
-                self.probe_result.set("Подбор нового выхода Tor…")
-                self._refresh_controls()
+            self.apply_exit(region, remember)
 
         edit_exit(
             self.root,
@@ -623,6 +665,21 @@ class App:
             apply=apply,
             hint="Страна относится к выходу Tor. WebTunnel и другие мосты сохраняются. IP подтверждает Tor Project, страну определяет GeoIP Tor.",
         )
+
+    def apply_exit(self, region: str, remember: bool) -> None:
+        """Apply the same verified Tor exit change in either interface."""
+        session = self.session if self.tor_ready else None
+        exits = session.exits if session and not session.stop.is_set() else None
+        if remember:
+            saved = load_settings(self.settings_path)
+            save_settings(self.settings_path, replace(saved, exit_country=region))
+            self.exit_country = region
+            self.simple.region.set(REGIONS.get(region, region))
+        if exits:
+            self.tor_ready = False
+            exits.changes.put(region)
+            self.probe_result.set("Подбор нового выхода Tor…")
+            self._refresh_controls()
 
     def edit_noise(self, *, standalone: bool = False) -> None:
         """Edit noise for this exact mode or the standalone Zapret selection."""
@@ -754,13 +811,13 @@ class App:
         else:
             self.start(draft)
 
-    def _get_tor(self) -> None:
+    def _get_tor(self) -> bool:
         if not messagebox.askokcancel(
             "Первое подключение через Tor",
             "Скачать Tor (23 МБ) с сайта Tor Project и подключиться? FLURUX проверит файл и сохранит его для следующих запусков.",
             parent=self.root,
         ):
-            return
+            return False
         self.downloading = True
         self.download_stop.clear()
         self.status["tor"].configure(text="Загрузка Tor…")
@@ -779,11 +836,13 @@ class App:
             self.events.put(event)
 
         threading.Thread(target=download, daemon=True).start()
+        return True
 
-    def start(self, prepared: Settings | None = None) -> None:
+    def start(self, prepared: Settings | None = None, *, simple: bool = False) -> None:
         """Validate and launch the chosen session."""
         if (
             self.admin
+            or self.simple.request is not None
             or self.closing
             or self.pending
             or self.downloading
@@ -805,8 +864,14 @@ class App:
             tor = prepare_tor(settings) if settings.mode != "zapret" else None
             bridge_domains = webtunnel_domains(tor) if cascade and tor else ()
             zapret = prepare_zapret(settings, bridge_domains) if settings.mode != "tor" else None
-            save_settings(self.settings_path, settings)
+            if not simple:
+                save_settings(self.settings_path, settings)
         except (OSError, ValueError) as exc:
+            if simple:
+                self.simple.message.set(str(exc))
+                self._log("app", str(exc))
+                self._refresh_controls()
+                return
             if prepared is not None or self.mode.get() == MODES["zapret"]:
                 self.show_zapret()
                 if not self.zapret.present:
@@ -815,6 +880,7 @@ class App:
             else:
                 messagebox.showerror("Проверьте настройки", str(exc), parent=self.root)
             return
+        self.return_mode = self.mode.get() if simple else None
         self.mode.set(MODES[settings.mode])
         self._mode_changed()
         if settings.mode == "zapret":
@@ -842,6 +908,7 @@ class App:
 
     def stop(self) -> None:
         """Request the stop of both managed engines."""
+        self.simple.cancel()
         self.restart_zapret = None
         if self.diagnostics.uses_active:
             self.diagnostics.cancel.set()
@@ -853,7 +920,7 @@ class App:
             self.tor_ready = False
         self._refresh_controls()
 
-    def check(self, via_tor: bool, *, identity: bool = False) -> None:
+    def check(self, via_tor: bool, *, identity: bool = False, site: str = "") -> None:
         """Probe a URL or verify that the public endpoint sees a Tor exit."""
         if (
             self.admin
@@ -864,7 +931,7 @@ class App:
         ):
             return
         try:
-            url = TOR_CHECK if identity else validated_url(self.target.get())
+            url = TOR_CHECK if identity else validated_url(site or self.target.get())
         except ValueError as exc:
             self.probe_result.set(str(exc))
             return
@@ -889,7 +956,7 @@ class App:
             self._copy(f"socks5h://127.0.0.1:{self.tor_port}")
             self.probe_result.set(f"SOCKS5 · 127.0.0.1:{self.tor_port} · адрес скопирован")
 
-    def open_edge(self) -> None:
+    def open_edge(self, *, simple: bool = False) -> None:
         """Open a separate Edge profile configured to use only the Tor SOCKS proxy for browsing."""
         if not self.tor_ready or not self.tor_port:
             return
@@ -909,7 +976,7 @@ class App:
         try:
             url = (
                 validated_url(self.target.get())
-                if self.target.get().strip()
+                if not simple and self.target.get().strip()
                 else "https://check.torproject.org/"
             )
             subprocess.Popen(
@@ -969,6 +1036,8 @@ class App:
             summary = "Отключено"
         if self.overview.get() != summary:
             self.overview.set(summary)
+        if self.dumb_mode.get():
+            self.simple.refresh()
         self.start_button.configure(
             state="disabled"
             if active or self.closing or self.zapret.busy or self.diagnostics.busy
@@ -1005,7 +1074,13 @@ class App:
                 if not self.closing and not self.download_stop.is_set():
                     if event.kind == "downloaded":
                         self.tor.set(event.message)
-                        self.start()
+                        if self.simple.request:
+                            self.simple.request = replace(self.simple.request, tor=event.message)
+                            self.simple.advance()
+                        else:
+                            self.start()
+                    elif self.simple.request:
+                        self.simple.cancel()
                     else:
                         messagebox.showerror("Загрузка Tor", event.message, parent=self.root)
             elif event.kind == "status":
@@ -1045,6 +1120,10 @@ class App:
                 if event.engine == "zapret" and self.restart_zapret is None:
                     self.zapret.tasks.verify_next = False
                 self.pending.discard(event.engine)
+                if not self.pending and self.return_mode is not None:
+                    self.mode.set(self.return_mode)
+                    self.return_mode = None
+                    self._mode_changed()
                 self._refresh_controls()
             elif event.kind == "exit":
                 self.probe_result.set(event.message)
@@ -1054,7 +1133,10 @@ class App:
                 self.probe_result.set(event.message)
                 self._log(event.engine, event.message)
                 self._refresh_controls()
+            self.simple.event(event)
         self.diagnostics.poll()
+        if self.dumb_mode.get() and self.simple.advanced_busy != self.advanced.busy:
+            self.simple.refresh()
         if not self.closing and not self.pending and self.restart_zapret is not None:
             draft, self.restart_zapret = self.restart_zapret, None
             self.start(draft)
@@ -1117,7 +1199,6 @@ def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> No
     """Run the desktop application on the main thread."""
     root = tk.Tk()
     app = App(root, data, entry, admin=admin)
-    if not admin and tab in app.user_tabs:
-        app.help.tabs.select(app.user_tabs[tab])  # type: ignore[no-untyped-call]
+    app.show_full_tab(tab)
     app.zapret.schedule_updates()
     root.mainloop()

@@ -143,6 +143,7 @@ def apply_style(root: tk.Tk) -> None:
             darkcolor=[("focus", ACCENT)],
         )
     s.configure("TCheckbutton", indicatorbackground=INPUT, indicatorforeground=ACCENT, padding=3)
+    s.configure("Simple.TCheckbutton", background=PANEL)
     s.map(
         "TCheckbutton",
         background=[("active", GOLD_DARK)],

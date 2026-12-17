@@ -108,6 +108,9 @@ class WindowBar:
         self.tip = tk.StringVar(master=root)
         group = ttk.Frame(heading)
         group.pack(side="right")
+        # The title bar's drag bindings must never intercept the mode switch.
+        self.switch_slot = ttk.Frame(group)
+        self.switch_slot.pack(side="left")
         for glyph, name, command in (
             ("", "Свернуть", root.iconify),
             ("", "Развернуть", self.toggle),

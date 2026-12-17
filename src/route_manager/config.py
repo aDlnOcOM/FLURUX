@@ -90,6 +90,8 @@ class Settings:
     exit_country: str = ""
     noise_profiles: str = "{}"
     flurux_options: str = "{}"
+    dumb_mode: str = "on"
+    simple_options: str = "{}"
 
     def noise_key(self) -> str:
         """Identify the selected route, including the catalogue preset or Flowseal profile."""

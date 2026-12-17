@@ -33,6 +33,7 @@ class DesktopTests(unittest.TestCase):
         self.root = tk.Tk()
         self.addCleanup(self.cleanup_window)
         self.app = App(self.root, self.temp / "legacy", PROJECT / "run.pyw")
+        self.app.show_full_tab("connection")
         self.errors: list[BaseException] = []
         self.root.report_callback_exception = lambda exc, value, tb: self.errors.append(value)
         self.root.update()
