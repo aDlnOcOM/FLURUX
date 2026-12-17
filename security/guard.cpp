@@ -197,7 +197,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     wstring line=L"\""+exe.wstring()+L"\"";
     if(family!=L"both")line+=L" --wf-l3="+family;
     if(chat)line+=L" "+chat_arguments(release,lists,tcp,udp);
-    else if(flurux)line+=L" "+flurux_arguments(release,strategy,lists,tcp,udp);
+    else if(flurux)line+=L" "+flurux_arguments(release,strategy,lists,tcp,udp,metrics!=nullptr);
     else if(tasks)line+=L" "+task_arguments(release,strategy.substr(6),lists,tcp,udp);
     else if(official)line+=L" "+flow_arguments(release,strategy.substr(3),tcp,udp,lists,ipset);
     else {
@@ -272,6 +272,34 @@ int wmain(int argc,wchar_t** argv){
             require(voice.find(L"--wf-tcp")==wstring::npos && voice.find(L"--out-range=-d4")!=wstring::npos);
             auto web=flurux_arguments(L"base",L"flx-0110011004",empty,L"443",L"443");
             require(web.find(L"--in-range=x")!=wstring::npos && web.find(L"--payload=quic_initial")!=wstring::npos);
+            RouteLists populated{};
+            for(auto& text:populated.text)text="example";
+            auto profile=[&](LONG id){
+                auto code=flurux_code(L"flx-0111111004",id,true);
+                return flurux_arguments(L"base",code,populated,L"443",L"443",true);
+            };
+            // For every ID compare the entire command with the two original scopes.
+            for(LONG i=0;i<9;i++){
+                const auto pair=profile(i);
+                const auto base=profile(flurux_choices[i].base);
+                const auto yt=profile(flurux_choices[i].youtube);
+                auto boundary=[](const wstring& value){
+                    auto pos=value.find(L"--hostlist-domains=discord.com");
+                    require(pos!=wstring::npos);
+                    return pos;
+                };
+                require(pair==yt.substr(0,boundary(yt))+base.substr(boundary(base)));
+            }
+            for(auto id:{-1,3,9,99}){
+                bool rejected=false;
+                try{flurux_code(L"flx-0110011004",id,id!=3);}catch(DWORD){rejected=true;}
+                require(rejected);
+            }
+            for(auto code:{L"flx-0100011004",L"flx-0010011004",L"flx-1110011004",L"flx-0"}){
+                bool rejected=false;
+                try{flurux_code(code,4,true);}catch(DWORD){rejected=true;}
+                require(rejected);
+            }
             for(auto code:{L"flx-0110010004",L"flx-0110011011",L"flx-3110011004",L"flx-0110011004 --new"}){
                 bool rejected=false;
                 try{flurux_arguments(L"base",code,empty,L"443",L"443");}catch(DWORD){rejected=true;}
@@ -295,8 +323,8 @@ int wmain(int argc,wchar_t** argv){
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
         if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
-        if(argc==10 && wstring(argv[1])==L"adaptive")
-            return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true),argv+5);
+        if(argc==10 && (wstring(argv[1])==L"adaptive" || wstring(argv[1])==L"adaptive-v2"))
+            return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true),argv+5,wstring(argv[1])==L"adaptive-v2");
         if((argc>=9 && argc<=11) && wstring(argv[1])==L"zapret"){
             const wstring mode=argv[4];
             return zapret(dir/L"engine",signals,mode,read_lists(argv[5],mode.rfind(L"fs-",0)==0 ||

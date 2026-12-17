@@ -20,8 +20,10 @@ from route_manager.flurux_memory import SelectionMemory
 from route_manager.flurux_runtime import run_adaptive
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
+from route_manager.recovery import RecoveryControl
 from route_manager.security import guard_session
 from route_manager.tor_exits import TorExits, control_args
+from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import (
     managed_process,
     process_exit_code,
@@ -83,6 +85,8 @@ class Session:
         self.stop = threading.Event()
         self.zapret_ready = threading.Event()
         self.check_now = threading.Event()
+        self.recovery = RecoveryControl()
+        self.video_feedback: VideoFeedback | None = None
         self.zapret_finished = threading.Event()
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
@@ -171,6 +175,8 @@ class Session:
                 outcome,
                 memory=SelectionMemory(self.data, report),
                 check_now=self.check_now,
+                recovery=self.recovery,
+                feedback=self.video_feedback,
                 metrics=metrics,
             )
             return

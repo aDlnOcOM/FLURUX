@@ -10,7 +10,7 @@ from time import time
 
 from route_manager import flowseal
 from route_manager.config import ZapretConfig
-from route_manager.flurux_policy import METHODS
+from route_manager.flurux_policy import SELECTIONS
 from route_manager.profiles import protect
 
 FILENAME = "flurux-method.dpapi"
@@ -61,7 +61,7 @@ class SelectionMemory:
                 return ""
             saved, method = row.get("time"), row.get("method")
             if type(saved) is int and 0 <= time() - saved < LIFETIME:
-                if isinstance(method, str) and method in METHODS:
+                if isinstance(method, str) and method in SELECTIONS:
                     return method
         except FileNotFoundError:
             pass
@@ -71,7 +71,7 @@ class SelectionMemory:
 
     def save(self, key: str, method: str) -> None:
         """Replace the file atomically. A storage failure must leave the session usable."""
-        if not key or method not in METHODS:
+        if not key or method not in SELECTIONS:
             return
         tmp = None
         try:

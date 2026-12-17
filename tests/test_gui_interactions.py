@@ -13,7 +13,7 @@ from collections.abc import Callable
 from ctypes import wintypes as wt
 from pathlib import Path
 from tkinter import ttk
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
@@ -72,6 +72,303 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(tabs.tab(tabs.select(), "text"), title)
             return
         self.fail("Заголовок вкладки недоступен: " + title)
+
+    def test_youtube_backup_link_and_opening_survive_both_modes(self) -> None:
+        from route_manager.browser_bridge import OPENINGS
+        from route_manager.youtube_backup import MODES
+
+        app = self.app
+        panel = app.backup
+        self.root.geometry("800x590")
+        panel.open()
+        self.root.update()
+        panel.mode_box.set(MODES["confirm"])
+        panel.opening_box.set(OPENINGS["profile"])
+        panel.opening_box.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertTrue(panel.extension_info.winfo_ismapped())
+        self.assertFalse(panel.edge_info.winfo_ismapped())
+        self.assertTrue(panel.launch.instate(["disabled"]))
+        self.assertLessEqual(panel.winfo_reqheight(), panel.winfo_height())
+        panel.code.insert(0, "unknown")
+        panel.bind_profile.invoke()
+        self.assertFalse(panel.pair)
+        code = "FLX1-" + "a4" * 32
+        panel.code.insert(0, code)
+        panel.bind_profile.invoke()
+        self.assertTrue(panel.launch.instate(["!disabled"]))
+        self.assertFalse(panel.code.get())
+        panel.back()
+        app.dumb_mode.set(True)
+        app.toggle_mode()
+        panel.open()
+        self.root.update()
+        saved = load_settings(app.settings_path)
+        self.assertEqual(saved.youtube_opening, "profile")
+        self.assertEqual(saved.youtube_pair, code)
+        self.assertNotIn(code, repr(saved))
+        self.assertNotIn(code, app.settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(app._settings_snapshot().youtube_pair, code)
+        self.assertEqual(panel.opening_box.get(), OPENINGS["profile"])
+        panel.unlink.invoke()
+        self.assertFalse(load_settings(app.settings_path).youtube_pair)
+        self.assertTrue(panel.launch.instate(["disabled"]))
+
+    def test_youtube_backup_player_settings_and_report_fit_compact_window(self) -> None:
+        from route_manager.browser_bridge import OPENINGS
+        from route_manager.playback import QUALITY, Playback
+
+        app = self.app
+        panel = app.backup
+        self.root.geometry("800x590")
+        panel.open()
+        self.root.update()
+        panel.opening_box.set(OPENINGS["profile"])
+        panel.opening_box.event_generate("<<ComboboxSelected>>")
+        panel.player_button.invoke()
+        self.root.update()
+        self.assertTrue(panel.quality_box.winfo_ismapped())
+        self.assertTrue(panel.video_toggle.winfo_ismapped())
+        panel.video_toggle.invoke()
+        self.assertEqual(load_settings(app.settings_path).youtube_feedback, "off")
+        self.assertEqual(app._settings_snapshot().youtube_feedback, "off")
+        panel.video_toggle.invoke()
+        self.assertEqual(load_settings(app.settings_path).youtube_feedback, "on")
+        self.assertEqual(panel.quality_box.get(), QUALITY["0"])
+        panel.quality_box.set(QUALITY["2160"])
+        panel.quality_box.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(load_settings(app.settings_path).youtube_quality, "2160")
+        self.assertEqual(app._settings_snapshot().youtube_quality, "2160")
+        panel.measurement = Playback.parse("1080:1920:810:1:2100:1:700:5:730:request:720,1080,2160")
+        panel._render_player()
+        self.root.update()
+        self.assertIn("Качество снизилось", panel.readings[0].cget("text"))
+        self.assertIn("2160p", panel.readings[1].cget("text"))
+        self.assertLessEqual(panel.winfo_reqheight(), panel.winfo_height())
+        self.assertLessEqual(panel.winfo_reqwidth(), panel.winfo_width())
+        panel.player_button.invoke()
+        self.root.update()
+        self.assertTrue(panel.extension_info.winfo_ismapped())
+        self.assertFalse(panel.player.winfo_ismapped())
+
+    def test_youtube_backup_player_yields_to_confirmed_recovery(self) -> None:
+        from route_manager.browser_bridge import OPENINGS
+        from route_manager.playback import QUALITY
+        from route_manager.youtube_backup import MODES, BackupRun
+
+        panel = self.app.backup
+        panel.open()
+        panel.mode_box.set(MODES["confirm"])
+        panel.opening_box.set(OPENINGS["profile"])
+        panel.opening_box.event_generate("<<ComboboxSelected>>")
+        self.assertTrue(panel.observe_button.instate(["disabled"]))
+        panel.code.insert(0, "FLX1-" + "11" * 32)
+        panel.bind_profile.invoke()
+        panel.player_button.invoke()
+        self.assertTrue(panel.observe_button.instate(["!disabled"]))
+
+        def observe(run: BackupRun) -> None:
+            run.stop.wait(4)
+
+        with (
+            patch.object(BackupRun, "_observe_player", observe),
+            patch.object(BackupRun, "_regular") as start,
+            patch.object(panel, "_outage", return_value=None) as outage,
+        ):
+            panel.observe_button.invoke()
+            run = panel.run
+            assert run
+            self.assertTrue(run.player_only)
+            self.assertEqual(panel.disconnect.cget("text"), "Остановить замер")
+            self.assertTrue(panel.launch.instate(["disabled"]))
+            panel.quality_box.set(QUALITY["1080"])
+            panel.quality_box.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(run.quality, 1080)
+            token = Mock()
+            outage.return_value = token
+            panel.poll()
+            self.assertTrue(run.stop.is_set())
+            run.thread.join(2)
+            panel.poll()
+            panel.poll()
+            self.assertIsNone(panel.run)
+            self.assertIs(panel.prompt, token)
+            start.assert_not_called()
+            panel.reject.invoke()
+            panel.poll()
+            self.assertIsNone(panel.prompt)
+            start.assert_not_called()
+
+    def test_youtube_backup_choices_are_independent_of_all_restart_modes(self) -> None:
+        from route_manager.recovery import MODES as restart_modes
+        from route_manager.runtime import Session
+        from route_manager.youtube_backup import MODES as backup_modes
+
+        app = self.app
+        panel = app.backup
+        self.root.geometry("800x590")
+        panel.open()
+        self.root.update()
+        self.assertEqual(panel.mode, "off")
+        self.assertTrue(panel.launch.instate(["disabled"]))
+        self.assertTrue(panel.launch.winfo_ismapped())
+        self.assertLessEqual(panel.winfo_reqheight(), panel.winfo_height())
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        control = app.session.recovery
+        for recovery in restart_modes:
+            app.recovery_mode.set(restart_modes[recovery])
+            for mode, title in backup_modes.items():
+                with (
+                    self.subTest(recovery=recovery, backup=mode),
+                    patch("route_manager.youtube_backup.BackupRun._run") as launch,
+                ):
+                    panel.mode_box.set(title)
+                    panel.mode_box.event_generate("<<ComboboxSelected>>")
+                    self.assertEqual(load_settings(app.settings_path).youtube_backup, mode)
+                    self.assertEqual(app._settings_snapshot().youtube_backup, mode)
+                    token = Mock()
+                    control.youtube_failed(token)
+                    panel.poll()
+                    self.assertEqual(bool(panel.bar.winfo_manager()), mode == "confirm")
+                    if mode == "confirm":
+                        launch.assert_not_called()
+                        self.assertIn("Встроенный Tor", panel.question.cget("text"))
+                        panel.accept.invoke()
+                    if mode != "off":
+                        self.assertIsNotNone(panel.run)
+                        self.assertIs(panel.run.recheck, token)
+                        panel.run.thread.join(2)
+                    panel.poll()
+                    panel.poll()
+                    self.assertIsNone(panel.run)
+                    self.assertEqual(launch.call_count, int(mode != "off"))
+                    token.assert_not_called()
+                    self.assertFalse(app.session.stop.is_set())
+                    self.assertIsNone(control.pending)
+                    control.youtube_recovered()
+                    panel.poll()
+        panel.back()
+        self.assertTrue(app.help.tabs.winfo_manager())
+        app.dumb_mode.set(True)
+        app.toggle_mode()
+        panel.open()
+        self.root.update()
+        self.assertEqual(panel.mode_box.get(), backup_modes["auto"])
+        panel.back()
+        self.assertTrue(app.simple.winfo_manager())
+
+    def test_youtube_backup_expires_declines_and_revalidates_the_selected_id(self) -> None:
+        from route_manager.profiles import save_profiles
+        from route_manager.runtime import Session
+        from route_manager.youtube_backup import MODES
+
+        app = self.app
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        control = app.session.recovery
+        panel = app.backup
+        profile = template("ssh_single")
+        profile["name"] = "Мой каскад"
+        profile["nodes"][0]["host"] = "server.example"
+        save_profiles(app.advanced.path, [profile, template("dns_catalog")])
+        panel.open()
+        self.root.update()
+        self.assertEqual(tuple(panel.routes), ("tor", profile["id"]))
+        panel.mode_box.set(MODES["confirm"])
+        panel.route_box.current(1)
+        panel.route_box.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(load_settings(app.settings_path).youtube_route, profile["id"])
+        with patch("route_manager.youtube_backup_gui.BackupRun") as worker:
+            for action in ("decline", "expire", "recover", "changed", "removed"):
+                save_profiles(app.advanced.path, [profile])
+                token = Mock()
+                control.youtube_failed(token)
+                panel.poll()
+                self.assertIs(panel.prompt, token)
+                self.assertIn(profile["name"], panel.question.cget("text"))
+                if action == "decline":
+                    panel.reject.invoke()
+                elif action == "expire":
+                    panel.deadline = 0
+                elif action == "recover":
+                    control.youtube_recovered()
+                elif action == "changed":
+                    save_profiles(app.advanced.path, [{**profile, "local_port": 4567}])
+                else:
+                    save_profiles(app.advanced.path, [])
+                panel.accept.invoke()
+                panel.poll()
+                self.assertIsNone(panel.prompt)
+                worker.assert_not_called()
+                token.assert_not_called()
+                control.youtube_recovered()
+                panel.poll()
+        panel.back()
+        panel.open()
+        self.assertIn("недоступен", panel.route_box.get())
+        self.assertEqual(panel.route, profile["id"])
+        panel.route_box.current(0)
+        panel.route_box.event_generate("<<ComboboxSelected>>")
+        app.pending.clear()
+        app.session.zapret_finished.set()
+        control.youtube_failed(Mock())
+        panel.poll()
+        self.assertIsNone(panel.prompt)
+        control.youtube_recovered()
+        failed_start = Mock()
+        control.youtube_failed(failed_start, failed_start=True)
+        panel.poll()
+        self.assertIs(panel.prompt, failed_start)
+        app.session.stop.set()
+        panel.poll()
+        self.assertIsNone(panel.prompt)
+
+    def test_youtube_backup_waits_for_main_tor_and_never_replaces_it(self) -> None:
+        from route_manager.runtime import Session
+
+        app = self.app
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret", "tor"}
+        app.ready_engines = {"zapret"}
+        app.tor_port = 19051
+        panel = app.backup
+        panel.mode = "confirm"
+        control = app.session.recovery
+        with patch("route_manager.youtube_backup.BackupRun._run") as worker:
+            for action in ("recovered", "lost", "timeout", "ready"):
+                app.pending.add("tor")
+                token = Mock()
+                control.youtube_failed(token)
+                panel.poll()
+                panel.accept.invoke()
+                panel.poll()
+                self.assertIs(panel.waiting, token)
+                worker.assert_not_called()
+                if action == "recovered":
+                    control.youtube_recovered()
+                elif action == "lost":
+                    app.pending.remove("tor")
+                elif action == "timeout":
+                    panel.wait_until = 0
+                else:
+                    app.tor_ready = True
+                panel.poll()
+                self.assertIsNone(panel.waiting)
+                if action == "ready":
+                    if panel.run:
+                        self.assertIs(panel.run.borrowed.owner, app.session)
+                        self.assertEqual(panel.run.borrowed.local, app.tor_port)
+                        panel.run.thread.join(2)
+                    worker.assert_called_once()
+                else:
+                    worker.assert_not_called()
+                self.assertIsNone(panel.prompt)
+                self.assertFalse(app.session.stop.is_set())
+                control.youtube_recovered()
+                panel.poll()
 
     def test_flurux_controls_save_compare_and_return(self) -> None:
         from route_manager.flurux_policy import CHOICES, LABEL, MODE, Policy
@@ -200,6 +497,207 @@ class DesktopTests(unittest.TestCase):
         app.simple.profile.set(PROFILES[0])
         app.simple.memory_boxes[1].invoke()
         self.assertFalse(app.simple.options().policy().remember)
+
+    def test_manual_youtube_method_is_separate_and_survives_automatic_mode(self) -> None:
+        from route_manager.flurux_policy import CHOICES, Policy
+
+        app = self.app
+        app.show_full_tab("flurux")
+        self.root.geometry("800x590")
+        panel = app.flurux
+        panel.method.set(CHOICES["disorder"])
+        panel.youtube.set(True)
+        panel.discord.set(True)
+        panel.youtube_method.set(CHOICES["split"])
+        self.root.update()
+        self.assertTrue(panel.youtube_method_box.winfo_ismapped())
+        self.assertFalse(panel.youtube_method_box.instate(["disabled"]))
+        self.assertEqual(panel.policy().initial_method, "disorder+split")
+        panel.method.set(CHOICES["auto"])
+        self.assertTrue(panel.youtube_method_box.instate(["disabled"]))
+        self.assertEqual(panel.policy().initial_method, "auto")
+        panel.method.set(CHOICES["disorder"])
+        panel.discord.set(False)
+        self.assertTrue(panel.youtube_method_box.instate(["disabled"]))
+        self.assertEqual(panel.policy().initial_method, "disorder")
+        panel.discord.set(True)
+        panel.save()
+        saved = Policy.read(load_settings(app.settings_path).flurux_options)
+        self.assertEqual(saved.initial_method, "disorder+split")
+        self.assertEqual(saved.code(), saved.code("disorder+split"))
+
+    def test_live_recovery_choices_share_one_prompt_across_both_views(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.recovery import MODES
+        from route_manager.runtime import Session
+
+        app = self.app
+        self.root.geometry("800x590")
+        app.session = Session(app.data, app.entry, app.events)
+        active = Settings(mode="zapret")
+        app.running_settings = active
+        app.pending = {"zapret"}
+        app.show_full_tab("flurux")
+        app.flurux.pages.select(2)
+        control = app.session.recovery
+        self.assertEqual(app.recovery_mode.get(), MODES["confirm"])
+        first = control.begin("YouTube")
+        assert first
+        self.pump(lambda: app.keep_connection.winfo_ismapped())
+        for widget in (app.keep_connection, app.allow_restart, app.flurux.recovery_box):
+            self.assertTrue(widget.winfo_ismapped())
+            self.assertLessEqual(
+                widget.winfo_rootx() + widget.winfo_width(),
+                self.root.winfo_rootx() + self.root.winfo_width(),
+            )
+            self.assertLessEqual(
+                widget.winfo_rooty() + widget.winfo_height(),
+                self.root.winfo_rooty() + self.root.winfo_height(),
+            )
+        app.recovery_mode.set(MODES["protect"])
+        self.root.update()
+        self.assertIs(app.running_settings, active)
+        self.assertFalse(app.recovery_bar.winfo_ismapped())
+        self.assertFalse(control.answer(first, True))
+        self.assertIsNone(control.begin("YouTube"))
+        self.assertEqual(load_settings(app.settings_path).recovery_mode, "protect")
+        app.dumb_mode.set(True)
+        app.toggle_mode()
+        app.simple.show_settings()
+        self.root.update()
+        self.assertEqual(app.simple.recovery_box.get(), MODES["protect"])
+        app.simple.recovery_box.current(0)
+        second = control.begin("YouTube")
+        assert second
+        self.pump(lambda: app.recovery_bar.winfo_ismapped())
+        app._answer_recovery(first, True)
+        self.assertIs(control.pending, second)
+        app.keep_connection.invoke()
+        self.assertIsNone(control.pending)
+        self.assertFalse(control.commit(second))
+        last = control.begin("YouTube")
+        assert last
+        self.pump(lambda: app.restart_request is last)
+        app.allow_restart.invoke()
+        self.assertTrue(control.approved(last))
+        self.assertFalse(app.session.stop.is_set())
+        self.assertEqual(app.flurux.recovery_box.get(), MODES["confirm"])
+
+    def test_service_stability_custom_cancel_and_return(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_policy import MODE
+        from route_manager.runtime import Session
+
+        self.root.geometry("800x590")
+        app = self.app
+        app.show_full_tab("flurux")
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        app.expected_engines = {"zapret"}
+        app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+        app._refresh_controls()
+        short = app.services
+        short.open()
+        short.long_button.invoke()
+        panel = short.long
+        self.root.update()
+        self.assertTrue(panel.form.winfo_ismapped())
+        self.assertFalse(short.go.winfo_ismapped())
+        self.assertEqual(panel.minutes.get(), "10")
+        for key, check in panel.flags.items():
+            if check.get() != (key in ("messages", "simulation")):
+                panel.boxes[key].invoke()
+        self.assertEqual(panel.preset.current(), 3)
+        panel.minutes.set("0")
+        panel.begin.invoke()
+        self.assertIn("240", panel.notice.get())
+        self.assertIsNone(panel.monitor)
+        panel.minutes.set("1")
+        with (
+            patch("route_manager.stability_run.service_home") as request,
+            patch.object(app.backup, "observe_player") as player,
+        ):
+            panel.begin.invoke()
+            self.root.update()
+            self.assertTrue(app.diagnostics.busy)
+            self.assertTrue(panel.live.winfo_ismapped())
+            self.assertEqual(panel.table.selection(), ("messages",))
+            panel.confirm.invoke()
+            panel.view.invoke()
+            self.assertIn("Подтверждено пользователем", panel.report.get("1.0", "end"))
+            panel.abort.invoke()
+            short.poll()
+            self.assertIsNone(panel.monitor)
+            self.assertFalse(app.diagnostics.busy or app.advanced.diagnosing)
+            self.assertIsNotNone(panel.path)
+            assert panel.path is not None
+            self.assertIn("неполный отчёт", panel.path.read_text("utf-8-sig"))
+            self.assertTrue(panel.path.is_relative_to(self.temp))
+            panel.back.invoke()
+            self.root.update()
+            self.assertTrue(short.go.winfo_ismapped())
+            short.long_button.invoke()
+            panel.reset.invoke()
+            panel.begin.invoke()
+            short.back()
+            self.root.update()
+            self.assertFalse(app.diagnostics.busy)
+            self.assertTrue(short.go.winfo_ismapped())
+            self.assertFalse(app.session.stop.is_set())
+            self.assertEqual(len(list(panel.path.parent.glob("*.txt"))), 2)
+            request.assert_not_called()
+            player.assert_not_called()
+
+    def test_service_stability_respects_player_ownership_and_seals_early(self) -> None:
+        from route_manager.browser_bridge import BrowserStatus
+        from route_manager.config import Settings
+        from route_manager.flurux_policy import MODE
+        from route_manager.playback import Playback
+        from route_manager.runtime import Session
+        from route_manager.youtube_backup import BackupRun
+
+        app = self.app
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        app.expected_engines = {"zapret"}
+        app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+        app.backup.opening = "profile"
+        app.services.open()
+        panel = app.services.long
+        panel.open()
+        for key, flag in panel.flags.items():
+            flag.set(key == "video")
+        panel.custom()
+        for borrowed in (True, False):
+            player = BackupRun(app.data, app.running_settings, player_only=True)
+            player.last_player = BrowserStatus(
+                "firefox", "watch", 720, 0, Playback(720, 1280, first_ms=1, frames=1)
+            )
+            app.backup.run = player if borrowed else None
+            with patch.object(app.backup, "observe_player", return_value=player) as start:
+                panel.start()
+                assert panel.run and panel.monitor
+                self.assertIsNone(panel.run.video.first)
+                app.backup.run = player
+                player.last_player = BrowserStatus(
+                    "firefox",
+                    "watch",
+                    720,
+                    time.monotonic(),
+                    Playback(720, 1280, first_ms=150, frames=3),
+                )
+                panel.poll()
+                self.assertEqual(panel.run.video.first, 150)
+                app.diagnostics.cancel.set()
+                panel.poll()
+                self.assertTrue(panel.run.cancelled)
+                self.assertEqual(player.stop.is_set(), not borrowed)
+                self.assertEqual(start.call_count, int(not borrowed))
+                self.assertFalse(app.session.stop.is_set())
+                app.backup.run = None
+                panel.configure_plan()
 
     def test_service_screen_uses_active_settings_and_copies_only_results(self) -> None:
         from route_manager.config import Settings

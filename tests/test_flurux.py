@@ -7,11 +7,16 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from route_manager.config import Settings, ZapretConfig, prepare_zapret, zapret_options  # noqa: E402
+from route_manager.config import (  # noqa: E402
+    Settings,
+    ZapretConfig,
+    prepare_zapret,
+    zapret_options,
+)
 from route_manager.diagnostic_routes import catalogue  # noqa: E402
 from route_manager.flurux_policy import METHODS, MODE, Policy  # noqa: E402
 from route_manager.flurux_runtime import (  # noqa: E402
@@ -25,6 +30,7 @@ from route_manager.flurux_runtime import (  # noqa: E402
 )
 from route_manager.flurux_selection import Reply, Trial, worker_limit  # noqa: E402
 from route_manager.probe_scope import covered_address  # noqa: E402
+from route_manager.recovery import RecoveryControl  # noqa: E402
 from route_manager.windows import route_interface  # noqa: E402
 
 
@@ -138,7 +144,16 @@ class FluruxTests(TestCase):
             http.return_value = (302, 45.0, None, "HTTP/2")
             self.assertIn("перенаправление", check_service(url, cfg, stop))
             http.assert_called_once_with(
-                url, None, stop, family=cfg.ip_family, address="192.0.2.7", follow=False
+                url,
+                None,
+                stop,
+                family=cfg.ip_family,
+                address="192.0.2.7",
+                follow=False,
+                timeout=6,
+                require_body=True,
+                content_types=("text/html", "application/xhtml+xml"),
+                trace=ANY,
             )
             stop.set()
             with self.assertRaises(InterruptedError):
@@ -362,7 +377,7 @@ class FluruxTests(TestCase):
             patch("route_manager.flurux_runtime.sample", return_value=Reply(0, None)) as probe,
         ):
             bench.return_value.running.side_effect = self._running
-            run_adaptive(cfg, stop, Mock(), Mock(), ready, report)
+            run_adaptive(cfg, stop, Mock(), Mock(), ready, report, recovery=RecoveryControl("auto"))
         self.assertEqual(probe.call_count, 3)
         self.assertEqual(started, [METHODS["disorder"]] * 2)
         self.assertFalse(report.call_args.args[1])
@@ -395,7 +410,14 @@ class FluruxTests(TestCase):
             ) as probe,
         ):
             bench.return_value.running.side_effect = self._running
-            run_adaptive(prepare(Policy(watch=True)), stop, Mock(), Mock(), ready)
+            run_adaptive(
+                prepare(Policy(watch=True)),
+                stop,
+                Mock(),
+                Mock(),
+                ready,
+                recovery=RecoveryControl("auto"),
+            )
             self.assertEqual(probe.call_count, 12)
             self.assertEqual(started, [METHODS["disorder"], METHODS["split"]])
             bench.assert_called_once()
@@ -427,7 +449,9 @@ class FluruxTests(TestCase):
             ),
         ):
             bench.return_value.running.side_effect = self._running
-            run_adaptive(cfg, stop, Mock(), changes, ready, report)
+            run_adaptive(
+                cfg, stop, Mock(), changes, ready, report, recovery=RecoveryControl("auto")
+            )
         self.assertEqual(resolve.call_count, 3)
         changes.assert_called_once()
         select.assert_called_once()

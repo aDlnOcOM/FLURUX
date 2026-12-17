@@ -111,8 +111,15 @@ def catalogue(
                     settings,
                     mode="zapret",
                     flow_profile=flurux_policy.MODE,
-                    flurux_options=replace(p, method=method, watch=False).encode(),
+                    flurux_options=replace(
+                        p,
+                        method=method,
+                        watch=False,
+                        youtube_method="" if compare else p.youtube_method,
+                    ).encode(),
                 )
+                if not compare:
+                    label = flurux_policy.method_label(p.initial_method)
                 cases.append(Case(flurux_policy.LABEL + " · " + label, draft, saved_lists=True))
         return cases
     if scope == "system":

@@ -3,7 +3,7 @@
 import struct
 from dataclasses import dataclass
 
-from route_manager.flurux_policy import METHODS
+from route_manager.flurux_policy import SELECTIONS, method_label
 
 _SAMPLE = struct.Struct("<4sIQIQ")
 
@@ -34,7 +34,7 @@ class EngineReading:
 
 def engine_reading(slot: bytes, method: int, *, startup: bool) -> EngineReading | None:
     """Ignore missing or invalid samples and report deltas only for a completed pair."""
-    if len(slot) != 64 or not 0 <= method < len(METHODS):
+    if len(slot) != 64 or not 0 <= method < len(SELECTIONS):
         return None
     tag, elapsed, cpu, peak, reads = _SAMPLE.unpack_from(slot, 8)
     if tag != b"FLX1" or not peak:
@@ -45,5 +45,5 @@ def engine_reading(slot: bytes, method: int, *, startup: bool) -> EngineReading 
             return None
         elapsed, cpu, peak, reads = end - elapsed, total - cpu, high, count - reads
     return EngineReading(
-        tuple(METHODS.values())[method], startup, elapsed, cpu / 10000, peak, reads
+        method_label(SELECTIONS[method]), startup, elapsed, cpu / 10000, peak, reads
     )

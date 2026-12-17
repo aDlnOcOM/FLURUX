@@ -20,8 +20,8 @@ from profile_engine import filter_queues, run_batch  # noqa: E402
 from route_manager.benchmark import Benchmark  # noqa: E402
 from route_manager.config import Settings, ZapretConfig, parse_domains  # noqa: E402
 from route_manager.engine_metrics import EngineReading, engine_reading  # noqa: E402
-from route_manager.flurux_policy import MODE, Policy  # noqa: E402
-from route_manager.probe_scope import ProbeCache, covered_addresses  # noqa: E402
+from route_manager.flurux_policy import MODE, SELECTIONS, Policy  # noqa: E402
+from route_manager.probe_scope import ProbeCache, covered_address, covered_addresses  # noqa: E402
 from route_manager.zapret_lists import parse_ips  # noqa: E402
 
 READY = struct.pack("<4sIQIQ", b"FLX1", 1250, 530000, 16384, 90)
@@ -29,6 +29,32 @@ DONE = struct.pack("<4sIQIQ", b"FLX1", 4000, 740000, 17408, 155)
 
 
 class MetricsTests(TestCase):
+    def test_guard_pair_ids_and_scope_are_checked_before_opening_a_lease(self) -> None:
+        profile = Policy(method="auto", custom=True)
+        with ExitStack() as stack:
+            bench = Benchmark(stack)
+            for i, selection in enumerate(SELECTIONS):
+                code = profile.code(selection)
+                self.assertEqual(profile.selection_id(code), i)
+                self.assertEqual(code[5:], profile.code()[5:])
+                if "+" in selection:
+                    for scope in (Policy(youtube=False), Policy(discord=False)):
+                        with self.assertRaises(ValueError):
+                            scope.code(selection)
+            for code in (
+                "flx-",
+                "flx-9111111004",
+                "flx-3011111004",
+                "flx-3111111003",
+                "flx-3111111004 --new",
+                "bad-3111111004",
+            ):
+                cfg = ZapretConfig(Path("test"), code, (), adaptive=profile)
+                with patch.object(bench, "_open") as opening, self.assertRaises(ValueError):
+                    with bench.running(cfg, threading.Event()):
+                        self.fail("Invalid selection reached the broker")
+                opening.assert_not_called()
+
     def test_elapsed_and_cpu_deltas_with_lifetime_peak(self) -> None:
         slot = bytes(8) + READY + DONE
         self.assertEqual(
@@ -43,7 +69,11 @@ class MetricsTests(TestCase):
     def test_old_guard_incomplete_snapshot_and_reversed_counters(self) -> None:
         for payload in (bytes(64), b"", bytes(8) + READY + bytes(28), bytes(8) + DONE + READY):
             self.assertIsNone(engine_reading(payload, 0, startup=False))
-        self.assertIsNone(engine_reading(bytes(8) + READY + DONE, 3, startup=True))
+        self.assertIsNone(engine_reading(bytes(8) + READY + DONE, 9, startup=True))
+        paired = engine_reading(bytes(8) + READY + DONE, 3, startup=True)
+        assert paired
+        self.assertIn("YouTube · Перестановка", paired.summary())
+        self.assertIn("Discord · Разделение", paired.summary())
 
     def test_guard_slot_is_cleared_and_each_sample_waits_for_its_event(self) -> None:
         cfg = ZapretConfig(Path("test"), Policy().code(), (), adaptive=Policy())
@@ -114,6 +144,24 @@ class MetricsTests(TestCase):
             covered_addresses(url, cfg, cache=ProbeCache())
             self.assertEqual(dns.call_count, 3)
             self.assertNotIn("example.org", repr(cache))
+
+    def test_alternative_uses_only_addresses_inside_the_current_profile(self) -> None:
+        cache = ProbeCache()
+        cfg = Settings(flow_profile=MODE, exclude_ips="192.0.2.2")
+        with patch(
+            "route_manager.probe_scope._lookup",
+            return_value=("192.0.2.1", "192.0.2.2", "192.0.2.3"),
+        ) as lookup:
+            for exclusions, expected in (("192.0.2.2", "192.0.2.3"), ("192.0.2.2 192.0.2.3", "")):
+                reason, primary = covered_address(
+                    "https://www.youtube.com/",
+                    replace(cfg, exclude_ips=exclusions),
+                    pin=True,
+                    cache=cache,
+                )
+                self.assertEqual((reason, primary, cache.alternative), ("", "192.0.2.1", expected))
+            lookup.assert_called_once()
+            self.assertNotIn("192.0.2", repr(cache))
 
     def test_filter_queues_deduplicate_keep_order_and_cancel(self) -> None:
         a = "--wf-tcp-out=443 --lua-init=@a"

@@ -126,7 +126,10 @@ def build(
             "run.pyw",
             "README.md",
             "LICENSE",
+            "docs/browser-profiles.ru.md",
             "docs/flowseal-2.0.0-issues.ru.md",
+            "docs/setup-guide.ru.md",
+            "docs/stability.ru.md",
             "docs/zapret-flurux-roadmap.ru.md",
             "docs/zapret2-measurements.ru.md",
         )
@@ -135,6 +138,9 @@ def build(
         package_files[path.relative_to(ROOT)] = path
     for asset in (ROOT / "src/route_manager/assets").glob("*.png"):
         package_files[asset.relative_to(ROOT)] = asset
+    for asset in (ROOT / "src/route_manager/extension").iterdir():
+        if asset.suffix in {".js", ".html"}:
+            package_files[asset.relative_to(ROOT)] = asset
     package_files[Path("Security/FluruxGuard.exe")] = guard
     for name in ("Prepare-Zapret.ps1", "zapret-files.json"):
         package_files[Path("Security") / name] = ROOT / "security" / name

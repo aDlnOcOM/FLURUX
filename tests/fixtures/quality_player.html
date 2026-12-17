@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FLURUX local playback check</title>
+<div id="movie_player" class="html5-video-player">
+  <video class="html5-main-video" muted playsinline width="640" height="360"></video>
+  <button class="ytp-settings-button" aria-expanded="false">Settings</button>
+  <div class="ytp-settings-menu" hidden>
+    <button id="quality" class="ytp-menuitem"><span class="ytp-menuitem-label">Качество</span></button>
+    <div id="choices" hidden>
+      <button class="ytp-menuitem" role="menuitemradio">1080p Premium</button>
+      <button class="ytp-menuitem" role="menuitemradio">720p60</button>
+      <button class="ytp-menuitem" role="menuitemradio">360p</button>
+      <button class="ytp-menuitem" role="menuitemradio" aria-checked="true">Авто</button>
+    </div>
+  </div>
+</div>
+<script>
+const menu = document.querySelector(".ytp-settings-menu");
+const button = document.querySelector(".ytp-settings-button");
+const quality = document.getElementById("quality");
+const choices = document.getElementById("choices");
+button.onclick = () => {
+    menu.hidden = !menu.hidden;
+    button.setAttribute("aria-expanded", String(!menu.hidden));
+    choices.hidden = true;
+    quality.hidden = false;
+};
+quality.onclick = () => { choices.hidden = false; quality.hidden = true; };
+choices.onclick = event => {
+    if (event.target.textContent === "720p60") {
+        canvas.width = 1280;
+        canvas.height = 720;
+    }
+    button.click();
+};
+const canvas = document.createElement("canvas");
+canvas.width = 640;
+canvas.height = 360;
+const ctx = canvas.getContext("2d");
+setInterval(() => {
+    ctx.fillStyle = "#141516";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#f0cd7f";
+    ctx.fillRect(0,0,canvas.width, 4);
+}, 80);
+const video = document.querySelector("video");
+video.srcObject = canvas.captureStream(12);
+setTimeout(() => video.play().catch(() => {}), 120);
+</script>

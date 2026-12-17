@@ -3,6 +3,7 @@
 import ctypes as ct
 import ipaddress
 import json
+import math
 import secrets
 import socket
 import statistics
@@ -21,6 +22,7 @@ from route_manager.windows import system_curl
 
 DEFAULT_VIDEO = "https://speed.cloudflare.com/__down?bytes=1048576"
 DEFAULT_UDP = "stun.cloudflare.com:3478"
+PAGE_TIMEOUT = 6
 MEDIA_TYPES = (
     "video/",
     "audio/",
@@ -170,6 +172,66 @@ def http3_available() -> bool:
     )
 
 
+def site_types(host: str | None) -> tuple[str, ...]:
+    """Require page content on known homepages while allowing custom endpoint formats."""
+    if host in ("www.youtube.com", "discord.com"):
+        return ("text/html", "application/xhtml+xml")
+    return ()
+
+
+@dataclass(slots=True)
+class HttpTrace:
+    """Cumulative milestones of one pinned request, without addresses or response headers."""
+
+    connect_ms: float | None = None
+    handshake_ms: float | None = None
+    first_ms: float | None = None
+    total_ms: float | None = None
+    received: int = 0
+
+    def record(self, header: str, first: str, size: str) -> None:
+        """Keep only validated numeric output. Zero means no recorded milestone."""
+        try:
+            connect, handshake, total = (float(value) * 1000 for value in header.split("|"))
+            start = float(first) * 1000
+            count = int(size)
+        except ValueError:
+            return
+        times = (connect, handshake, start, total)
+        if count < 0 or total <= 0 or any(not math.isfinite(t) or t < 0 for t in times):
+            return
+        observed = [t for t in times if t]
+        if observed != sorted(observed):
+            return
+        self.connect_ms = connect or None
+        self.handshake_ms = handshake or None
+        self.first_ms = start or None
+        self.total_ms = total
+        self.received = count
+
+    def timeout_stage(self, *, quic: bool = False) -> str:
+        """Locate a timeout on a direct, pre-resolved HTTPS request."""
+        if self.total_ms is None:
+            return "Этап не определён"
+        if self.first_ms or self.received:
+            return "Загрузка ответа"
+        if self.handshake_ms:
+            return "Ожидание первого байта"
+        if quic:
+            return "Установка QUIC"
+        return "Согласование TLS" if self.connect_ms else "Подключение TCP"
+
+    def timeline(self, *, quic: bool = False) -> str:
+        """List completed milestones relative to the start of curl."""
+        marks = [
+            ("TCP", None if quic else self.connect_ms),
+            ("QUIC" if quic else "TLS", self.handshake_ms),
+            ("первый байт", self.first_ms),
+            ("всего", self.total_ms),
+        ]
+        return " · ".join(f"{label} {value:.0f} мс" for label, value in marks if value)
+
+
 def http_sample(
     url: str,
     socks: int | None,
@@ -185,8 +247,10 @@ def http_sample(
     timeout: int = 12,
     require_body: bool = False,
     minimum_bytes: int = 0,
+    trace: HttpTrace | None = None,
 ) -> tuple[int, float | None, float | None, str]:
     """Request a page or bounded video sample, recording negotiated HTTP version and timing."""
+    timing = "%{time_connect}|%{time_appconnect}|%{time_total}\\n" if trace is not None else ""
     args = [
         str(system_curl()),
         "--disable",
@@ -211,7 +275,8 @@ def http_sample(
         "--output",
         "NUL",
         "--write-out",
-        "%{http_code}|%{time_starttransfer}|%{size_download}|%{speed_download}|%{http_version}|%{content_type}",
+        timing
+        + "%{http_code}|%{time_starttransfer}|%{size_download}|%{speed_download}|%{http_version}|%{content_type}",
     ]
     if family != "both":
         args.append("-4" if family == "ipv4" else "-6")
@@ -236,10 +301,18 @@ def http_sample(
         )
     else:
         code, data = output([*args, "--", url], stop, timeout + 3)
+    header = ""
+    if trace is not None and "\n" in data:
+        header, _, data = data.partition("\n")
     parts = data.split("|", 5)
     if len(parts) != 6:
         return 0, None, None, f"curl {code}"
     status, ttfb, size, speed, version, mime = parts
+    if trace is not None:
+        trace.record(header, ttfb, size)
+        # A received redirect or error is evidence even if its body timed out.
+        if code and 300 <= int(status) < 600:
+            return int(status), trace.first_ms, None, "HTTP/" + version
     if code and not (code == 63 and not video and not require_body and int(status) >= 200):
         return 0, None, None, f"curl {code}"
     if require_body and 200 <= int(status) < 300 and not int(size):

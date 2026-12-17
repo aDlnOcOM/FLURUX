@@ -18,7 +18,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from route_manager.config import Settings, ZapretConfig, zapret_args  # noqa: E402
 from route_manager.diagnostic_routes import Case, catalogue, run_case  # noqa: E402
-from route_manager.diagnostics import Result, Targets, http_sample, stun  # noqa: E402
+from route_manager.diagnostics import HttpTrace, Result, Targets, http_sample, stun  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES  # noqa: E402
 from route_manager.zapret_presets import PRESETS  # noqa: E402
@@ -38,6 +38,42 @@ class Payload(BaseHTTPRequestHandler):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_curl_reports_a_stalled_body_using_one_local_request(self) -> None:
+        release = threading.Event()
+
+        class Stalled(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", "500")
+                self.end_headers()
+                self.wfile.write(b"partial")
+                release.wait(5)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Stalled) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            trace = HttpTrace()
+            try:
+                result = http_sample(
+                    f"http://127.0.0.1:{server.server_port}/",
+                    None,
+                    threading.Event(),
+                    timeout=1,
+                    follow=False,
+                    trace=trace,
+                )
+            finally:
+                release.set()
+                server.shutdown()
+                worker.join(2)
+        self.assertEqual(result, (0, None, None, "curl 28"))
+        self.assertEqual(trace.received, len(b"partial"))
+        self.assertIsNotNone(trace.first_ms)
+        self.assertEqual(trace.timeout_stage(), "Загрузка ответа")
+
     def test_catalogue_has_60_unique_effective_configurations(self) -> None:
         inventory = catalogue(Settings(), [], "all")
         unique = set()
@@ -244,4 +280,6 @@ class MeasurementTests(unittest.TestCase):
                 self.assertIn("10 UDP", report)
                 self.assertIn("Подробности", report)
             finally:
+                for timer in root.tk.call("after", "info"):
+                    root.after_cancel(timer)
                 root.destroy()

@@ -63,6 +63,12 @@ class InstallerTests(unittest.TestCase):
                     self.assertNotIn(name, entries)
                     entries[name] = size, digest
                 self.assertFalse(stream.read())
+            for file in ("adapter.js", "worker.js", "popup.js", "popup.html", "video.js"):
+                self.assertIn("src/route_manager/extension/" + file, entries)
+            for manual in ("browser-profiles", "setup-guide", "stability"):
+                item = f"docs/{manual}.ru.md"
+                content = (ROOT / item).read_bytes()
+                self.assertEqual(entries[item], (len(content), hashlib.sha256(content).digest()))
             guard_digest = hashlib.sha256(guard.read_bytes()).digest()
             for name in ("FLURUX.exe", "Security/FluruxGuard.exe"):
                 self.assertEqual(entries[name], (guard.stat().st_size, guard_digest))

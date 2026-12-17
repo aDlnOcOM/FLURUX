@@ -11,6 +11,7 @@ from route_manager.config import Settings, load_settings, save_settings
 from route_manager.countries import REGIONS
 from route_manager.exits import country
 from route_manager.flurux_policy import CHOICES, LABEL, MODE, Policy
+from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions
 from route_manager.theme import ACCENT, BG, EDGE, HERO, INK, INPUT, MUTED, TEXT, NeonFrame
 
@@ -239,6 +240,9 @@ class SimplePanel(ttk.Notebook):
             tests, text="Сайт Discord", command=lambda: self.probe("discord")
         )
         self.service_button = ttk.Button(tests, text="Диагностика", command=self.app.services.open)
+        ttk.Button(
+            self.session_panel, textvariable=self.app.backup_label, command=self.app.backup.open
+        ).pack(anchor="w", pady=(6, 0))
         status = named(
             ttk.Label(
                 page,
@@ -337,6 +341,10 @@ class SimplePanel(ttk.Notebook):
         ttk.Label(page, text="Параметры подключения", style="Section.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(4, 14)
         )
+        self.guide_button = ttk.Button(
+            page, text="Помощник настройки", command=lambda: self.app.guide.open()
+        )
+        self.guide_button.grid(row=0, column=1, sticky="e", pady=(0, 8))
         left = self.app._card(page, "Браузер со сменой IP", row=1, column=0, padding=(0, 0, 5, 0))
         self._paragraph(left, "Подключение к сети Tor", "Card.TLabel")
         self._choice(left, self.bridge, tuple(BRIDGES.values()), "Подключение к сети Tor")
@@ -350,11 +358,18 @@ class SimplePanel(ttk.Notebook):
             "После подключения нажмите «Открыть Edge». Новый IP действует в этом окне браузера. Для смены IP в текущей стране нажмите «Другой IP здесь».",
             "CardMuted.TLabel",
         )
+        ttk.Button(left, textvariable=self.app.backup_label, command=self.app.backup.open).pack(
+            anchor="w", pady=(6, 0)
+        )
         right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
         self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))
+        self._paragraph(right, "Восстановление при автоповторе", "Card.TLabel")
+        self.recovery_box = self._choice(
+            right, self.app.recovery_mode, tuple(RECOVERY_MODES.values()), "Восстановление"
+        )
         self._paragraph(
             right,
-            "Автоподбор запоминает рабочий метод на сутки и проверяет его при подключении. Автоповтор проверяет сайты раз в минуту. При сбоях сети пауза увеличивается.",
+            "Выбор действует сразу. «Беречь Discord» запрещает перезапуск при сбое. Автоматический перезапуск может прервать звонок.",
             "CardMuted.TLabel",
         )
         footer = ttk.Frame(page)
@@ -396,6 +411,7 @@ class SimplePanel(ttk.Notebook):
         self.quic.set(defaults.quic)
         self.voice.set(defaults.voice)
         self.watch.set(defaults.watch)
+        self.app.recovery_mode.set(RECOVERY_MODES["confirm"])
         self.remember.set(defaults.remember)
 
     def _save_options(self) -> None:

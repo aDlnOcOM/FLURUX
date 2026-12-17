@@ -152,14 +152,18 @@ class RouteMotion:
 
     def toggle(self) -> None:
         """Pause in place or continue from the same pose on either page."""
-        self.playing = not self.playing
-        self.preference = "on" if self.playing else "off"
+        self.apply_preference("off" if self.playing else "on")
+        self.save(self.preference)
+
+    def apply_preference(self, preference: str) -> None:
+        """Reflect an already confirmed animation choice without another disk write."""
+        self.preference = preference
+        self.playing = preference == "on" or (preference == "system" and system_motion())
         self._labels()
         if self.playing:
             self._resume()
         else:
             self.stop()
-        self.save(self.preference)
 
     def stop(self) -> None:
         """Retire the pending callback immediately on hide, minimize or close."""

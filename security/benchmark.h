@@ -2,7 +2,7 @@
 // A diagnostic lease can run only one of the fixed compatibility profiles at a time.
 // No caller-supplied executable, Lua, file path or free-form arguments.
 inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
-                     const RouteLists& lists,const wchar_t* const* adaptive=nullptr){
+                     const RouteLists& lists,const wchar_t* const* adaptive=nullptr,bool paired=false){
     auto prefix=L"Local\\FLURUX-"+nonce;
     Handle request(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-request").c_str()));
     Handle quit(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-quit").c_str()));
@@ -24,9 +24,7 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
         try {
             LONG index=InterlockedCompareExchange(slot,0,0);
             if(adaptive){
-                wstring code=adaptive[0];
-                require(index>=0 && index<3 && code.size()==14 && code.rfind(L"flx-",0)==0);
-                code[4]=static_cast<wchar_t>(L'0'+index);
+                const wstring code=flurux_code(adaptive[0],index,paired);
                 const wstring repeats=adaptive[4];
                 rc=zapret(dir,signals,code,lists,adaptive[1],adaptive[2],adaptive[3],L"package",
                           repeats==L"0"?L"":repeats,slot+2);

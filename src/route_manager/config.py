@@ -1,7 +1,7 @@
 import base64
 import json
 import re
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
@@ -92,6 +92,15 @@ class Settings:
     flurux_options: str = "{}"
     dumb_mode: str = "on"
     simple_options: str = "{}"
+    recovery_mode: str = "confirm"
+    youtube_backup: str = "off"
+    youtube_route: str = "tor"
+    youtube_opening: str = "edge"
+    youtube_pair: str = field(default="", repr=False)
+    youtube_browser_exe: str = ""
+    youtube_quality: str = "0"
+    youtube_feedback: str = "on"
+    setup_history: str = "{}"
     motion: str = "system"
 
     def noise_key(self) -> str:
@@ -193,34 +202,50 @@ def load_settings(path: Path) -> Settings:
             ips="\n".join(BASE_IPS),
             exclude_ips="\n".join(BASE_EXCLUDED_IPS),
         )
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Файл настроек должен содержать объект JSON.")
-    encrypted = "protected" in data
-    if encrypted:
-        data = json.loads(protect(base64.b64decode(data["protected"], validate=True), decrypt=True))
-        if not isinstance(data, dict):
-            raise ValueError("Повреждён защищённый файл настроек.")
-    allowed = {field.name for field in fields(Settings)}
-    settings = Settings(
-        **{key: value for key, value in data.items() if key in allowed and isinstance(value, str)}
-    )
+    settings, encrypted = read_settings_file(path)
     if not encrypted:
         save_settings(path, settings)
     return settings
 
 
+def read_settings_file(path: Path) -> tuple[Settings, bool]:
+    """Validate an existing profile without migrating or writing to its source."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Файл настроек должен содержать объект JSON.")
+    encrypted = "protected" in data
+    if encrypted:
+        if not isinstance(data["protected"], str) or data.get("version", 2) != 2:
+            raise ValueError("Не удалось определить формат защищённых настроек.")
+        data = json.loads(protect(base64.b64decode(data["protected"], validate=True), decrypt=True))
+        if not isinstance(data, dict):
+            raise ValueError("Повреждён защищённый файл настроек.")
+    allowed = {field.name for field in fields(Settings)}
+    if not allowed.intersection(data) or any(
+        not isinstance(data[name], str) for name in allowed.intersection(data)
+    ):
+        raise ValueError("Файл не содержит читаемых настроек FLURUX.")
+    settings = Settings(
+        **{key: value for key, value in data.items() if key in allowed and isinstance(value, str)}
+    )
+    return settings, encrypted
+
+
 def save_settings(path: Path, settings: Settings) -> None:
     """Replace the settings file atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        blob = protect(json.dumps(asdict(settings), ensure_ascii=False).encode())
-        json.dump({"version": 2, "protected": base64.b64encode(blob).decode()}, handle)
+    blob = protect(json.dumps(asdict(settings), ensure_ascii=False).encode())
+    temporary = None
     try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump({"version": 2, "protected": base64.b64encode(blob).decode()}, handle)
         temporary.replace(path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def parse_domains(raw: str) -> tuple[str, ...]:

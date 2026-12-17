@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass, field
 from statistics import median
 
-from route_manager.flurux_policy import METHODS
+from route_manager.flurux_policy import method_label
 
 
 def worker_limit(setting: str, sites: int) -> int:
@@ -26,6 +26,7 @@ class Reply:
     status: int
     ms: float | None
     detail: str = ""
+    observation: str = ""
 
     @property
     def ok(self) -> bool:
@@ -65,7 +66,7 @@ class Reply:
             return f"HTTP {self.status} · {self.ms:.0f} мс"
         if self.status:
             return f"HTTP {self.status}"
-        return self.detail or "нет ответа HTTPS"
+        return self.observation or self.detail or "нет ответа HTTPS"
 
 
 @dataclass(slots=True)
@@ -99,6 +100,7 @@ class Trial:
 
     method: str
     rounds: list[dict[str, Reply]] = field(default_factory=list)
+    fallback: str = ""
 
     def confirmed(self) -> set[str]:
         """Count a site as stable only when a majority of its requests succeeded."""
@@ -131,7 +133,7 @@ class Trial:
 
     def summary(self) -> str:
         """Describe how often each site responded and what failed most recently."""
-        parts = [METHODS[self.method]]
+        parts = [method_label(self.method)]
         for host in self.rounds[0] if self.rounds else ():
             replies = [row[host] for row in self.rounds]
             passed = sum(reply.ok for reply in replies)

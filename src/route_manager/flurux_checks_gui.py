@@ -14,6 +14,7 @@ from route_manager.diagnostics import DEFAULT_UDP
 from route_manager.flurux_checks import FAMILIES, Checks, Reading, check_labels, service_checks
 from route_manager.flurux_comparison import Comparison, compare, comparison_summary
 from route_manager.flurux_policy import MODE, Policy
+from route_manager.stability_gui import StabilityPanel
 from route_manager.theme import ACCENT, DANGER, HERO, PANEL, NeonFrame
 
 if TYPE_CHECKING:
@@ -51,8 +52,13 @@ class ServicePanel(ttk.Frame):
         top = ttk.Frame(self)
         top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ttk.Button(top, text="← Назад", command=self.back).pack(side="left")
-        ttk.Label(top, text="Диагностика сервисов", style="Section.TLabel").pack(
-            side="left", padx=12
+        title = ttk.Label(top, text="Диагностика сервисов", style="Section.TLabel")
+        title.pack(side="left", padx=10)
+        top.bind(
+            "<Configure>",
+            lambda e: title.configure(
+                text="Диагностика" if e.width < 880 else "Диагностика сервисов"
+            ),
         )
         self.go = ttk.Button(top, text="Проверить", style="Primary.TButton", command=self.start)
         self.go.pack(side="right")
@@ -83,7 +89,7 @@ class ServicePanel(ttk.Frame):
             ttk.Combobox(fields, textvariable=self.family, width=21, state="readonly"), "Версия IP"
         )
         self.pick.pack(side="right")
-        ttk.Label(fields, text="Версия IP", style="CardMuted.TLabel").pack(side="right", padx=7)
+        ttk.Label(fields, text="IP", style="CardMuted.TLabel").pack(side="right", padx=7)
         self.link_label = ttk.Label(body, text="Сегменты", style="Card.TLabel")
         self.link_label.grid(row=1, column=0, sticky="w", padx=(0, 10))
         self.links = named(
@@ -156,6 +162,9 @@ class ServicePanel(ttk.Frame):
         )
         details.pack(fill="x", pady=(4, 0))
         details.bind("<Configure>", lambda e: details.configure(wraplength=max(180, e.width - 6)))
+        self.long = StabilityPanel(self)
+        self.long_button = ttk.Button(top, text="Длительный тест", command=self.long.open)
+        self.long_button.pack(side="right", padx=5)
 
     def available(self) -> bool:
         """Return whether the current session has a ready Zapret-FLURUX engine."""
@@ -193,10 +202,8 @@ class ServicePanel(ttk.Frame):
         self.family.set(FAMILIES[pinned.family if pinned and family == "both" else family])
         self.udp.set(pinned.udp if pinned and self.flags["voice"].get() else DEFAULT_UDP)
         self._reset()
-        self.summary.set("Выберите проверки для активного подключения.")
-        self.detail.set(
-            "Будут проверены выбранные сайты активного профиля. Для голоса измеряются потери и задержка UDP. Проверить сам звонок можно в Discord."
-        )
+        self.summary.set("Выберите проверки")
+        self.detail.set("Проверки используют активный профиль. Звонок проверьте в Discord.")
         if self.reference:
             self._show_reference()
         app.simple.pack_forget()
@@ -209,6 +216,7 @@ class ServicePanel(ttk.Frame):
         """Disable new tests while the active profile changes or stops."""
         if self.cfg and not self.busy:
             ready = self.available() and self.cfg is self.app.running_settings
+            self.long_button.state(["!disabled" if ready else "disabled"])
             self.go.state(
                 ["!disabled" if ready and any(f.get() for f in self.flags.values()) else "disabled"]
             )
@@ -217,6 +225,8 @@ class ServicePanel(ttk.Frame):
 
     def hide(self) -> None:
         """Cancel an unfinished test on navigation and forget temporary links."""
+        if self.long.winfo_manager():
+            self.long.leave()
         if self.busy:
             self.app.diagnostics.cancel.set()
         self.media.set("")
@@ -226,6 +236,9 @@ class ServicePanel(ttk.Frame):
 
     def back(self) -> None:
         """Restore the user's original tab and focus."""
+        if self.long.winfo_manager():
+            self.long.leave()
+            return
         self.app._show_mode()
         if self.app.dumb_mode.get():
             self.app.simple.service_button.focus_set()
@@ -371,6 +384,7 @@ class ServicePanel(ttk.Frame):
                     break
 
     def _fields(self) -> None:
+        self.long_button.state(["disabled" if self.busy or not self.available() else "!disabled"])
         for k, box in self.boxes.items():
             box.state(["!disabled" if self.enabled[k] and not self.busy else "disabled"])
         for k, entry, label in (
@@ -397,6 +411,7 @@ class ServicePanel(ttk.Frame):
             ]
         )
         if self.busy:
+            self.long_button.pack_forget()
             self.abort.configure(text="Отменить", state="normal")
             self.abort.pack(side="right", padx=6)
             for button in (self.pin, self.toggle, self.copy):
@@ -404,6 +419,7 @@ class ServicePanel(ttk.Frame):
             self.progress.grid()
         else:
             self.abort.pack_forget()
+            self.long_button.pack(side="right", padx=5)
             self.abort.state(["disabled"])
             self.progress.grid_remove()
             for button in (self.pin, self.toggle, self.copy):
@@ -412,11 +428,11 @@ class ServicePanel(ttk.Frame):
         if not selected:
             hints.append("Выберите хотя бы одну проверку.")
         if self.flags["video"].get():
-            hints.append("Видео · 2–6 HTTPS-ссылок через пробел, до 1 МиБ на сегмент.")
+            hints.append("2–6 HTTPS-ссылок через пробел, до 1 МиБ на сегмент.")
             if self.preview:
-                hints.append("Без ссылок проверяется только превью YouTube.")
+                hints.append("Без ссылок — только превью.")
         if self.flags["voice"].get():
-            hints.append("STUN проверяет передачу UDP. Качество звонка проверяется в Discord.")
+            hints.append("STUN измеряет потери и задержку UDP.")
         self.hint.configure(
             text=" ".join(hints)
             or "Проверяются разрешённые адреса из активных правил без перехода по ссылкам."
@@ -495,6 +511,7 @@ class ServicePanel(ttk.Frame):
 
     def poll(self) -> None:
         """Publish results on the Tk thread and release controls on every exit path."""
+        self.long.poll()
         if not self.busy:
             return
         diag = self.app.diagnostics

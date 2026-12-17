@@ -238,6 +238,11 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         msi = temp / "FLURUX-Desktop-x64.msi"
         paths = [*files, *(p.relative_to(ROOT) for p in (ROOT / "src").rglob("*.py"))]
         paths.extend(p.relative_to(ROOT) for p in (ROOT / "src/route_manager/assets").glob("*.png"))
+        paths.extend(
+            p.relative_to(ROOT)
+            for p in (ROOT / "src/route_manager/extension").iterdir()
+            if p.suffix in {".js", ".html"}
+        )
         # Win32 MAX_PATH includes the separator, longest relative filename, and terminator.
         max_folder = 258 - max(len(str(p).encode("utf-16le")) // 2 for p in paths)
         validator = temp / "folder_check.dll"

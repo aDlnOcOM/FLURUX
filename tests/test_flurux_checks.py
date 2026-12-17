@@ -11,9 +11,16 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager.config import Settings  # noqa: E402
-from route_manager.flurux_checks import Checks, Reading, check_labels, service_checks, voice_port  # noqa: E402
+from route_manager.flurux_checks import (  # noqa: E402
+    Checks,
+    Reading,
+    check_labels,
+    service_checks,
+    voice_port,
+)
 from route_manager.flurux_comparison import compare, comparison_summary  # noqa: E402
 from route_manager.flurux_policy import MODE, Policy  # noqa: E402
+from route_manager.flurux_runtime import sample  # noqa: E402
 
 V4 = "192.0.2.2"
 V6 = "2001:db8::2"
@@ -148,6 +155,79 @@ class ServiceTests(TestCase):
         rows = self.read(Checks())
         self.assertIn("Сертификат", rows[0].detail)
         self.assertIn("TLS", rows[1].detail)
+
+    def test_two_timeouts_keep_distinct_families_stages_and_limits(self) -> None:
+        self.output.side_effect = [
+            (28, "0.035|0|6.001\n000|0|0|0|0|"),
+            (28, "0.042|0.092|6.002\n000|0|0|0|0|"),
+            (0, "0.02|0.07|0.1\n200|0.08|400|900|2|text/html"),
+        ]
+        youtube, discord = self.read(Checks())
+        self.assertEqual((youtube.status, discord.status), ("Сбой", "Успешно"))
+        first, second = youtube.detail.splitlines()
+        for part in ("Первый адрес", "IPv4", "лимит 6 с", "DNS", "Согласование TLS", "TCP 35 мс"):
+            self.assertIn(part, first)
+        for part in ("Второй адрес", "IPv6", "лимит 6 с", "Ожидание первого байта", "TLS 92 мс"):
+            self.assertIn(part, second)
+        self.assertIn("первый байт 80 мс", discord.detail)
+        self.assertEqual(self.output.call_count, 3)
+        for private in (V4, V6, "www.youtube.com"):
+            self.assertNotIn(private, repr(youtube))
+
+    def test_partial_body_and_unknown_timing_do_not_count_as_success(self) -> None:
+        cfg = settings(Policy(discord=False))
+        for raw, expected in (
+            ("0|0|6\n000|0|0|0|0|", "Подключение TCP"),
+            ("0.01|0.06|6\n200|0.07|32|5|2|text/html", "Загрузка ответа"),
+            ("0.01|0.06|6\n200|0.07|0|0|2|text/html", "Загрузка ответа"),
+            ("NaN|0|6\n000|0|0|0|0|", "Этап не определён"),
+            ("0.2|0.01|6\n000|0|0|0|0|", "Этап не определён"),
+            ("", "Этап не определён"),
+        ):
+            with self.subTest(raw=raw):
+                self.output.return_value = (28, raw)
+                (row,) = self.read(Checks(family="ipv4"), cfg)
+                self.assertEqual((row.status, row.value), ("Сбой", expected))
+                reply = sample("www.youtube.com", V4, "ipv4", self.stop)
+                self.assertFalse(reply.ok)
+                self.assertTrue(reply.retryable)
+                self.assertIn(expected, reply.description)
+                self.assertIn("лимит 4 с", reply.description)
+
+    def test_second_success_retains_failure_and_dns_is_reused_for_quic(self) -> None:
+        self.output.side_effect = [
+            (28, "0|0|6\n000|0|0|0|0|"),
+            (0, "0.02|0.04|0.2\n200|0.15|500|900|2|text/html"),
+            (28, "0|0|6\n000|0|0|0|0|"),
+            (28, "0|0|6\n000|0|0|0|0|"),
+        ]
+        web, quic = self.read(Checks(quic=True), settings(Policy(discord=False)))
+        self.assertEqual(web.status, "Успешно")
+        self.assertIn("Подключение TCP", web.detail.splitlines()[0])
+        self.assertIn("код 200", web.detail.splitlines()[1])
+        self.assertIn("из кэша", quic.detail)
+        self.assertIn("Установка QUIC", quic.detail)
+        self.assertNotIn("TCP", quic.detail)
+        self.dns.assert_called_once()
+
+    def test_dns_timeout_stays_separate_from_transport(self) -> None:
+        self.dns.side_effect = TimeoutError("private")
+        (row,) = self.read(Checks(), settings(Policy(discord=False)))
+        self.assertEqual((row.status, row.value), ("Не измерено", "DNS"))
+        self.assertIn("лимит 5 с", row.detail)
+        self.assertNotIn("private", repr(row))
+        self.output.assert_not_called()
+
+    def test_429_with_stalled_body_blocks_retries_and_non_html_cannot_win(self) -> None:
+        self.output.return_value = (28, "0.02|0.07|6\n429|0.09|50|0|2|text/html")
+        web, quic = self.read(Checks(quic=True), settings(Policy(discord=False)))
+        self.assertTrue(web.limited)
+        self.assertEqual(quic.status, "Пропущено")
+        self.output.assert_called_once()
+        self.assertFalse(sample("www.youtube.com", V4, "ipv4", self.stop).retryable)
+        self.output.return_value = (0, "0.02|0.07|0.1\n200|0.08|600|900|2|image/jpeg")
+        self.assertFalse(sample("www.youtube.com", V4, "ipv4", self.stop).ok)
+        self.assertTrue(sample("example.org", V4, "ipv4", self.stop).ok)
 
     def test_image_does_not_prove_media_and_small_or_html_segments_fail(self) -> None:
         self.output.return_value = (0, "200|0.1|500|10|2|image/jpeg")

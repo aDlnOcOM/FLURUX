@@ -20,7 +20,13 @@ sys.path.insert(0, str(PROJECT / "src"))
 from route_manager import flowseal as feed  # noqa: E402
 from route_manager import flowseal_install as packages  # noqa: E402
 from route_manager import zapret_bundle as bundle  # noqa: E402
-from route_manager.config import MODES, STRATEGIES, Settings, load_settings, zapret_options  # noqa: E402
+from route_manager.config import (  # noqa: E402
+    MODES,
+    STRATEGIES,
+    Settings,
+    load_settings,
+    zapret_options,
+)
 from route_manager.gui import App  # noqa: E402
 from route_manager.private_files import current_sid  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402

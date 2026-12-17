@@ -17,16 +17,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from route_manager import windows  # noqa: E402
 from route_manager.config import ZapretConfig  # noqa: E402
 from route_manager.flurux_memory import LIFETIME, SelectionMemory  # noqa: E402
-from route_manager.flurux_policy import METHODS, Policy  # noqa: E402
+from route_manager.flurux_policy import METHODS, SELECTIONS, Policy  # noqa: E402
 from route_manager.flurux_runtime import (  # noqa: E402
     RouteChanged,
     Sites,
+    YouTubeUnavailable,
+    _restart_allowed,
     _watch,
     choose,
     run_adaptive,
 )
 from route_manager.flurux_selection import Reply, WatchPace  # noqa: E402
+from route_manager.playback import Playback  # noqa: E402
 from route_manager.profiles import protect  # noqa: E402
+from route_manager.recovery import RecoveryControl  # noqa: E402
+from route_manager.video_feedback import VideoFeedback  # noqa: E402
 
 RUNTIME = "route_manager.flurux_runtime."
 YT = "www.youtube.com"
@@ -56,7 +61,9 @@ class RecoveryTests(TestCase):
         self.bench.running.side_effect = lambda cfg, stop: nullcontext(lambda: None)
         self.outcome = Mock()
 
-    def connect(self, cfg: ZapretConfig | None = None) -> None:
+    def connect(
+        self, cfg: ZapretConfig | None = None, *, recovery: RecoveryControl | None = None
+    ) -> None:
         """Activate one profile, stopping as soon as the engine is reported ready."""
         stop = threading.Event()
         run_adaptive(
@@ -67,7 +74,140 @@ class RecoveryTests(TestCase):
             lambda _: stop.set(),
             self.outcome,
             memory=self.memory,
+            recovery=recovery,
         )
+
+    def test_playback_is_a_tiebreaker_after_service_coverage_and_https_success(self) -> None:
+        lost = ""
+
+        def response(host: str, address: str, family: str, stop: threading.Event) -> Reply:
+            selected = SELECTIONS[
+                self.p.selection_id(self.bench.running.call_args.args[0].strategy)
+            ]
+            if selected == "split" and host == CHAT and lost:
+                if (
+                    lost == "all"
+                    or sum(
+                        call.args[0].strategy == self.p.code("split")
+                        for call in self.bench.running.call_args_list
+                    )
+                    == 1
+                ):
+                    return ERROR
+            return Reply(200, {"split": 200, "disorder": 20, "overlap": 40}[selected])
+
+        self.sample.side_effect = response
+        for lost, scores, expected in (
+            ("", {}, "disorder"),
+            ("", {"split": 1080}, "split"),
+            ("", {"disorder": -1}, "overlap"),
+            ("all", {"split": 2160}, "disorder"),
+            ("one", {"split": 2160}, "disorder"),
+        ):
+            with self.subTest(lost=lost, scores=scores):
+                self.bench.reset_mock()
+                chosen = choose(
+                    self.bench, self.cfg, self.sites, threading.Event(), self.log, video=scores
+                )
+                assert chosen
+                self.assertEqual(chosen.method, expected)
+
+    def test_stalls_only_affect_the_next_connection_and_do_not_restart_a_live_session(self) -> None:
+        video = VideoFeedback(0, True)
+        self.memory.save(self.key, "overlap")
+        stop = threading.Event()
+
+        def ready(label: str) -> None:
+            for i in range(11):
+                frame = Playback(
+                    720,
+                    1280,
+                    waits=i // 5,
+                    waiting_ms=i // 5 * 2200,
+                    frames=20 + 40 * i,
+                    dropped=0,
+                    action="auto",
+                    stream="d12345678",
+                )
+                video.observe(0, frame, clock.return_value)
+                clock.return_value += 2
+            stop.set()
+
+        with patch("route_manager.video_feedback.monotonic", return_value=50.0) as clock:
+            run_adaptive(
+                self.cfg, stop, self.log, Mock(), ready, memory=self.memory, feedback=video
+            )
+            self.bench.running.assert_called_once()
+            self.assertEqual(self.memory.read(self.key), "overlap")
+            self.bench.reset_mock()
+            stop.clear()
+            run_adaptive(
+                self.cfg,
+                stop,
+                self.log,
+                Mock(),
+                lambda _: stop.set(),
+                memory=self.memory,
+                feedback=video,
+            )
+            self.assertEqual(self.bench.running.call_count, 2)
+            self.assertEqual(self.memory.read(self.key), "overlap+split")
+
+    def test_video_candidate_losing_discord_on_final_check_returns_to_verified_cache(self) -> None:
+        video = VideoFeedback(1080, True)
+        self.memory.save(self.key, "split+disorder")
+        stop = threading.Event()
+        with patch("route_manager.video_feedback.monotonic", return_value=500.0) as clock:
+            with video.active(self.key, "overlap", self.sites.check_routes):
+                for i in range(11):
+                    frame = Playback(
+                        1080,
+                        1920,
+                        dropped=0,
+                        frames=50 + i * 40,
+                        action="request",
+                        formats=(1080, 720),
+                        stream="d12345678",
+                    )
+                    video.observe(1080, frame, clock.return_value)
+                    clock.return_value += 2
+            self.sample.side_effect = [OK, OK] * 3 + [OK, ERROR] + [OK, OK] * 2
+            run_adaptive(
+                self.cfg,
+                stop,
+                self.log,
+                Mock(),
+                lambda _: stop.set(),
+                self.outcome,
+                memory=self.memory,
+                feedback=video,
+            )
+        entries = [item.args[0].strategy for item in self.bench.running.call_args_list]
+        self.assertEqual(
+            entries, [self.p.code("split+overlap")] * 2 + [self.p.code("split+disorder")]
+        )
+        self.assertEqual(self.memory.read(self.key), "split+disorder")
+        self.assertTrue(self.outcome.call_args.args[1])
+        self.assertIn("2/2", self.outcome.call_args.args[0])
+
+    def test_video_preference_never_changes_the_healthy_discord_method_in_paired_recovery(
+        self,
+    ) -> None:
+        self.sites.working = frozenset({CHAT})
+        self.sites.affected = frozenset({YT})
+        result = choose(
+            self.bench,
+            self.cfg,
+            self.sites,
+            threading.Event(),
+            self.log,
+            "split",
+            video={"overlap": 1080},
+        )
+        assert result
+        self.assertEqual(result.method, "split+overlap")
+        self.assertEqual(len(result.rounds), 3)
+        self.assertEqual(result.fallback, "split")
 
     def test_network_identity_and_hint_layout(self) -> None:
         self.assertEqual(ct.sizeof(windows._InterfaceRow), 1352)
@@ -101,6 +241,189 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.path.read_bytes(), ciphertext)
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertIn("2/2", self.outcome.call_args.args[0])
+
+    def test_independent_startup_requires_two_series_then_reuses_the_pair(self) -> None:
+        # No common method serves both sites. Only the split+disorder pair works.
+        calls: list[tuple[str, str]] = []
+
+        def reply(host: str, address: str, family: str, stop: threading.Event) -> Reply:
+            code = self.bench.running.call_args.args[0].strategy
+            method = SELECTIONS[self.p.selection_id(code)]
+            calls.append((method, host))
+            base, _, youtube = method.partition("+")
+            if host == CHAT:
+                return OK if base == "split" else ERROR
+            return OK if (youtube or base) == "disorder" else ERROR
+
+        self.sample.side_effect = reply
+        self.connect()
+        selected = "split+disorder"
+        self.assertEqual(self.memory.read(self.key), selected)
+        self.assertEqual(calls.count((selected, YT)), 6)
+        self.assertEqual(calls.count((selected, CHAT)), 6)
+        self.assertTrue(self.outcome.call_args.args[1])
+        self.assertIn("YouTube 3/3", self.outcome.call_args.args[0])
+        self.assertIn("Discord 3/3", self.outcome.call_args.args[0])
+        self.assertNotIn("192.0.2", str(self.log.call_args_list))
+        self.bench.reset_mock()
+        self.connect()
+        self.bench.running.assert_called_once()
+        self.assertEqual(self.bench.running.call_args.args[0].strategy, self.p.code(selected))
+
+    def test_three_youtube_timeouts_leave_budget_for_independent_recovery(self) -> None:
+        self.sites.alternate = "192.0.2.9"
+        elapsed = 0.0
+        attempted: list[tuple[str, str]] = []
+
+        def stalled(host: str, address: str, family: str, stop: threading.Event) -> Reply:
+            nonlocal elapsed
+            code = self.bench.running.call_args.args[0].strategy
+            key = SELECTIONS[self.p.selection_id(code)]
+            attempted.append((key, host))
+            if host == YT and "+" not in key:
+                elapsed += 4.0
+                return ERROR
+            elapsed += 0.1
+            return OK
+
+        def launch(cfg: ZapretConfig, stop: threading.Event) -> nullcontext:
+            nonlocal elapsed
+            elapsed += 1.5
+            return nullcontext(lambda: None)
+
+        self.sample.side_effect = stalled
+        self.bench.running.side_effect = launch
+        with patch(RUNTIME + "monotonic", side_effect=lambda: elapsed):
+            result = choose(self.bench, self.cfg, self.sites, threading.Event(), self.log)
+        assert result
+        self.assertLess(elapsed, 36)
+        self.assertEqual(result.fallback, "split")
+        self.assertEqual(result.method, "split+disorder")
+        self.assertEqual(result.confirmed(), {YT, CHAT})
+        self.assertEqual(attempted.count(("split", YT)), 4)
+        self.assertEqual(attempted.count(("split", CHAT)), 3)
+        self.assertEqual(attempted.count((result.method, YT)), 3)
+        self.assertIn("YouTube 0/3", str(self.log.call_args_list))
+        self.assertIn("Discord 3/3", str(self.log.call_args_list))
+
+    def test_two_fast_youtube_only_candidates_cannot_displace_discord(self) -> None:
+        def reply(host: str, address: str, family: str, stop: threading.Event) -> Reply:
+            code = self.bench.running.call_args.args[0].strategy
+            key = SELECTIONS[self.p.selection_id(code)]
+            if host == CHAT:
+                return Reply(200, 300) if key.startswith("overlap") else ERROR
+            return ERROR if key == "overlap" else Reply(200, 5)
+
+        self.sample.side_effect = reply
+        result = choose(self.bench, self.cfg, self.sites, threading.Event(), self.log)
+        assert result
+        self.assertEqual(result.fallback, "overlap")
+        self.assertTrue(result.method.startswith("overlap+"))
+        self.assertEqual(result.confirmed(), {YT, CHAT})
+
+    def test_candidate_launch_failure_keeps_old_method(self) -> None:
+        self.sites.affected = frozenset({YT})
+        self.sites.working = frozenset({CHAT})
+        self.bench.running.side_effect = OSError("private")
+        self.assertIsNone(
+            choose(self.bench, self.cfg, self.sites, threading.Event(), self.log, "split")
+        )
+        self.assertNotIn("private", str(self.log.call_args_list))
+        self.assertFalse(self.memory.path.exists())
+
+    def test_youtube_recovery_never_changes_the_other_rules(self) -> None:
+        self.sites.affected = frozenset({YT})
+        self.sites.working = frozenset({CHAT})
+        for incumbent in SELECTIONS:
+            with self.subTest(incumbent=incumbent):
+                self.bench.reset_mock()
+                self.sample.side_effect = [OK, ERROR] + [OK, OK] * 3
+                result = choose(
+                    self.bench, self.cfg, self.sites, threading.Event(), self.log, incumbent
+                )
+                assert result
+                self.assertEqual(result.fallback, incumbent)
+                self.assertEqual(len(result.rounds), 3)
+                self.assertEqual(self.bench.running.call_count, 2)
+                for call in self.bench.running.call_args_list:
+                    code = call.args[0].strategy
+                    candidate = SELECTIONS[self.p.selection_id(code)]
+                    self.assertNotEqual(candidate, incumbent)
+                    self.assertEqual(candidate.partition("+")[0], incumbent.partition("+")[0])
+                    self.assertEqual(code[5:], self.p.code(incumbent)[5:])
+
+    def test_second_series_failure_restores_previous_choice_without_cache_update(self) -> None:
+        for failure in (ERROR, Reply(429, None), RouteChanged("moved")):
+            with self.subTest(failure=failure):
+                self.sites.unavailable.clear()
+                self.sites.affected = frozenset({YT})
+                self.sites.working = frozenset({CHAT})
+                self.bench.reset_mock()
+                self.memory.save(self.key, "split+overlap")
+                saved = self.memory.path.read_bytes()
+                self.sample.side_effect = [OK, OK] * 6 + [OK, failure]
+                stop = threading.Event()
+                seen: list[str] = []
+
+                def ready(label: str) -> None:
+                    seen.append(label)
+                    if len(seen) == 2:
+                        stop.set()
+
+                with patch(RUNTIME + "_watch", side_effect=[self.sites, None]):
+                    run_adaptive(
+                        self.cfg, stop, self.log, Mock(), ready, self.outcome, memory=self.memory
+                    )
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[0], seen[1])
+                self.assertEqual(self.bench.running.call_count, 4)
+                self.assertEqual(
+                    self.bench.running.call_args.args[0].strategy, self.p.code("split+overlap")
+                )
+                self.assertFalse(self.outcome.call_args.args[1])
+                self.assertEqual(self.memory.path.read_bytes(), saved)
+
+    def test_second_address_is_not_a_vote_or_permission_to_restart(self) -> None:
+        self.sites.alternate = "192.0.2.9"
+        for answer in (OK, Reply(429, None), Reply(0, None, "curl 60")):
+            self.sites.unavailable.clear()
+            self.sample.reset_mock()
+            self.sample.side_effect = [ERROR, OK, ERROR, OK, answer]
+            stop = threading.Event()
+            with (
+                patch.object(stop, "wait", side_effect=[False, False, True]),
+                patch(RUNTIME + "monotonic", side_effect=count(0, 1000)),
+            ):
+                result = _watch(
+                    replace(self.cfg, adaptive=replace(self.p, watch=True)),
+                    stop,
+                    Mock(),
+                    self.log,
+                    self.outcome,
+                    False,
+                    WatchPace(60),
+                    None,
+                    RecoveryControl("auto"),
+                )
+            self.assertIsNone(result)
+            self.assertEqual(self.sample.call_args.args[1], self.sites.alternate)
+            self.assertEqual(self.sites.addresses[YT], "192.0.2.4")
+            self.assertFalse(self.outcome.call_args.args[1])
+            self.assertNotIn(self.sites.alternate, str(self.log.call_args_list))
+            self.assertFalse(self.memory.path.exists())
+
+    def test_rate_limit_and_timeout_stop_targeted_selection(self) -> None:
+        self.sites.affected = frozenset({YT})
+        self.sites.working = frozenset({CHAT})
+        self.sample.side_effect = [Reply(429, None), OK]
+        args = (self.bench, self.cfg, self.sites, threading.Event(), self.log, "split")
+        self.assertIsNone(choose(*args))
+        self.bench.running.assert_called_once()
+        self.sites.unavailable.clear()
+        self.bench.reset_mock()
+        with patch(RUNTIME + "monotonic", side_effect=[0, 37]):
+            self.assertIsNone(choose(*args))
+        self.bench.running.assert_not_called()
 
     def test_scope_changes_and_unavailable_targets_never_use_saved_choice(self) -> None:
         for cfg in (
@@ -173,6 +496,49 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.read(self.key), "split")
         self.outcome.assert_not_called()
 
+    def test_discord_three_of_three_and_youtube_zero_offer_only_one_backup(self) -> None:
+        control = RecoveryControl("protect")
+        self.sample.side_effect = lambda host, *args: ERROR if host == YT else OK
+        self.connect(recovery=control)
+        self.assertIn("YouTube 0/3", self.outcome.call_args.args[0])
+        self.assertIn("Discord 3/3", self.outcome.call_args.args[0])
+        self.assertFalse(self.outcome.call_args.args[1])
+        self.assertFalse(self.memory.path.exists())
+        token = control.youtube_outage()
+        assert token
+        self.assertTrue(token(threading.Event()))
+        control.youtube_failed(Mock())
+        self.assertIs(control.youtube_outage(), token)
+        self.sample.side_effect = None
+        self.assertFalse(token(threading.Event()))
+        self.assertIsNone(control.youtube_outage(failed_start=True))
+        control.youtube_recovered()
+        self.assertIsNone(control.youtube_outage())
+
+    def test_youtube_only_failure_offers_backup_without_marking_a_method_ready(self) -> None:
+        control = RecoveryControl()
+        sites = Sites({YT: "192.0.2.4"}, "both", 1, {})
+        with patch(RUNTIME + "resolve_sites", return_value=sites):
+            cfg = replace(self.cfg, adaptive=replace(self.p, discord=False))
+            self.sample.return_value = ERROR
+            with self.assertRaises(YouTubeUnavailable):
+                self.connect(cfg, recovery=control)
+            self.outcome.assert_not_called()
+            self.assertFalse(self.memory.path.exists())
+            self.assertIsNone(control.youtube_outage())
+            recheck = control.youtube_outage(failed_start=True)
+            assert recheck
+            self.assertTrue(recheck(threading.Event()))
+            self.sample.return_value = OK
+            self.assertFalse(recheck(threading.Event()))
+            for reply, online in ((ERROR, False), (Reply(403, 1), True), (Reply(429, 1), True)):
+                self.sample.return_value = reply
+                self.hint.return_value = online
+                control = RecoveryControl()
+                with self.assertRaises(OSError):
+                    self.connect(cfg, recovery=control)
+                self.assertIsNone(control.youtube_outage(failed_start=True))
+
     def test_partial_confirmation_and_opt_out_do_not_save(self) -> None:
         self.sample.side_effect = [OK, ERROR] * 8
         self.connect()
@@ -238,6 +604,7 @@ class RecoveryTests(TestCase):
                 False,
                 pace,
                 event,
+                RecoveryControl("auto"),
             )
 
     def test_total_outage_no_restart_and_bounded_recovery(self) -> None:
@@ -251,6 +618,125 @@ class RecoveryTests(TestCase):
             self.assertEqual(pace.delay, 900)
             self.watch([(OK, OK)], pace)
             self.assertEqual(pace.delay, 60)
+
+    def test_confirmation_belongs_to_one_attempt_mode_and_session(self) -> None:
+        control = RecoveryControl()
+        first = control.begin("YouTube")
+        assert first
+        self.assertIs(control.pending, first)
+        self.assertFalse(RecoveryControl().answer(first, True))
+        self.assertFalse(control.commit(first))
+        self.assertTrue(control.answer(first, True))
+        self.assertFalse(control.answer(first, True))
+        control.configure("protect")
+        self.assertFalse(control.commit(first))
+        self.assertIsNone(control.begin("YouTube"))
+        control.configure("confirm")
+        new = control.begin("YouTube")
+        assert new
+        self.assertFalse(control.answer(first, True))
+        self.assertTrue(control.answer(new, False))
+        self.assertFalse(control.commit(new))
+        with patch("route_manager.recovery.monotonic", side_effect=[1, 31]):
+            old = control.begin("YouTube")
+            assert old
+            self.assertFalse(control.answer(old, True))
+        self.assertIsNone(control.pending)
+        control.configure("auto")
+        auto = control.begin("YouTube")
+        assert auto
+        self.assertIsNone(control.pending)
+        self.assertTrue(control.commit(auto))
+        self.assertFalse(control.commit(auto))
+        self.assertTrue(control.configure("protect"))
+        control.ready()
+        self.assertFalse(control.configure("confirm"))
+
+    def test_confirmation_rechecks_both_sites_and_rejects_changed_network(self) -> None:
+        self.sites.affected = frozenset({YT})
+        self.sites.working = frozenset({CHAT})
+        stop = threading.Event()
+        control = RecoveryControl()
+
+        def approve() -> None:
+            request = control.pending
+            if request:
+                self.assertEqual(request.services, "YouTube")
+                self.assertTrue(control.answer(request, True))
+
+        with patch.object(stop, "wait", return_value=False):
+            for replies in ([OK, OK], [ERROR, ERROR], [Reply(429, None), OK], [ERROR, OK]):
+                self.sites.unavailable.clear()
+                self.sample.side_effect = replies
+                reason = _restart_allowed(self.sites, control, stop, approve, None)
+                self.assertEqual(bool(reason), replies != [ERROR, OK])
+                self.assertIsNone(control.pending)
+                control.ready()
+            self.network.return_value = b"another network"
+            reason = _restart_allowed(self.sites, control, stop, approve, None)
+            self.assertIn("Сеть изменилась", reason)
+            self.assertIsNone(control.pending)
+
+    def test_protected_and_declined_checks_keep_the_engine_running(self) -> None:
+        for mode in ("protect", "confirm"):
+            control = RecoveryControl(mode)
+            stop = threading.Event()
+            now = threading.Event()
+            self.sample.side_effect = [ERROR, OK] * 2
+
+            def tick(delay: float) -> bool:
+                if prompt := control.pending:
+                    control.answer(prompt, False)
+                elif self.outcome.call_count >= 2:
+                    return True
+                else:
+                    now.set()
+                return False
+
+            self.outcome.reset_mock()
+            with patch.object(stop, "wait", side_effect=tick):
+                result = _watch(
+                    replace(self.cfg, adaptive=replace(self.p, watch=True)),
+                    stop,
+                    Mock(),
+                    self.log,
+                    self.outcome,
+                    False,
+                    WatchPace(60),
+                    now,
+                    control,
+                )
+            self.assertIsNone(result)
+            self.assertIsNone(control.pending)
+            self.assertIn("перезапуск", self.outcome.call_args.args[0].lower())
+            self.assertIsNotNone(control.youtube_outage())
+            self.bench.running.assert_not_called()
+
+    def test_mode_change_during_final_probe_and_manual_recheck_cancel_consent(self) -> None:
+        control = RecoveryControl()
+        self.sites.affected = frozenset({YT})
+        self.sites.working = frozenset({CHAT})
+        stop = threading.Event()
+        now = threading.Event()
+
+        def change_mode() -> None:
+            if prompt := control.pending:
+                control.answer(prompt, True)
+            else:
+                control.configure("protect")
+
+        with patch.object(stop, "wait", return_value=False):
+            self.sample.side_effect = [ERROR, OK]
+            self.assertTrue(_restart_allowed(self.sites, control, stop, change_mode, now))
+            control.configure("confirm")
+            now.set()
+            self.assertIn(
+                "новая проверка", _restart_allowed(self.sites, control, stop, Mock(), now)
+            )
+        self.assertIsNone(control.pending)
+        with patch.object(stop, "wait", return_value=True), self.assertRaises(InterruptedError):
+            _restart_allowed(self.sites, control, stop, Mock(), None)
+        self.assertIsNone(control.pending)
 
     def test_two_networks_on_one_adapter_never_share_failures_or_a_saved_method(self) -> None:
         self.memory.save(self.key, "split")

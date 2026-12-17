@@ -15,13 +15,17 @@ from route_manager.flurux_policy import (
     CHOICES,
     INTERVALS,
     LABEL,
+    METHODS,
     PRESETS,
     VOICE_PORTS,
     WORKERS,
     Policy,
 )
+from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.theme import HERO, NeonFrame
 from route_manager.zapret_presets import FAMILIES
+
+YOUTUBE_METHODS = {"": "Как основной", **METHODS}
 
 if TYPE_CHECKING:
     from route_manager.zapret_gui import ZapretPanel
@@ -83,7 +87,7 @@ class EnginePanel(ttk.Frame):
             "",
             "end",
             values=(
-                sample.method,
+                "Раздельно" if sample.method.startswith("YouTube · ") else sample.method,
                 sample.phase,
                 f"{sample.elapsed_ms / 1000:.2f}",
                 f"{sample.cpu_ms:.1f}",
@@ -114,6 +118,7 @@ class FluruxPanel(ttk.Frame):
             panel.notice.set(str(exc))
             p = Policy()
         self.method = tk.StringVar(value=CHOICES[p.method])
+        self.youtube_method = tk.StringVar(value=YOUTUBE_METHODS[p.youtube_method])
         self.youtube = tk.BooleanVar(value=p.youtube)
         self.discord = tk.BooleanVar(value=p.discord)
         self.voice = tk.BooleanVar(value=p.voice)
@@ -181,7 +186,10 @@ class FluruxPanel(ttk.Frame):
             ttk.Button(preset, text=name, command=partial(self.preset, name)).pack(
                 side="left", padx=(0, 4)
             )
-        self.method_box = field(rules, 1, "Метод TLS", self.method, tuple(CHOICES.values()))
+        self.method_box = field(rules, 1, "Основной TLS", self.method, tuple(CHOICES.values()))
+        self.youtube_method_box = field(
+            rules, 2, "TLS для YouTube", self.youtube_method, tuple(YOUTUBE_METHODS.values())
+        )
         for i, (name, switch) in enumerate(
             (
                 ("YouTube · сайт, видео и превью", self.youtube),
@@ -190,16 +198,19 @@ class FluruxPanel(ttk.Frame):
                 ("Мои списки доменов и IP", self.custom),
                 ("QUIC / HTTP/3 для выбранных сайтов", self.quic),
             ),
-            2,
+            3,
         ):
             box = ttk.Checkbutton(rules, text=name, variable=switch)
             box.grid(row=i, column=0, columnspan=2, sticky="w", pady=2)
             if switch is self.quic:
                 self.quic_box = box
         links = ttk.Frame(rules)
-        links.grid(row=7, column=0, columnspan=2, sticky="w", pady=7)
+        links.grid(row=8, column=0, columnspan=2, sticky="w", pady=5)
         ttk.Button(links, text="Списки и исключения", command=self.lists).pack(side="left")
         ttk.Button(links, text="Игровой чат ↗", command=self.chat).pack(side="left", padx=6)
+        ttk.Button(
+            links, textvariable=self.app.backup_label, command=lambda: self.app.backup.open()
+        ).pack(side="left")
         field(limits, 0, "Семейство IP", panel.family, tuple(FAMILIES.values()))
         self.tcp_box = field(limits, 1, "Порты TLS", self.tcp)
         self.udp_box = field(limits, 2, "Порты QUIC", self.udp)
@@ -239,10 +250,8 @@ class FluruxPanel(ttk.Frame):
         self.remember_box.pack(side="left")
         self.forget_button = ttk.Button(memory, text="Забыть метод", command=self.forget)
         self.forget_button.pack(side="right")
-        note(
-            health,
-            6,
-            "Выберите «Автоподбор по HTTPS» в правилах и включите TCP 443. При сбоях сети пауза растёт до 15 минут.",
+        self.recovery_box = field(
+            health, 6, "Восстановление", self.app.recovery_mode, tuple(RECOVERY_MODES.values())
         )
 
         preview = NeonFrame(self, surface=HERO)
@@ -297,6 +306,7 @@ class FluruxPanel(ttk.Frame):
             self.watch,
             self.remember,
             self.method,
+            self.youtube_method,
             self.interval,
             self.include_services,
             self.workers,
@@ -314,6 +324,9 @@ class FluruxPanel(ttk.Frame):
         method = next(k for k, v in CHOICES.items() if v == self.method.get())
         return Policy(
             method=method,
+            youtube_method=next(
+                k for k, v in YOUTUBE_METHODS.items() if v == self.youtube_method.get()
+            ),
             youtube=self.youtube.get(),
             discord=self.discord.get(),
             voice=self.voice.get(),
@@ -353,6 +366,7 @@ class FluruxPanel(ttk.Frame):
             (self.tcp_budget, p.web),
             (self.udp_budget, p.voice or udp),
             (self.method_box, p.web),
+            (self.youtube_method_box, p.youtube and p.discord and p.method != "auto"),
             (self.watch_box, p.web),
             (self.remember_box, p.web and p.method == "auto"),
             (self.services_box, p.youtube or p.discord),
@@ -391,6 +405,7 @@ class FluruxPanel(ttk.Frame):
         if self.app.pending or self.app.admin:
             return
         if SelectionMemory(self.app.data, self.panel.notice.set).forget():
+            self.app.backup.feedback.clear()
             self.panel.notice.set("Метод забыт. При следующем автоподборе проверим все варианты.")
             self.controls()
 

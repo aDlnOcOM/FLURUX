@@ -67,7 +67,7 @@ class Benchmark:
             self.process = elevated_process(
                 exe,
                 [
-                    "adaptive" if self.fixed else "benchmark",
+                    "adaptive-v2" if self.fixed else "benchmark",
                     str(os.getpid()),
                     nonce,
                     stack.enter_context(shared_lists(cfg.lists)),
@@ -93,7 +93,7 @@ class Benchmark:
         if stop.is_set():
             raise InterruptedError("Проверка отменена.")
         if cfg.adaptive:
-            payload = struct.pack("<II", int(cfg.strategy[4]), 0)
+            payload = struct.pack("<II", cfg.adaptive.selection_id(cfg.strategy), 0)
         elif cfg.strategy.startswith("fs-"):
             profile = cfg.strategy[3:].encode("ascii")
             payload = struct.pack(
@@ -116,9 +116,12 @@ class Benchmark:
 
         def alive() -> None:
             if wait_handle(self.process):
-                raise OSError(
-                    f"Помощник диагностики завершился с кодом {process_exit_code(self.process)}."
-                )
+                rc = process_exit_code(self.process)
+                if cfg.adaptive and rc == 87:
+                    raise OSError(
+                        "Помощник не поддерживает раздельный подбор. Обновите или восстановите FLURUX."
+                    )
+                raise OSError(f"Помощник диагностики завершился с кодом {rc}.")
             if wait_handle(self.events["done"]):
                 rc = struct.unpack_from("<I", self.slot, 4)[0]
                 raise OSError(f"Движок завершился до окончания измерения. Код Windows {rc}.")

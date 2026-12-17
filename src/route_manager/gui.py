@@ -24,6 +24,7 @@ from route_manager.config import (
     load_settings,
     prepare_tor,
     prepare_zapret,
+    read_settings_file,
     save_settings,
     socks_port,
     validated_url,
@@ -41,9 +42,13 @@ from route_manager.help_gui import HelpPanel
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
 from route_manager.private_files import private_directory
+from route_manager.recovery import MODES as RECOVERY_MODES
+from route_manager.recovery import RestartRequest
 from route_manager.route_motion import RouteMotion
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
+from route_manager.setup_gui import SetupPanel, recover_settings
+from route_manager.setup_guide import validate_preferences
 from route_manager.simple_gui import ModeSwitch, SimplePanel
 from route_manager.task_policy import IPSETS, TASK_MODE
 from route_manager.theme import (
@@ -60,6 +65,8 @@ from route_manager.theme import (
 )
 from route_manager.tor_bundle import install_bundle, installed_tor
 from route_manager.tor_exits import TorExits
+from route_manager.youtube_backup import BackupError, edge_args, edge_path
+from route_manager.youtube_backup_gui import BackupPanel
 from route_manager.zapret_gui import ZapretPanel
 from route_manager.zapret_presets import FAMILIES
 
@@ -78,6 +85,14 @@ def select_key(values: Mapping[str, str], display: str) -> str:
     return next(key for key, label in values.items() if label == display)
 
 
+class SettingsReadError(Exception):
+    """Stop before an unreadable profile can be overwritten by a default one."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__("Не удалось прочитать настройки FLURUX.")
+        self.path = path
+
+
 class App:
     """Tkinter window for selecting, starting and checking routes."""
 
@@ -94,19 +109,29 @@ class App:
         self.data = data
         self.entry = entry
         self.settings_path = data / "settings.json"
-        load_error = ""
         try:
-            if not admin and legacy_settings != self.settings_path and legacy_settings.exists():
-                old = load_settings(legacy_settings)
-                if not self.settings_path.exists():
-                    save_settings(self.settings_path, old)
-            saved = load_settings(self.settings_path)
-        except (OSError, ValueError) as exc:
-            saved = Settings()
-            load_error = str(exc)
+            source = self.settings_path
+            if not admin and not source.exists() and legacy_settings.exists():
+                source = legacy_settings
+            if source.exists():
+                saved, encrypted = read_settings_file(source)
+                validate_preferences(saved)
+                if not encrypted or source != self.settings_path:
+                    save_settings(self.settings_path, saved)
+            else:
+                saved = load_settings(source)
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            raise SettingsReadError(self.settings_path) from exc
+        self.setup_history = saved.setup_history
+        self.applying_guide = False
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
         self.dumb_mode = tk.BooleanVar(value=not admin and saved.dumb_mode != "off")
+        self.backup_label = tk.StringVar(value="Резерв YouTube")
+        self.recovery_mode = tk.StringVar(
+            value=RECOVERY_MODES.get(saved.recovery_mode, RECOVERY_MODES["confirm"])
+        )
+        self.restart_request: RestartRequest | None = None
         self.return_mode: str | None = None
         self.noise_profiles = saved.noise_profiles
         self.download_stop = threading.Event()
@@ -174,6 +199,20 @@ class App:
             self.mode_switch.pack(side="left", padx=(4, 12))
         outer = ttk.Frame(shell, padding=(5, 4, 5, 3))
         outer.pack(fill="both", expand=True)
+        self.workspace = outer
+        self.recovery_bar = ttk.Frame(shell, padding=(8, 3))
+        self.recovery_bar.columnconfigure(0, weight=1)
+        self.recovery_text = named(
+            ttk.Label(self.recovery_bar, style="Meta.TLabel", width=1, wraplength=415),
+            "Подтверждение восстановления",
+        )
+        self.recovery_text.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.keep_connection = ttk.Button(self.recovery_bar, text="Без перезапуска")
+        self.keep_connection.grid(row=0, column=1, padx=(0, 6))
+        self.allow_restart = ttk.Button(
+            self.recovery_bar, text="Перезапустить", style="Primary.TButton"
+        )
+        self.allow_restart.grid(row=0, column=2)
         tabs = named(ttk.Notebook(outer, style="Main.TNotebook"), "Разделы FLURUX")
         tabs.pack(fill="both", expand=True)
         connection = ttk.Frame(tabs)
@@ -235,11 +274,30 @@ class App:
         self.diagnostics = DiagnosticsPanel(tabs, self)
         self.help = HelpPanel(tabs)
         self.services = ServicePanel(outer, self)
+        self.backup = BackupPanel(outer, self, saved)
         self.simple = SimplePanel(outer, self, saved)
+        self.guide = SetupPanel(outer, self)
+        self.recovery_mode.trace_add("write", self._change_recovery)
         self._show_mode()
 
         def context_help(event: object = None) -> str:
+            if self.guide.winfo_manager():
+                (self.guide.report if self.guide.reviewing else self.guide.explanation).focus_set()
+                return "break"
+            if self.backup.winfo_manager():
+                self.backup.status.set(
+                    "Загрузите расширение, свяжите нужный профиль и нажмите «Проверить связь». Если прокси занят, выберите отдельное окно Edge."
+                    if self.backup.opening == "profile"
+                    else "«Открыть YouTube» запускает резерв вручную. Закройте его последнее окно, чтобы освободить маршрут. Esc возвращает назад."
+                )
+                return "break"
             if self.services.winfo_manager():
+                if self.services.long.winfo_manager():
+                    self.services.long.notice.set(
+                        "Выберите задачи и нажмите «Начать». В таблице выберите строку для подсказки. "
+                        "Esc остановит тест и сохранит частичный отчёт."
+                    )
+                    return "break"
                 self.services.detail.set(
                     "Выберите строку для пояснения. Для сравнения нажмите «Закрепить A», затем «Проверить B». "
                     "Разница B − A показывает изменение скорости или задержки. Esc отменяет проверку и возвращает назад."
@@ -271,7 +329,15 @@ class App:
         root.bind("<F1>", context_help)
         root.bind(
             "<Escape>",
-            lambda e: self.services.back() if self.services.winfo_manager() else None,
+            lambda e: (
+                self.guide.close()
+                if self.guide.winfo_manager()
+                else self.backup.back()
+                if self.backup.winfo_manager()
+                else self.services.back()
+                if self.services.winfo_manager()
+                else None
+            ),
             add="+",
         )
         ttk.Button(
@@ -288,9 +354,57 @@ class App:
         self._mode_changed()
         self._transport_changed()
         self._refresh_controls()
-        if load_error:
-            self._log("app", f"Настройки не загружены. {load_error}")
         root.after(100, self._poll)
+
+    def _change_recovery(self, *_: str) -> None:
+        if self.applying_guide:
+            return
+        mode = select_key(RECOVERY_MODES, self.recovery_mode.get())
+        switching = self.session.recovery.configure(mode) if self.session else False
+        # The diagnostics panel identifies its active route by the snapshot's identity.
+        # Live permission changes belong only to the session controller.
+        self._show_recovery()
+        message = f"Восстановление · {RECOVERY_MODES[mode]}."
+        if switching:
+            message += " Перезапуск уже начался. Выбор действует со следующей попытки."
+        elif mode == "auto":
+            message += " При автоповторе перезапуск может прервать звонок."
+        try:
+            saved = load_settings(self.settings_path)
+            save_settings(self.settings_path, replace(saved, recovery_mode=mode))
+        except (OSError, ValueError):
+            message += " Не удалось сохранить выбор для следующего запуска."
+        self.zapret.notice.set(message)
+        self.simple.message.set(message)
+        self._log("zapret", message)
+
+    def _answer_recovery(self, request: RestartRequest, accept: bool) -> None:
+        if self.session and not self.session.stop.is_set() and not self.closing:
+            self.session.recovery.answer(request, accept)
+        self._show_recovery()
+
+    def _show_recovery(self) -> None:
+        session = self.session
+        request = (
+            session.recovery.pending
+            if session
+            and not session.stop.is_set()
+            and "zapret" in self.pending
+            and not self.closing
+            else None
+        )
+        if request is self.restart_request:
+            return
+        self.restart_request = request
+        if request is None:
+            self.recovery_bar.pack_forget()
+            return
+        self.recovery_text.configure(
+            text=f"Сбой · {request.services}. Перезапуск может прервать звонок Discord."
+        )
+        self.keep_connection.configure(command=partial(self._answer_recovery, request, False))
+        self.allow_restart.configure(command=partial(self._answer_recovery, request, True))
+        self.recovery_bar.pack(before=self.workspace, fill="x")
 
     def _save_motion(self, preference: str) -> None:
         try:
@@ -300,6 +414,7 @@ class App:
             self._log("app", str(exc))
 
     def _show_mode(self) -> None:
+        self.backup.pack_forget()
         if self.services.winfo_manager():
             self.services.hide()
         if self.dumb_mode.get():
@@ -499,6 +614,10 @@ class App:
         ).pack(anchor="w", pady=(5, 0))
 
         self.settings_feedback = tk.StringVar()
+        self.guide_button = ttk.Button(
+            zapret, text="Помощник настройки", command=lambda: self.guide.open()
+        )
+        self.guide_button.pack(anchor="w", pady=(5, 0))
         ttk.Label(
             zapret, textvariable=self.settings_feedback, style="CardMuted.TLabel", wraplength=260
         ).pack(anchor="w")
@@ -634,6 +753,15 @@ class App:
             mode=select_key(MODES, self.mode.get()),
             dumb_mode="on" if self.dumb_mode.get() else "off",
             simple_options=self.simple.options().encode(),
+            setup_history=self.setup_history,
+            recovery_mode=select_key(RECOVERY_MODES, self.recovery_mode.get()),
+            youtube_backup=self.backup.mode,
+            youtube_route=self.backup.route,
+            youtube_opening=self.backup.opening,
+            youtube_pair=self.backup.pair,
+            youtube_browser_exe=self.backup.exe,
+            youtube_quality=self.backup.quality,
+            youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,
@@ -779,6 +907,7 @@ class App:
                     old,
                     flow_profile=draft.flow_profile,
                     flurux_options=draft.flurux_options,
+                    recovery_mode=draft.recovery_mode,
                     game_filter=draft.game_filter,
                     youtube_ws=draft.youtube_ws,
                     auto_flow=draft.auto_flow,
@@ -919,6 +1048,8 @@ class App:
         if zapret and zapret.adaptive:
             self.flurux.engine.reset()
         self.session = Session(self.data, self.entry, self.events)
+        self.session.video_feedback = self.backup.feedback
+        self.session.recovery.configure(select_key(RECOVERY_MODES, self.recovery_mode.get()))
         self.session.exits = exits
         self.session.cover_engine = "tor" if tor else "zapret"
         self.session.cover = CoverTraffic(
@@ -929,6 +1060,8 @@ class App:
 
     def stop(self) -> None:
         """Request the stop of both managed engines."""
+        if self.closing or not (self.backup.run and self.backup.run.windows):
+            self.backup.shutdown()
         self.simple.cancel()
         self.restart_zapret = None
         if self.diagnostics.uses_active:
@@ -991,45 +1124,21 @@ class App:
         """Open a separate Edge profile configured to use only the Tor SOCKS proxy for browsing."""
         if not self.tor_ready or not self.tor_port:
             return
-        candidates = [
-            Path(os.environ[key]) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
-            for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
-            if key in os.environ
-        ]
-        edge = next((path for path in candidates if path.is_file()), None)
-        if not edge:
-            messagebox.showerror(
-                "Microsoft Edge",
-                "Edge не найден. Скопируйте SOCKS5 для другого клиента.",
-                parent=self.root,
-            )
-            return
         try:
+            edge = edge_path()
             url = (
                 validated_url(self.target.get())
                 if not simple and self.target.get().strip()
                 else "https://check.torproject.org/"
             )
             subprocess.Popen(
-                [
-                    str(edge),
-                    f"--user-data-dir={self.data / f'edge-{self.tor_port}'}",
-                    f"--proxy-server=socks5://127.0.0.1:{self.tor_port}",
-                    "--proxy-bypass-list=<-loopback>",
-                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                    "--disable-quic",
-                    "--disable-background-networking",
-                    "--no-first-run",
-                    "--new-window",
-                    url,
-                ],
+                edge_args(edge, self.data / f"edge-{self.tor_port}", self.tor_port, url),
                 cwd=edge.parent,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, BackupError) as exc:
             messagebox.showerror("Microsoft Edge", str(exc), parent=self.root)
 
     def _refresh_controls(self) -> None:
@@ -1182,6 +1291,8 @@ class App:
             self.simple.event(event)
         self.diagnostics.poll()
         self.services.poll()
+        self._show_recovery()
+        self.backup.poll()
         if self.dumb_mode.get() and self.simple.advanced_busy != self.advanced.busy:
             self.simple.refresh()
         if not self.closing and not self.pending and self.restart_zapret is not None:
@@ -1189,6 +1300,7 @@ class App:
             self.start(draft)
         if (
             self.closing
+            and self.backup.run is None
             and not self.zapret.busy
             and not self.diagnostics.busy
             and not self.pending
@@ -1247,7 +1359,25 @@ class App:
 def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> None:
     """Run the desktop application on the main thread."""
     root = tk.Tk()
-    app = App(root, data, entry, admin=admin)
+    while True:
+        try:
+            app = App(root, data, entry, admin=admin)
+            break
+        except SettingsReadError as exc:
+            if admin:
+                messagebox.showerror(
+                    "FLURUX",
+                    "Не удалось прочитать настройки системного VPN. Исходный файл сохранён.",
+                    parent=root,
+                )
+                root.destroy()
+                return
+            apply_style(root)
+            if not recover_settings(root, exc.path):
+                root.destroy()
+                return
     app.show_full_tab(tab)
+    if not admin and tab not in app.user_tabs:
+        app.guide.open(automatic=True)
     app.zapret.schedule_updates()
     root.mainloop()

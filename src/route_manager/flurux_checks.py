@@ -13,14 +13,17 @@ from urllib.parse import urlsplit
 from route_manager.config import Settings, validated_url
 from route_manager.diagnostics import (
     DEFAULT_UDP,
+    PAGE_TIMEOUT,
+    HttpTrace,
     Targets,
     cancelled,
     http3_available,
     http_sample,
+    site_types,
     stun,
 )
 from route_manager.flurux_policy import MODE, VOICE_PORTS, Policy
-from route_manager.probe_scope import ProbeCache, covered_addresses, stun_addresses
+from route_manager.probe_scope import DNS_TIMEOUT, ProbeCache, covered_addresses, stun_addresses
 from route_manager.task_checks import TaskChecks
 from route_manager.windows import route_interface, route_network
 from route_manager.zapret_lists import domain_name
@@ -205,17 +208,31 @@ def _page(
     family = FAMILIES[cfg.ip_family]
     if quic and not http3_available():
         return Reading(name, family, "Не измерено", "—", "Системный curl без поддержки HTTP/3.")
-    reason, addresses = covered_addresses(url, cfg, quic=quic, stop=stop, cache=cache)
+    try:
+        reason, addresses = covered_addresses(url, cfg, quic=quic, stop=stop, cache=cache)
+    except (socket.gaierror, TimeoutError) as error:
+        cancelled(stop)
+        cause = (
+            f"Истекло время поиска адреса · лимит {DNS_TIMEOUT} с."
+            if isinstance(error, TimeoutError)
+            else "Нет адреса для выбранной версии IP или ошибка DNS."
+        )
+        return Reading(name, family, "Не измерено", "DNS", f"{cache.lookup_summary()} · {cause}")
     if reason or not addresses:
         return Reading(name, family, "Пропущено", "—", reason or "Нет подходящего адреса.")
     types: tuple[str, ...] = SEGMENT_TYPES if media else ("image/",) if image else ()
-    if not types and urlsplit(url).hostname in ("www.youtube.com", "discord.com"):
-        types = ("text/html", "application/xhtml+xml")
-    note = ""
-    for address in addresses[:2]:
+    if not types:
+        types = site_types(urlsplit(url).hostname)
+    attempts: list[str] = []
+    for index, address in enumerate(addresses[:2]):
         cancelled(stop)
         family = _protocol(address)
         route = _route(address)
+        trace = HttpTrace()
+        label = "Второй адрес" if index else "Первый адрес"
+        prefix = f"{label} · {family} · лимит {PAGE_TIMEOUT} с"
+        if not index and cache.lookup_summary():
+            prefix += " · " + cache.lookup_summary()
         try:
             code, first, speed, protocol = http_sample(
                 url,
@@ -228,27 +245,35 @@ def _page(
                 video=media,
                 content_types=types,
                 require_body=True,
-                timeout=6,
+                timeout=PAGE_TIMEOUT,
                 minimum_bytes=65536 if media else 0,
+                trace=trace,
             )
         except (ConnectionError, TimeoutError, subprocess.TimeoutExpired) as exc:
-            return _transport_failure(name, url, address, route, stop, exc)
+            failure = _transport_failure(name, url, address, route, stop, exc)
+            if failure.status == "Пропущено":
+                return failure
+            attempts.append(f"{prefix} · {failure.detail} Этап не определён.")
+            return replace(failure, detail="\n".join(attempts))
         cancelled(stop)
         if _route(address) != route:
             return _changed(name, family, code == 429)
+        stage = trace.timeout_stage(quic=quic) if protocol == "curl 28" else ""
+        cause = "Тайм-аут · " + stage if stage else CURL_ERRORS.get(protocol, protocol)
+        timeline = trace.timeline(quic=quic)
+        line = " · ".join(part for part in (prefix, "" if code else cause, timeline) if part)
+        attempts.append(line)
         if code or media or image or protocol not in ("curl 7", "curl 28", "curl 56", "curl 96"):
             break
-        if address != addresses[0] or len(addresses) < 2:
-            break
-        note = f"Первый адрес · {CURL_ERRORS[protocol]}. Второй адрес · "
+    note = "\n".join(attempts)
     evidence = _evidence(url, route)
     if not code:
         return Reading(
             name,
             family,
             "Сбой",
-            "—",
-            note + CURL_ERRORS.get(protocol, protocol),
+            stage or "—",
+            note,
             measurement=evidence,
         )
     if not 200 <= code < 300:
@@ -266,7 +291,7 @@ def _page(
             family,
             "Сбой",
             f"HTTP {code}",
-            note + hint,
+            f"{note} · {hint}",
             limited=code == 429,
             measurement=evidence,
         )
@@ -276,12 +301,14 @@ def _page(
             family,
             "Сбой",
             "—",
-            note + "Согласование HTTP/3 не подтверждено.",
+            note + " · Согласование HTTP/3 не подтверждено.",
             measurement=evidence,
         )
     elapsed = f"{first:.0f} мс" if first is not None else "—"
     value = f"{speed:.1f} Мбит/с" if speed is not None else elapsed
-    detail = f"{protocol} · код {code} · первый байт {elapsed}."
+    detail = f"{protocol} · код {code}."
+    if trace.first_ms is None:
+        detail += f" Первый байт {elapsed}."
     if media:
         detail += " Получено не менее 64 КиБ медиаданных."
     elif image:
@@ -291,7 +318,7 @@ def _page(
         family,
         "Успешно",
         value,
-        note + detail,
+        f"{note} · {detail}",
         measurement=replace(evidence, ms=first, mbps=speed),
     )
 
@@ -410,6 +437,22 @@ def check_labels(policy: Policy, options: Checks) -> tuple[str, ...]:
         for family in _families(options)
         for name, _, _ in tasks
     )
+
+
+def service_home(cfg: Settings, key: str, stop: threading.Event) -> Reading:
+    """Probe one enabled built-in homepage without custom targets or a shared minute budget."""
+    if (
+        cfg.mode not in ("zapret", "both")
+        or cfg.flow_profile != MODE
+        or key not in ("youtube", "discord")
+    ):
+        raise ValueError("Проверьте активный профиль и сайт.")
+    policy = Policy.read(cfg.flurux_options)
+    name = "YouTube" if key == "youtube" else "Discord"
+    if not (policy.youtube if key == "youtube" else policy.discord):
+        return Reading(name, "—", "Пропущено", "—", "Сервис выключен в правилах.")
+    url = "https://www.youtube.com/" if key == "youtube" else "https://discord.com/"
+    return _measure(name, url, cfg, Checks(web=True), stop, ProbeCache())
 
 
 def service_checks(cfg: Settings, options: Checks, stop: threading.Event) -> Iterator[Reading]:

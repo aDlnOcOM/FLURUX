@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from route_manager import security
 from route_manager.config import load_settings
 from route_manager.linux_node import reality_keys
 from route_manager.private_files import clean_sessions, private_directory, private_session
@@ -20,6 +21,24 @@ from route_manager.topology import client, server
 
 
 class SecurityTests(unittest.TestCase):
+    def test_guard_from_another_release_requires_repair(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(security, "program_files", return_value=Path(folder)),
+            patch.object(security, "protected_path") as check,
+        ):
+            exe = Path(folder) / "FLURUX" / "Security" / "FluruxGuard.exe"
+            exe.parent.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "Восстановить"):
+                security.guard_path()
+            exe.write_bytes(b"test release")
+            with patch.object(security, "GUARD_HASH", security.digest(exe)):
+                self.assertEqual(security.guard_path(), exe)
+                check.assert_called_once_with(exe)
+                exe.write_bytes(b"other release")
+                with self.assertRaisesRegex(ValueError, "Обновите или восстановите"):
+                    security.guard_path()
+
     def test_reality_rejects_malformed_material_without_echo(self) -> None:
         a, b = (base64.urlsafe_b64encode(bytes([n]) * 32).decode().rstrip("=") for n in (1, 2))
         self.assertEqual(reality_keys(f"PrivateKey: {a}\nPublicKey: {b}\n"), (a, b))

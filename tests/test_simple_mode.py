@@ -14,7 +14,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from route_manager.config import Settings, TorConfig, load_settings, save_settings, zapret_options  # noqa: E402
+from route_manager.config import (  # noqa: E402
+    Settings,
+    TorConfig,
+    load_settings,
+    save_settings,
+    zapret_options,
+)
 from route_manager.exits import ExitIP  # noqa: E402
 from route_manager.flurux_policy import MODE, WORKERS, Policy  # noqa: E402
 from route_manager.gui import App  # noqa: E402

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>FLURUX · YouTube</title>
+<style>
+  body { width:310px; margin:18px; color:#eceef0; background:#141516; font:14px/1.45 system-ui }
+  h1 { color:#f0cd7f; font:700 17px monospace; letter-spacing:1px }
+  button { cursor:pointer; border:1px solid #797b80; background:#242526; color:white; padding:8px; margin:4px 0 }
+  #copy, #pair { color:#141516; background:#f0cd7f }
+  button:focus-visible { outline:2px solid white; outline-offset:2px }
+  small { color:#c0c6cf }
+</style>
+<h1>FLURUX / YOUTUBE</h1>
+<p id="status" role="status">Проверяем связь…</p>
+<p>Свяжите этот профиль с FLURUX. Выберите «Резерв YouTube» → «Привычный браузер» и вставьте код. Не передавайте его другим.</p>
+<button id="pair">Создать код связи</button>
+<button id="copy" hidden>Скопировать код</button>
+<button id="check" hidden>Проверить связь</button>
+<button id="forget" hidden>Отвязать профиль</button>
+<p><small>В разделе «Качество видео» можно проверить плеер без запуска резерва. FLURUX получает состояние маршрута, размер кадра, доступные форматы и показатели воспроизведения. Адреса страниц и названия роликов не передаются.</small></p>
+<script src="popup.js"></script>
+</html>

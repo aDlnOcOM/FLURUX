@@ -13,6 +13,7 @@ from route_manager.config import Settings, parse_domains, port_list
 from route_manager.zapret_lists import parse_ips
 
 type Networks = tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+DNS_TIMEOUT = 5
 
 
 @dataclass(slots=True, repr=False)
@@ -20,8 +21,19 @@ class ProbeCache:
     """Share normalized rules and DNS only inside one round, never between profiles."""
 
     dns: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
+    lookup_ms: float | None = None
+    reused: bool = False
+    alternative: str = ""
     _domains: dict[str, frozenset[str]] = field(default_factory=dict)
     _networks: dict[str, Networks] = field(default_factory=dict)
+
+    def lookup_summary(self) -> str:
+        """Describe the most recent resolver operation without disclosing its target."""
+        if self.reused:
+            return "DNS · из кэша проверки"
+        if self.lookup_ms is None:
+            return ""
+        return f"DNS {self.lookup_ms:.0f} мс"
 
     def matches(self, raw: str, hostname: str) -> bool:
         """Match only exact DNS suffixes without scanning all domains for each URL."""
@@ -54,6 +66,9 @@ def covered_address(
 ) -> tuple[str, str]:
     """Choose one covered address and pin curl to it when IP filters are in use."""
     reason, addresses = covered_addresses(url, cfg, pin=pin, stop=stop, cache=cache)
+    if cache is not None:
+        # Take only post-filter addresses. The raw DNS cache may include excluded IPs.
+        cache.alternative = addresses[1] if len(addresses) > 1 else ""
     return reason, addresses[0] if addresses else ""
 
 
@@ -136,7 +151,7 @@ def _lookup(
     if stop.is_set():
         raise InterruptedError("Проверка отменена.")
     threading.Thread(target=lookup, daemon=True).start()
-    deadline = monotonic() + 5
+    deadline = monotonic() + DNS_TIMEOUT
     while not stop.is_set():
         try:
             reply = replies.get(timeout=0.1)
@@ -164,6 +179,8 @@ def _addresses(
     if stop is not None and stop.is_set():
         raise InterruptedError("Проверка отменена.")
     rules = cache or ProbeCache()
+    rules.lookup_ms = None
+    rules.reused = False
     try:
         literal = ipaddress.ip_address(hostname)
     except ValueError:
@@ -189,8 +206,14 @@ def _addresses(
         key = (hostname, port_number, family)
         values = rules.dns.get(key)
         if values is None:
-            values = _lookup(hostname, port_number, family, udp, stop)
+            started = monotonic()
+            try:
+                values = _lookup(hostname, port_number, family, udp, stop)
+            finally:
+                rules.lookup_ms = (monotonic() - started) * 1000
             rules.dns[key] = values
+        else:
+            rules.reused = True
         candidates = [ipaddress.ip_address(value) for value in values]
     else:
         candidates = [literal] if cfg.ip_family in ("both", f"ipv{literal.version}") else []
