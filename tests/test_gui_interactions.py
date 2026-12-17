@@ -72,6 +72,51 @@ class DesktopTests(unittest.TestCase):
             return
         self.fail("Заголовок вкладки недоступен: " + title)
 
+    def test_flurux_controls_save_compare_and_return(self) -> None:
+        from route_manager.flurux_policy import CHOICES, LABEL, MODE, Policy
+
+        self.root.geometry("800x590")
+        self.root.update()
+        f = self.app.flurux
+        self.click_top_tab(LABEL)
+        for i in range(3):
+            f.pages.select(i)
+            self.root.update()
+            self.assertTrue(f.run.winfo_ismapped())
+            page = f.pages.nametowidget(f.pages.select())
+            for widget in page.winfo_children():
+                self.assertLessEqual(
+                    widget.winfo_y() + widget.winfo_height(), page.winfo_height() + 1
+                )
+                self.assertLessEqual(
+                    widget.winfo_x() + widget.winfo_width(), page.winfo_width() + 1
+                )
+        f.preset("Экономный")
+        self.assertEqual(f.policy().tcp_limit, "4")
+        f.method.set(CHOICES["auto"])
+        f.watch.set(True)
+        f.youtube.set(False)
+        f.discord.set(False)
+        self.assertFalse(f.watch.get())
+        self.assertIn("TCP   выкл.", f.driver.get())
+        f.youtube.set(True)
+        f.save()
+        saved = load_settings(self.app.settings_path)
+        self.assertEqual(saved.flow_profile, MODE)
+        self.assertEqual(Policy.read(saved.flurux_options), f.policy())
+        diag = self.app.diagnostics
+        other_targets = (diag.video.get(), diag.udp.get())
+        with patch.object(self.app.diagnostics, "open") as compare:
+            f.compare()
+            compare.assert_called_once_with("flurux")
+        self.assertEqual(other_targets, (diag.video.get(), diag.udp.get()))
+        f.lists()
+        self.root.update()
+        self.assertEqual(self.app.zapret.pages.select(), str(self.app.zapret.route))
+        self.click_top_tab("Каскады")
+        self.click_top_tab(LABEL)
+        self.click_top_tab("Справка")
+
     def test_exit_country_selection_persists_and_updates_a_running_session(self) -> None:
         from route_manager.config import MODES
         from route_manager.runtime import Session

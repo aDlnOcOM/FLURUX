@@ -2,7 +2,7 @@
 // A diagnostic lease can run only one of the fixed compatibility profiles at a time.
 // No caller-supplied executable, Lua, file path or free-form arguments.
 inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
-                     const RouteLists& lists){
+                     const RouteLists& lists,const wchar_t* const* adaptive=nullptr){
     auto prefix=L"Local\\FLURUX-"+nonce;
     Handle request(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-request").c_str()));
     Handle quit(OpenEventW(SYNCHRONIZE,FALSE,(prefix+L"-quit").c_str()));
@@ -23,8 +23,14 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
         DWORD rc=0;
         try {
             LONG index=InterlockedCompareExchange(slot,0,0);
-            require(index>=0 && index<=60);
-            if(index==60){
+            if(adaptive){
+                wstring code=adaptive[0];
+                require(index>=0 && index<3 && code.size()==14 && code.rfind(L"flx-",0)==0);
+                code[4]=static_cast<wchar_t>(L'0'+index);
+                const wstring repeats=adaptive[4];
+                rc=zapret(dir,signals,code,lists,adaptive[1],adaptive[2],adaptive[3],L"package",
+                          repeats==L"0"?L"":repeats);
+            }else if(index==60){
                 auto data=reinterpret_cast<const volatile BYTE*>(slot)+8;
                 wstring id;
                 for(size_t i=0;i<49 && data[i];++i)id.push_back(data[i]);
@@ -36,8 +42,9 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
                 const wchar_t* ws[]={L"ws-disorder",L"ws-disorder2",L"ws-fake",L"disabled"};
                 rc=zapret(dir,signals,L"fs-"+id,lists,games[game],ws[youtube],families[family],sets[list]);
             }else{
-            auto scope=ports[index%5];
-            rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3]);
+                require(index>=0 && index<60);
+                auto scope=ports[index%5];
+                rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3]);
             }
         }catch(DWORD code){rc=code?code:ERROR_INVALID_DATA;}
         catch(const fs::filesystem_error& e){rc=e.code().value()?e.code().value():ERROR_INVALID_DATA;}

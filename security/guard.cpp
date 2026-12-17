@@ -119,6 +119,7 @@ bool domains_ok(const wstring& csv){
 #include "flowseal.h"
 #include "task_profiles.h"
 #include "game_chat.h"
+#include "flurux.h"
 struct Signals{
     Handle parent,stop,ready;
     Signals(const wstring& pid,const wstring& nonce){
@@ -167,21 +168,23 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     const bool tasks=strategy.rfind(L"tasks-",0)==0;
     const bool official=strategy.rfind(L"fs-",0)==0;
     const bool chat=strategy==L"chat200";
-    require(chat || tasks || official || strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic");
+    const bool flurux=strategy.rfind(L"flx-",0)==0;
+    const bool pinned=chat || tasks || flurux;
+    require(pinned || official || strategy==L"split" || strategy==L"disorder" || strategy==L"quic" || strategy==L"disorder_quic");
     require(family==L"both" || family==L"ipv4" || family==L"ipv6");
     bool quic=strategy==L"quic" || strategy==L"disorder_quic";
-    if(!official && !tasks && !chat)require(valid_ports(tcp) && valid_ports(udp) && (!lists.text[0].empty() || !lists.text[2].empty()));
+    if(!official && !pinned)require(valid_ports(tcp) && valid_ports(udp) && (!lists.text[0].empty() || !lists.text[2].empty()));
     Handle lock(engine_lock(dir.parent_path()));
     auto release=dir.parent_path()/L"flowseal";
-    if((chat || tasks) && fs::is_directory(dir.parent_path()/L"flowseal-2.0.0"))
+    if(pinned && fs::is_directory(dir.parent_path()/L"flowseal-2.0.0"))
         release=dir.parent_path()/L"flowseal-2.0.0";
     auto previous=release; previous+=L".previous";
     if(!fs::exists(release) && fs::is_directory(previous)){
         verify_flow(previous,true); fs::rename(previous,release);
     }
     bool modern=fs::is_directory(release);
-    require((!official && !tasks && !chat) || modern,ERROR_FILE_NOT_FOUND);
-    if(chat || tasks)verify_chat_base(release);
+    require((!official && !pinned) || modern,ERROR_FILE_NOT_FOUND);
+    if(pinned)verify_chat_base(release);
     if(modern)verify_flow(release,true);
     else {recover_engine(dir.parent_path()); verify_engine(dir,true);}
     auto cwd=modern?release/L"bin":dir;
@@ -191,6 +194,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     wstring line=L"\""+exe.wstring()+L"\"";
     if(family!=L"both")line+=L" --wf-l3="+family;
     if(chat)line+=L" "+chat_arguments(release,lists,tcp,udp);
+    else if(flurux)line+=L" "+flurux_arguments(release,strategy,lists,tcp,udp);
     else if(tasks)line+=L" "+task_arguments(release,strategy.substr(6),lists,tcp,udp);
     else if(official)line+=L" "+flow_arguments(release,strategy.substr(3),tcp,udp,lists,ipset);
     else {
@@ -217,7 +221,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
             if(quic)line+=L" --new --filter-udp="+udp+L" --filter-l7=quic"+scope+L" --out-range=-d10 --payload=quic_initial --lua-desync=fake:blob=quic:repeats=6";
         }
     }
-    if(modern && !official && !tasks && !chat){
+    if(modern && !official && !pinned){
         for(auto name:list_files)substitute(line,L"=../../"+wstring(name),L"=\""+(release.parent_path()/name).wstring()+L"\"");
         for(auto name:{L"zapret-lib.lua",L"zapret-antidpi.lua"})
             substitute(line,L"@../lua/"+wstring(name),L"@\""+(release/L"lua"/name).wstring()+L"\"");
@@ -250,6 +254,16 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
 int wmain(int argc,wchar_t** argv){
     try{
         if(argc==2 && wstring(argv[1])==L"self-test"){
+            RouteLists empty{};
+            auto voice=flurux_arguments(L"base",L"flx-1001001004",empty,L"off",L"off");
+            require(voice.find(L"--wf-tcp")==wstring::npos && voice.find(L"--out-range=-d4")!=wstring::npos);
+            auto web=flurux_arguments(L"base",L"flx-0110011004",empty,L"443",L"443");
+            require(web.find(L"--in-range=x")!=wstring::npos && web.find(L"--payload=quic_initial")!=wstring::npos);
+            for(auto code:{L"flx-0110010004",L"flx-0110011011",L"flx-3110011004",L"flx-0110011004 --new"}){
+                bool rejected=false;
+                try{flurux_arguments(L"base",code,empty,L"443",L"443");}catch(DWORD){rejected=true;}
+                require(rejected);
+            }
             wstring sample=L"tool --lua-desync=fake:blob=a:repeats=12:payload=all --lua-desync=fake:blob=b --lua-desync=fakedsplit";
             fake_repeats(sample,L"3");
             require(sample==L"tool --lua-desync=fake:blob=a:repeats=3:payload=all --lua-desync=fake:blob=b:repeats=3 --lua-desync=fakedsplit");
@@ -268,10 +282,12 @@ int wmain(int argc,wchar_t** argv){
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
         if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
+        if(argc==10 && wstring(argv[1])==L"adaptive")
+            return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true),argv+5);
         if((argc>=9 && argc<=11) && wstring(argv[1])==L"zapret"){
             const wstring mode=argv[4];
             return zapret(dir/L"engine",signals,mode,read_lists(argv[5],mode.rfind(L"fs-",0)==0 ||
-                mode.rfind(L"tasks-",0)==0 || mode==L"chat200",mode==L"chat200"),argv[6],argv[7],argv[8],argc>=10?argv[9]:L"package",argc==11?argv[10]:L"");
+                mode.rfind(L"tasks-",0)==0 || mode.rfind(L"flx-",0)==0 || mode==L"chat200",mode==L"chat200"),argv[6],argv[7],argv[8],argc>=10?argv[9]:L"package",argc==11?argv[10]:L"");
         }
         if(argc==8 && wstring(argv[1])==L"lock"){network_lock(signals,argv[4],argv[5],argv[6],argv[7]);return 0;}
         return ERROR_INVALID_PARAMETER;

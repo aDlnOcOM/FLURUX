@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from route_manager import flowseal, flowseal_install, game_chat
+from route_manager import flowseal, flowseal_install, flurux_policy, game_chat
 from route_manager.noise import Noise, https_path, stored
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
@@ -89,6 +89,7 @@ class Settings:
 
     exit_country: str = ""
     noise_profiles: str = "{}"
+    flurux_options: str = "{}"
 
     def noise_key(self) -> str:
         """Identify the selected route, including the catalogue preset or Flowseal profile."""
@@ -103,6 +104,9 @@ class Settings:
             )
         if self.mode != "tor" and self.flow_profile == TASK_MODE:
             parts.append(self.task_rules)
+        if self.mode != "tor" and self.flow_profile == flurux_policy.MODE:
+            policy = flurux_policy.Policy.read(self.flurux_options)
+            parts.extend((policy.method, policy.code(), self.ip_family))
         return json.dumps(parts, separators=(",", ":"))
 
     def noise(self) -> Noise:
@@ -113,6 +117,9 @@ class Settings:
 
     def has_fake(self) -> bool:
         """Identify strategies that can contain native Fake actions."""
+        if self.mode != "tor" and self.flow_profile == flurux_policy.MODE:
+            policy = flurux_policy.Policy.read(self.flurux_options)
+            return policy.voice or (policy.web and policy.quic)
         return self.mode != "tor" and (bool(self.flow_profile) or self.strategy in QUIC_METHODS)
 
     def chat_policy(self, *, draft: bool = False) -> game_chat.ChatPolicy:
@@ -163,6 +170,7 @@ class ZapretConfig:
     ipset: str = "package"
     chat: game_chat.ChatPolicy | None = None
     repeats: int = 0
+    adaptive: flurux_policy.Policy | None = None
 
     @property
     def lists(self) -> Lists:
@@ -356,10 +364,37 @@ def zapret_options(
         raise ValueError("Выберите IPv4, IPv6 или оба семейства.")
     if settings.strategy not in STRATEGIES:
         raise ValueError("Выберите стратегию zapret2.")
-    domains = tuple(dict.fromkeys((*parse_domains(settings.domains), *bridges)))
+    policy = (
+        flurux_policy.Policy.read(settings.flurux_options)
+        if settings.flow_profile == flurux_policy.MODE
+        else None
+    )
+    custom = policy is None or policy.custom
+    domains = tuple(dict.fromkeys((*parse_domains(settings.domains), *bridges))) if custom else ()
     excluded = parse_domains(settings.exclude_domains)
-    ips = parse_ips(settings.ips)
+    ips = parse_ips(settings.ips) if custom else ()
     validate_size((domains, excluded, ips, parse_ips(settings.exclude_ips)))
+    if policy:
+        tcp = port_list(policy.tcp) if policy.web else "off"
+        udp = port_list(policy.udp) if policy.web and policy.quic else "off"
+        if not policy.web and not policy.voice:
+            raise ValueError("Включите хотя бы одно правило Zapret-FLURUX.")
+        if bridges and (
+            not custom
+            or "443" not in tcp.split(",")
+            or any(flurux_policy.matches(b, excluded) for b in bridges)
+        ):
+            raise ValueError("Для WebTunnel включите «Мои списки», TCP 443 и проверьте исключения.")
+        if require_domains and custom and not (domains or ips):
+            raise ValueError("Заполните «Мои списки» или отключите это правило.")
+        if policy.watch or policy.method == "auto":
+            policy.check_target(domains, excluded, tcp)
+        return (
+            flurux_policy.compact(domains, policy.builtin),
+            flurux_policy.compact(excluded),
+            tcp,
+            udp,
+        )
     tasks = settings.flow_profile == TASK_MODE
     if settings.flow_ipset not in IPSETS:
         raise ValueError("Выберите область IPSet из списка.")
@@ -424,6 +459,22 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             repeats=settings.noise().repeats,
         )
     domains, excluded, tcp, udp = zapret_options(settings, bridge_domains)
+    if settings.flow_profile == flurux_policy.MODE:
+        adaptive = flurux_policy.Policy.read(settings.flurux_options)
+        root = flowseal_install.require_pinned_base(security)
+        return ZapretConfig(
+            root / "bin" / "winws2.exe",
+            adaptive.code(),
+            domains,
+            excluded,
+            tcp,
+            udp,
+            settings.ip_family,
+            parse_ips(settings.ips) if adaptive.custom else (),
+            parse_ips(settings.exclude_ips),
+            repeats=settings.noise().repeats,
+            adaptive=adaptive,
+        )
     if settings.flow_profile == TASK_MODE:
         root = flowseal_install.require_pinned_base(security)
         return ZapretConfig(

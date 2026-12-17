@@ -15,6 +15,7 @@ from route_manager.config import (
     ZapretConfig,
     torrc,
 )
+from route_manager.flurux_runtime import run_adaptive
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.security import guard_session
@@ -117,6 +118,40 @@ class Session:
 
     def _zapret(self, config: ZapretConfig) -> None:
         self.emit("zapret", "status", "Ожидание Windows UAC")
+        if config.adaptive and (config.adaptive.method == "auto" or config.adaptive.watch):
+            started = False
+
+            def changing() -> None:
+                self.zapret_ready.clear()
+                self.emit("zapret", "status", "Подбор TLS")
+
+            def ready(label: str) -> None:
+                nonlocal started
+                if not started and self.cover_engine == "zapret":
+                    self.cover.start(None)
+                started = True
+                self.zapret_ready.set()
+                self.emit("zapret", "status", "Работает", ready=True)
+                self.emit(
+                    "zapret",
+                    "log",
+                    "Zapret-FLURUX · "
+                    + label
+                    + (
+                        " · контроль HTTPS включён"
+                        if config.adaptive and config.adaptive.watch
+                        else ""
+                    ),
+                )
+
+            run_adaptive(
+                config,
+                self.stop,
+                lambda message: self.emit("zapret", "log", message),
+                changing,
+                ready,
+            )
+            return
         with (
             shared_lists(config.lists) as lists_id,
             guard_session(

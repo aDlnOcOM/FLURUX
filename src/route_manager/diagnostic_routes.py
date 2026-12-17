@@ -14,7 +14,7 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 from urllib.parse import urlsplit
 
-from route_manager import flowseal, flowseal_install, game_chat
+from route_manager import flowseal, flowseal_install, flurux_policy, game_chat
 from route_manager.benchmark import Benchmark
 from route_manager.config import (
     TRANSPORTS,
@@ -38,12 +38,12 @@ from route_manager.diagnostics import (
     stun,
 )
 from route_manager.dns_catalog import PROTOCOLS, Resolver
+from route_manager.probe_scope import covered_address as _test_address
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, profile_session
 from route_manager.runtime import Session, Update
 from route_manager.task_checks import TaskChecks, workload_results
 from route_manager.task_policy import TASK_LABEL, TASK_MODE
-from route_manager.zapret_lists import parse_ips
 from route_manager.zapret_presets import FAMILIES, METHODS, PRESETS, QUIC_METHODS
 
 
@@ -60,6 +60,7 @@ class Case:
     saved_lists: bool = False
     family: str = "both"
     compare_chat: bool = False
+    follow_redirects: bool = True
 
 
 def catalogue(
@@ -94,6 +95,26 @@ def catalogue(
                 compare_chat=scope == "chat",
             )
         ]
+    if scope == "flurux" or (scope == "selected" and settings.flow_profile == flurux_policy.MODE):
+        p = flurux_policy.Policy.read(settings.flurux_options)
+        if not p.web:
+            raise ValueError("Для сравнения методов TLS включите правило для сайтов.")
+        compare = scope == "flurux" or p.method == "auto"
+        cases = (
+            [Case("Системное подключение", family=settings.ip_family, follow_redirects=False)]
+            if compare
+            else []
+        )
+        for method, label in flurux_policy.METHODS.items():
+            if compare or method == p.method:
+                draft = replace(
+                    settings,
+                    mode="zapret",
+                    flow_profile=flurux_policy.MODE,
+                    flurux_options=replace(p, method=method, watch=False).encode(),
+                )
+                cases.append(Case(flurux_policy.LABEL + " · " + label, draft, saved_lists=True))
+        return cases
     if scope == "system":
         return [Case("Системное подключение")]
     if scope == "profile" and current is not None:
@@ -167,6 +188,10 @@ def catalogue(
                 )
         rows.extend(catalogue(replace(settings, flow_profile=game_chat.MODE), [], "selected"))
         try:
+            rows.extend(catalogue(settings, [], "flurux")[1:])
+        except ValueError as exc:
+            rows.append(Case(flurux_policy.LABEL, skip=str(exc)))
+        try:
             rows.extend(catalogue(replace(settings, flow_profile=TASK_MODE), [], "selected"))
         except ValueError as exc:
             rows.append(Case(TASK_LABEL, skip=f"Проверьте параметры на вкладке «Проверки». {exc}"))
@@ -180,51 +205,6 @@ def _site_domain(url: str) -> str:
     except ValueError:
         return domain_name(hostname)
     raise ValueError("Для фильтра zapret2 требуется доменное имя HTTPS-сайта.")
-
-
-def _test_address(url: str, cfg: Settings) -> tuple[str, str]:
-    """Choose one covered address and pin curl to it when IP filters are in use."""
-    uri = urlsplit(url)
-    if cfg.flow_profile:
-        # An upstream profile has independent host, IP and protocol rules. Report end-to-end availability.
-        return ("", "") if uri.scheme in ("https", "http") else ("Требуется HTTP(S).", "")
-    port_number = uri.port or 443
-    if uri.scheme != "https" or str(port_number) not in port_list(cfg.tcp_ports).split(","):
-        return "HTTPS-порт цели отсутствует в фильтре.", ""
-    hostname = (uri.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
-    try:
-        literal = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal = None
-
-    def matches(raw: str) -> bool:
-        return literal is None and any(
-            hostname == entry or hostname.endswith("." + entry) for entry in parse_domains(raw)
-        )
-
-    if matches(cfg.exclude_domains):
-        return "Домен входит в исключения.", ""
-    by_name = matches(cfg.domains)
-    included = tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.ips))
-    excluded = tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.exclude_ips))
-    if not included and not by_name:
-        return "Адрес отсутствует в списках профиля.", ""
-    if not included and not excluded:
-        return "", ""
-    family = {"both": socket.AF_UNSPEC, "ipv4": socket.AF_INET, "ipv6": socket.AF_INET6}[
-        cfg.ip_family
-    ]
-    if literal is None:
-        infos = socket.getaddrinfo(hostname, port_number, family=family, type=socket.SOCK_STREAM)
-        candidates = [ipaddress.ip_address(str(info[4][0])) for info in infos]
-    else:
-        candidates = [literal] if cfg.ip_family in ("both", f"ipv{literal.version}") else []
-    for address in candidates:
-        if any(address in net for net in excluded):
-            continue
-        if by_name or any(address in net for net in included):
-            return "", str(address)
-    return "IP назначения вне выбранных сетей или входит в исключения.", ""
 
 
 def _temporary_settings(settings: Settings, targets: Targets) -> Settings:
@@ -625,6 +605,11 @@ def run_case(
         def probe() -> list[Result]:
             rows = []
             if cfg.mode in ("zapret", "both"):
+                flx = (
+                    flurux_policy.Policy.read(cfg.flurux_options)
+                    if cfg.flow_profile == flurux_policy.MODE
+                    else None
+                )
                 title = case.name + (" · прямой" if cfg.mode == "both" else "")
                 if web_reason:
                     rows.append(Result(title, "zapret2", "Вне фильтра", detail=web_reason))
@@ -638,7 +623,13 @@ def run_case(
                         follow=False,
                         web_ip=web_ip,
                         video_ip=video_ip,
-                        quic=bool(cfg.flow_profile)
+                        quic=(
+                            flx.quic
+                            and str(urlsplit(targets.web).port or 443)
+                            in port_list(flx.udp).split(",")
+                        )
+                        if flx
+                        else bool(cfg.flow_profile)
                         or (
                             cfg.strategy in QUIC_METHODS
                             and str(urlsplit(targets.web).port or 443)
@@ -647,7 +638,9 @@ def run_case(
                         family=cfg.ip_family,
                     )
                     row.detail += " · ICMP идёт по системному маршруту. GAME по STUN доступен в системной проверке."
-                    if cfg.flow_profile:
+                    if flx:
+                        row.detail += " · Проверка доступности в области Zapret-FLURUX."
+                    elif cfg.flow_profile:
                         row.detail += " · Измерение при включённом профиле Flowseal. Совпадение пакетов с отдельным правилом не измеряется."
                     if video_reason:
                         row.detail += " · Видеофайл вне фильтра. " + video_reason
@@ -678,7 +671,16 @@ def run_case(
             return rows
     p = case.profile
     if p is None:
-        return [measure(case.name, "Системный", targets, stop)]
+        return [
+            measure(
+                case.name,
+                "Системный",
+                targets,
+                stop,
+                family=case.family,
+                follow=case.follow_redirects,
+            )
+        ]
     validate(p)
     kind = p["kind"]
     system = bool(p["system_tun"] or kind == "awg")

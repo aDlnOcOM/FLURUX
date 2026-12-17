@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from route_manager import flowseal as feed
 from route_manager import flowseal_install as packages
-from route_manager import game_chat
+from route_manager import flurux_policy, game_chat
 from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
 from route_manager.config import STRATEGIES, Settings, load_settings, parse_domains, save_settings
@@ -104,14 +104,18 @@ class ZapretPanel(ttk.Frame):
         ttk.Button(
             title,
             text="Сравнить профили",
-            command=lambda: app.diagnostics.open(
-                "chat"
-                if self.selected_profile() == game_chat.MODE
-                else "tasks"
-                if self.selected_profile() == TASK_MODE
-                else "flow"
-                if self.selected_profile()
-                else "zapret"
+            command=lambda: (
+                app.flurux.compare()
+                if self.selected_profile() == flurux_policy.MODE
+                else app.diagnostics.open(
+                    "chat"
+                    if self.selected_profile() == game_chat.MODE
+                    else "tasks"
+                    if self.selected_profile() == TASK_MODE
+                    else "flow"
+                    if self.selected_profile()
+                    else "zapret"
+                )
             ),
         ).pack(side="right", padx=4)
         ttk.Button(
@@ -129,7 +133,7 @@ class ZapretPanel(ttk.Frame):
         self.route = route
         for page, label in (
             (engine, "Управление"),
-            (self.tasks, "Zapret FLURUX"),
+            (self.tasks, "По задачам"),
             (self.chat, "Игровой чат"),
             (route, "Списки адресов"),
             (library, "Каталог FLURUX"),
@@ -425,9 +429,12 @@ class ZapretPanel(ttk.Frame):
         self.profile_labels["Свой профиль FLURUX"] = ""
         self.profile_labels[TASK_LABEL] = TASK_MODE
         self.profile_labels[game_chat.LABEL] = game_chat.MODE
+        self.profile_labels[flurux_policy.LABEL] = flurux_policy.MODE
         self.profile_box.configure(values=tuple(self.profile_labels))
         self.profile.set(
-            game_chat.LABEL
+            flurux_policy.LABEL
+            if selected == flurux_policy.MODE
+            else game_chat.LABEL
             if selected == game_chat.MODE
             else TASK_LABEL
             if selected == TASK_MODE
@@ -457,7 +464,13 @@ class ZapretPanel(ttk.Frame):
         profile = self.selected_profile()
         chat = profile == game_chat.MODE
         self.heading.set(
-            game_chat.LABEL if chat else TASK_LABEL if profile == TASK_MODE else "Zapret · Flowseal"
+            flurux_policy.LABEL
+            if profile == flurux_policy.MODE
+            else game_chat.LABEL
+            if chat
+            else TASK_LABEL
+            if profile == TASK_MODE
+            else "Zapret · Flowseal"
         )
         self.present = (
             packages.chat_ready(packages.chat_base(legacy.parent.parent))
@@ -466,15 +479,19 @@ class ZapretPanel(ttk.Frame):
         )
 
         custom = self.selected_profile() in ("", TASK_MODE)
-        self.ipset_box.configure(state="disabled" if custom or chat else "readonly")
+        self.ipset_box.configure(
+            state="disabled" if custom or self.pinned_profile() else "readonly"
+        )
         self.port_chooser.configure(state="readonly" if custom else "disabled")
         self.tcp_field.configure(state="normal" if custom else "disabled")
         for option in self.flow_choices:
-            option.configure(state="disabled" if custom or chat else "readonly")
+            option.configure(state="disabled" if custom or self.pinned_profile() else "readonly")
         self._strategy()
 
     def _profile_changed(self, event: object = None) -> None:
         self._sync_present()
+        if self.selected_profile() == flurux_policy.MODE:
+            self.show_setup_for_profile()
         if self.selected_profile() == TASK_MODE:
             self.pages.select(self.tasks)  # type: ignore[no-untyped-call]
         elif self.selected_profile() == game_chat.MODE:
@@ -609,7 +626,9 @@ class ZapretPanel(ttk.Frame):
 
     def show_setup_for_profile(self) -> None:
         """Open the installation controls belonging to the selected profile."""
-        if self.pinned_profile():
+        if self.selected_profile() == flurux_policy.MODE:
+            self.app.help.tabs.select(self.app.user_tabs["flurux"])  # type: ignore[no-untyped-call]
+        elif self.pinned_profile():
             page = self.tasks if self.selected_profile() == TASK_MODE else self.chat
             self.pages.select(page)  # type: ignore[no-untyped-call]
         else:
@@ -617,7 +636,7 @@ class ZapretPanel(ttk.Frame):
 
     def pinned_profile(self) -> bool:
         """Return whether the selected mode requires the exact FLURUX base."""
-        return self.selected_profile() in (game_chat.MODE, TASK_MODE)
+        return self.selected_profile() in (game_chat.MODE, TASK_MODE, flurux_policy.MODE)
 
     def base_menu(self, parent: ttk.Frame) -> ttk.Menubutton:
         """Build the common maintenance menu for the pinned runtime."""

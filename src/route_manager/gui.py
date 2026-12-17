@@ -32,6 +32,8 @@ from route_manager.config import (
 )
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
+from route_manager.flurux_gui import FluruxPanel
+from route_manager.flurux_policy import LABEL as FLURUX_LABEL
 from route_manager.help_gui import HelpPanel
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
@@ -186,18 +188,24 @@ class App:
         zapret_page = ttk.Frame(tabs)
         tabs.add(zapret_page, text="Zapret")
         self.zapret = ZapretPanel(zapret_page, self, saved)
+        flurux_page = ttk.Frame(tabs)
+        tabs.add(flurux_page, text=FLURUX_LABEL)
+        self.flurux = FluruxPanel(flurux_page, self.zapret, saved)
         self.domains = self.zapret.domains
         if not admin:
             self.zapret.pack(fill="both", expand=True)
+            self.flurux.pack(fill="both", expand=True)
         self.user_tabs = {
             "connection": connection,
             "zapret": zapret_page,
+            "flurux": flurux_page,
             "settings": settings,
             "mesh": self.advanced.mesh_page,
         }
         tabs.insert(1, self.advanced.page)
         tabs.insert(2, self.advanced.mesh_page)
         tabs.insert(1, zapret_page)
+        tabs.insert(2, flurux_page)
         tabs.insert(settings, self.advanced.dns_page)
         tabs.enable_traversal()
         if admin:
@@ -227,6 +235,7 @@ class App:
                 if self.zapret.pages.select() == str(self.zapret.tasks)  # type: ignore[no-untyped-call]
                 else "zapret",
                 "Mesh": "mesh",
+                FLURUX_LABEL: "flurux",
                 "База DNS": "dns_catalog",
                 "Настройки": "settings",
                 "Тесты": "diagnostics",
@@ -560,6 +569,7 @@ class App:
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,
             flow_profile=self.zapret.selected_profile(),
+            flurux_options=self.flurux.policy().encode(),
             game_filter=select_key(flowseal.GAME, self.zapret.game.get()),
             youtube_ws=select_key(flowseal.YOUTUBE, self.zapret.youtube.get()),
             task_rules=self.zapret.tasks.rules(),
@@ -692,6 +702,7 @@ class App:
                 replace(
                     old,
                     flow_profile=draft.flow_profile,
+                    flurux_options=draft.flurux_options,
                     game_filter=draft.game_filter,
                     youtube_ws=draft.youtube_ws,
                     auto_flow=draft.auto_flow,
@@ -925,6 +936,7 @@ class App:
 
     def _refresh_controls(self) -> None:
         self.zapret.controls()
+        self.flurux.controls()
         self.advanced.refresh_exit()
         self.exit_button.state(
             [

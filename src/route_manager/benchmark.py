@@ -31,6 +31,19 @@ class Benchmark:
         self.process = 0
         self.events: dict[str, int] = {}
         self.scope: Lists | None = None
+        self.fixed: tuple[str, ...] = ()
+
+    @staticmethod
+    def _fixed(cfg: ZapretConfig) -> tuple[str, ...]:
+        if not cfg.adaptive:
+            return ()
+        return (
+            cfg.adaptive.code("split"),
+            cfg.tcp_ports,
+            cfg.udp_ports,
+            cfg.ip_family,
+            str(cfg.repeats),
+        )
 
     def _open(self, cfg: ZapretConfig) -> None:
         exe = guard_path()
@@ -48,13 +61,15 @@ class Benchmark:
                     raise OSError("Канал диагностики уже существует.")
                 self.events[suffix] = handle
             self.slot = stack.enter_context(mmap.mmap(-1, 64, tagname=prefix + "-slot"))
+            self.fixed = self._fixed(cfg)
             self.process = elevated_process(
                 exe,
                 [
-                    "benchmark",
+                    "adaptive" if self.fixed else "benchmark",
                     str(os.getpid()),
                     nonce,
                     stack.enter_context(shared_lists(cfg.lists)),
+                    *self.fixed,
                 ],
                 exe.parent,
             )
@@ -73,7 +88,11 @@ class Benchmark:
     @contextmanager
     def running(self, cfg: ZapretConfig, stop: threading.Event) -> Iterator[Callable[[], None]]:
         """Switch profiles only after the prior engine released its job and file lock."""
-        if cfg.strategy.startswith("fs-"):
+        if stop.is_set():
+            raise InterruptedError("Проверка отменена.")
+        if cfg.adaptive:
+            payload = struct.pack("<II", int(cfg.strategy[4]), 0)
+        elif cfg.strategy.startswith("fs-"):
             profile = cfg.strategy[3:].encode("ascii")
             payload = struct.pack(
                 "<II49sBBBB",
@@ -90,8 +109,8 @@ class Benchmark:
             payload = struct.pack("<II", index, 0)
         if not self.process:
             self._open(cfg)
-        if self.scope != cfg.lists:
-            raise ValueError("Изменились тестовые адреса.")
+        if self.scope != cfg.lists or self.fixed != self._fixed(cfg):
+            raise ValueError("Изменились адреса или параметры тестовой сессии.")
 
         def alive() -> None:
             if wait_handle(self.process):

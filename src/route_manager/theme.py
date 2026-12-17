@@ -17,7 +17,7 @@ DANGER = "#ffc0ad"
 INK = "#17150f"
 MONO = "Consolas"
 DISPLAY = "Bahnschrift"
-VERSION = "0.5.8"
+VERSION = "0.6.0"
 
 
 def apply_style(root: tk.Tk) -> None:
@@ -198,7 +198,7 @@ def apply_style(root: tk.Tk) -> None:
         darkcolor=BG,
         tabmargins=(0, 0, 0, 7),
     )
-    for prefix, pad in (("", (10, 5)), ("Main.", (14, 7))):
+    for prefix, pad in (("", (10, 5)), ("Main.", (6, 7))):
         style = prefix + "TNotebook.Tab"
         s.configure(
             style,

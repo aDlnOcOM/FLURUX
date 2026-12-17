@@ -12,6 +12,7 @@ from queue import SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
+from route_manager import flurux_policy
 from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
 from route_manager.diagnostic_routes import Case, catalogue, run_case
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from route_manager.gui import App
 
 SCOPES = {
+    "flurux": "Zapret-FLURUX · сравнить TLS",
     "system": "Системное подключение",
     "chat": "Сравнить игровой чат с прямым",
     "tasks": "Сравнить Zapret FLURUX с прямым",
@@ -191,6 +193,8 @@ class DiagnosticsPanel(ttk.Frame):
             targets = (
                 Targets.parse("example.org", "", "")
                 if workload
+                else Targets.parse(self.web.get(), "", "")
+                if scope == "flurux"
                 else Targets.parse(self.web.get(), self.video.get(), self.udp.get())
             )
             if app.zapret.busy or app.check_running or app.downloading or app.advanced.mesh_busy:
@@ -213,6 +217,7 @@ class DiagnosticsPanel(ttk.Frame):
                     and app.running_settings.strategy == settings.strategy
                     and app.running_settings.ip_family == settings.ip_family
                     and app.running_settings.flow_profile == settings.flow_profile
+                    and app.running_settings.flurux_options == settings.flurux_options
                     and app.running_settings.flow_ipset == settings.flow_ipset
                     and app.running_settings.task_rules == settings.task_rules
                     and all(
@@ -267,10 +272,12 @@ class DiagnosticsPanel(ttk.Frame):
         except (OSError, ValueError) as exc:
             self.summary.set(str(exc))
             return
-        if scope in ("all", "zapret", "flow", "selected", "profile", "tasks", "chat"):
+        if scope in ("all", "zapret", "flow", "flurux", "selected", "profile", "tasks", "chat"):
             msg = f"В плане проверок: {len(cases)}. FLURUX временно запустит подходящие маршруты и остановит их после замеров. Для zapret2 Windows запросит разрешение. Для каждой строки загружается до 1 МиБ видеопробы, если задан файл. Продолжить?"
             if scope != "all" and any(c.checks for c in cases):
                 msg = f"Маршрутов в плане: {len(cases)}. FLURUX выполнит выбранные проверки. Временный сеанс потребует разрешения Windows и завершится после измерений. Продолжить?"
+            if scope == "flurux":
+                msg = f"Сравнить системное подключение и три метода TLS для {targets.web}? Проверяется только сайт. Windows запросит разрешение на временный запуск winws2."
             if scope == "chat":
                 msg = "Проверить совпадающие IP и порты сначала напрямую, затем с правилами игрового чата? Windows запросит разрешение на временный сеанс."
             if not messagebox.askokcancel("Проверка маршрутов", msg, parent=self):
@@ -305,6 +312,7 @@ class DiagnosticsPanel(ttk.Frame):
         try:
             with ExitStack() as stack:
                 bench = Benchmark(stack) if scope in ("all", "zapret", "flow") else None
+                adaptive = Benchmark(stack)
                 for i, case in enumerate(cases):
                     if self.cancel.is_set():
                         break
@@ -317,7 +325,9 @@ class DiagnosticsPanel(ttk.Frame):
                             self.app.data,
                             self.app.entry,
                             self.app.admin,
-                            bench,
+                            adaptive
+                            if case.base and case.base.flow_profile == flurux_policy.MODE
+                            else bench,
                             lambda partial: self.queue.put((i, partial, "")),
                         )
                     except InterruptedError:

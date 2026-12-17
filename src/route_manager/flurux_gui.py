@@ -1,0 +1,340 @@
+"""Dedicated Windows controls for the pinned Zapret-FLURUX engine."""
+
+import tkinter as tk
+from functools import partial
+from tkinter import ttk
+from typing import TYPE_CHECKING
+
+from route_manager import flowseal_install as packages
+from route_manager.accessibility import named
+from route_manager.config import Settings, parse_domains, port_list
+from route_manager.flurux_policy import CHOICES, INTERVALS, LABEL, PRESETS, VOICE_PORTS, Policy
+from route_manager.theme import HERO, NeonFrame
+from route_manager.zapret_presets import FAMILIES
+
+if TYPE_CHECKING:
+    from route_manager.zapret_gui import ZapretPanel
+
+
+class FluruxPanel(ttk.Frame):
+    """Keep editing independent from the running connection."""
+
+    def __init__(self, parent: ttk.Frame, panel: "ZapretPanel", saved: Settings) -> None:
+        super().__init__(parent, padding=6)
+        self.panel = panel
+        self.app = panel.app
+        try:
+            p = Policy.read(saved.flurux_options)
+        except ValueError as exc:
+            panel.notice.set(str(exc))
+            p = Policy()
+        self.method = tk.StringVar(value=CHOICES[p.method])
+        self.youtube = tk.BooleanVar(value=p.youtube)
+        self.discord = tk.BooleanVar(value=p.discord)
+        self.voice = tk.BooleanVar(value=p.voice)
+        self.quic = tk.BooleanVar(value=p.quic)
+        self.custom = tk.BooleanVar(value=p.custom)
+        self.watch = tk.BooleanVar(value=p.watch)
+        self.target = tk.StringVar(value=p.target)
+        self.interval = tk.StringVar(value=p.interval)
+        self.tcp = tk.StringVar(value=p.tcp)
+        self.udp = tk.StringVar(value=p.udp)
+        self.tcp_limit = tk.StringVar(value=p.tcp_limit)
+        self.udp_limit = tk.StringVar(value=p.udp_limit)
+        self.driver = tk.StringVar()
+        self.lua = tk.StringVar()
+        self.health = tk.StringVar()
+        self.base_status = tk.StringVar()
+        self.columnconfigure(0, weight=3, uniform="panel")
+        self.columnconfigure(1, weight=2, uniform="panel")
+        self.rowconfigure(1, weight=1)
+        top = ttk.Frame(self)
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 9))
+        ttk.Label(top, text=LABEL, style="Section.TLabel").pack(side="left")
+        ttk.Label(top, textvariable=panel.session_state, style="Meta.TLabel").pack(
+            side="left", padx=14
+        )
+        self.base = panel.base_menu(top)
+        self.base.pack(side="right")
+        ttk.Label(top, textvariable=self.base_status, style="Muted.TLabel").pack(
+            side="right", padx=8
+        )
+        self.pages = named(ttk.Notebook(self), "Параметры Zapret-FLURUX")
+        self.pages.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+        rules, limits, health = (ttk.Frame(self.pages, padding=(6, 7)) for _ in range(3))
+        for page, title in ((rules, "Правила"), (limits, "Порты и лимиты"), (health, "Автоподбор")):
+            self.pages.add(page, text=title)
+            page.columnconfigure(1, weight=1)
+
+        def field(
+            page: ttk.Frame, row: int, label: str, var: tk.StringVar, choices: tuple[str, ...] = ()
+        ) -> ttk.Entry:
+            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=5)
+            w = (
+                ttk.Combobox(page, textvariable=var, values=choices, state="readonly", width=14)
+                if choices
+                else ttk.Entry(page, textvariable=var, width=14)
+            )
+            named(w, label).grid(row=row, column=1, sticky="ew", pady=5)
+            return w
+
+        def note(page: ttk.Frame, row: int, text: str) -> None:
+            widget = ttk.Label(
+                page, text=text, style="Muted.TLabel", wraplength=380, justify="left"
+            )
+            widget.grid(row=row, column=0, columnspan=2, sticky="ew", pady=6)
+            widget.bind("<Configure>", lambda e: widget.configure(wraplength=max(120, e.width - 5)))
+
+        preset = ttk.Frame(rules)
+        preset.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        for name in PRESETS:
+            ttk.Button(preset, text=name, command=partial(self.preset, name)).pack(
+                side="left", padx=(0, 4)
+            )
+        self.method_box = field(rules, 1, "Метод TLS", self.method, tuple(CHOICES.values()))
+        for i, (name, switch) in enumerate(
+            (
+                ("YouTube · сайт, видео и превью", self.youtube),
+                ("Discord · сайт и медиа", self.discord),
+                ("Discord · голос и STUN", self.voice),
+                ("Мои списки доменов и IP", self.custom),
+                ("QUIC / HTTP/3 для выбранных сайтов", self.quic),
+            ),
+            2,
+        ):
+            box = ttk.Checkbutton(rules, text=name, variable=switch)
+            box.grid(row=i, column=0, columnspan=2, sticky="w", pady=2)
+            if switch is self.quic:
+                self.quic_box = box
+        links = ttk.Frame(rules)
+        links.grid(row=7, column=0, columnspan=2, sticky="w", pady=7)
+        ttk.Button(links, text="Списки и исключения", command=self.lists).pack(side="left")
+        ttk.Button(links, text="Игровой чат ↗", command=self.chat).pack(side="left", padx=6)
+        field(limits, 0, "Семейство IP", panel.family, tuple(FAMILIES.values()))
+        self.tcp_box = field(limits, 1, "Порты TLS", self.tcp)
+        self.udp_box = field(limits, 2, "Порты QUIC", self.udp)
+        self.tcp_budget = field(
+            limits, 3, "Пакеты TCP", self.tcp_limit, tuple(map(str, range(1, 21)))
+        )
+        self.udp_budget = field(
+            limits, 4, "Пакеты UDP", self.udp_limit, tuple(map(str, range(1, 11)))
+        )
+        note(
+            limits,
+            5,
+            "До 16 портов через запятую. Лимит задаёт число первых исходящих пакетов с данными на соединение. Семейство IP общее с вкладкой Zapret.",
+        )
+        field(health, 0, "Сайт HTTPS", self.target)
+        note(
+            health,
+            1,
+            "Введите домен из выбранных правил. Для подбора при запуске выберите «Автоподбор по HTTPS» в поле «Метод TLS».",
+        )
+        self.watch_box = ttk.Checkbutton(
+            health, text="Повторять подбор после двух сбоев", variable=self.watch
+        )
+        self.watch_box.grid(row=2, column=0, columnspan=2, sticky="w", pady=6)
+        self.interval_box = field(health, 3, "Интервал, с", self.interval, INTERVALS)
+        note(
+            health,
+            4,
+            "Проверка обращается к сайту через TCP 443. Выбирается метод с наименьшим временем до первого байта. Смена метода кратко прерывает работу движка.",
+        )
+
+        preview = NeonFrame(self, surface=HERO)
+        preview.grid(row=1, column=1, sticky="nsew")
+        body = preview.body
+        body.columnconfigure(0, weight=1)
+        for i, (label, value) in enumerate(
+            (
+                ("01   WINDIVERT", self.driver),
+                ("02   ZAPRET2  /  LUA", self.lua),
+                ("03   КОНТРОЛЬ HTTPS", self.health),
+            )
+        ):
+            ttk.Label(body, text=label, style="Kicker.TLabel").grid(
+                row=2 * i, column=0, sticky="w", pady=(6, 3), padx=6
+            )
+            status = ttk.Label(
+                body, textvariable=value, style="Hero.TLabel", justify="left", wraplength=235
+            )
+            status.grid(row=2 * i + 1, column=0, sticky="new", padx=6)
+            status.bind(
+                "<Configure>", lambda e: e.widget.configure(wraplength=max(120, e.width - 5))
+            )
+            body.rowconfigure(2 * i + 1, weight=1)
+        footer = ttk.Frame(self)
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+        self.run = ttk.Button(footer, style="Primary.TButton", command=self.start)
+        self.run.pack(side="left")
+        self.stop = ttk.Button(footer, text="Остановить", command=self.app.stop)
+        self.stop.pack(side="left", padx=5)
+        ttk.Button(footer, text="Сохранить", command=self.save).pack(side="left")
+        self.compare_button = ttk.Button(footer, text="Сравнить методы", command=self.compare)
+        self.compare_button.pack(side="left", padx=5)
+        ttk.Button(
+            footer,
+            text="Журнал ↗",
+            command=lambda: self.app.help.tabs.select(self.app.journal_page),  # type: ignore[no-untyped-call]
+        ).pack(side="right")
+        feedback = ttk.Label(self, textvariable=panel.notice, style="Muted.TLabel", wraplength=710)
+        feedback.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        feedback.bind("<Configure>", lambda e: feedback.configure(wraplength=max(180, e.width - 4)))
+        for var in (
+            self.youtube,
+            self.discord,
+            self.voice,
+            self.custom,
+            self.quic,
+            self.watch,
+            self.method,
+            self.interval,
+            self.tcp,
+            self.udp,
+            self.tcp_limit,
+            self.udp_limit,
+            panel.family,
+        ):
+            var.trace_add("write", self._preview)
+        self._preview()
+
+    def policy(self) -> Policy:
+        """Snapshot the controls belonging to this tab."""
+        method = next(k for k, v in CHOICES.items() if v == self.method.get())
+        return Policy(
+            method=method,
+            youtube=self.youtube.get(),
+            discord=self.discord.get(),
+            voice=self.voice.get(),
+            custom=self.custom.get(),
+            quic=self.quic.get(),
+            tcp_limit=self.tcp_limit.get(),
+            udp_limit=self.udp_limit.get(),
+            tcp=self.tcp.get(),
+            udp=self.udp.get(),
+            watch=self.watch.get(),
+            target=self.target.get().strip(),
+            interval=self.interval.get(),
+        )
+
+    def preset(self, name: str) -> None:
+        """Change method and budgets while retaining user-selected scopes."""
+        method, tcp, udp = PRESETS[name]
+        self.method.set(CHOICES[method])
+        self.tcp_limit.set(tcp)
+        self.udp_limit.set(udp)
+
+    def _preview(self, *args: str) -> None:
+        p = self.policy()
+        if not p.web and (p.watch or p.method == "auto"):
+            self.watch.set(False)
+            if p.method == "auto":
+                self.method.set(CHOICES["disorder"])
+            return
+        udp = p.web and p.quic
+        for widget, enabled in (
+            (self.tcp_box, p.web),
+            (self.udp_box, udp),
+            (self.quic_box, p.web),
+            (self.tcp_budget, p.web),
+            (self.udp_budget, p.voice or udp),
+            (self.method_box, p.web),
+            (self.watch_box, p.web),
+            (self.interval_box, p.watch),
+        ):
+            widget.state(["!disabled" if enabled else "disabled"])
+        try:
+            tcp = port_list(p.tcp) if p.web else "выкл."
+            ports = ([port_list(p.udp)] if udp else []) + ([VOICE_PORTS] if p.voice else [])
+            self.driver.set(
+                f"{self.panel.family.get()} · исходящие\nTCP   {tcp}\nUDP   {', '.join(ports) or 'выкл.'}"
+            )
+        except ValueError as exc:
+            self.driver.set(str(exc))
+        actions = []
+        if p.web:
+            actions.append(f"TLS ClientHello · до {p.tcp_limit}")
+        if udp:
+            actions.append(f"QUIC Initial · до {p.udp_limit}")
+        if p.voice:
+            actions.append(f"Discord / STUN · до {p.udp_limit}")
+        self.lua.set("\n".join(actions) or "Выберите хотя бы одно правило")
+        self.health.set(
+            ("Автоподбор при запуске" if p.method == "auto" else "Ручной выбор метода")
+            + (f"\nПроверка каждые {p.interval} с" if p.watch else "\nФоновые запросы выключены")
+        )
+
+    def activate(self) -> None:
+        """Select this profile for the shared connection panel."""
+        if self.panel.pages.select() in (str(self.panel.tasks), str(self.panel.chat)):  # type: ignore[no-untyped-call]
+            self.panel.pages.select(self.panel.route)  # type: ignore[no-untyped-call]
+        self.panel.profile.set(LABEL)
+        self.panel._sync_present()
+        self.app._refresh_controls()
+
+    def start(self) -> None:
+        """Use the shared installation or restart workflow."""
+        self.activate()
+        self.panel.primary()
+
+    def save(self) -> None:
+        """Store the selected profile with the shared address lists."""
+        self.activate()
+        self.app.save_zapret()
+
+    def lists(self) -> None:
+        """Open the common list editor without changing enabled scopes."""
+        self.activate()
+        self.app.show_zapret()
+        self.panel.pages.select(self.panel.route)  # type: ignore[no-untyped-call]
+
+    def chat(self) -> None:
+        """Open the separate per-server game chat profile."""
+        self.app.show_zapret()
+        self.panel.pages.select(self.panel.chat)  # type: ignore[no-untyped-call]
+
+    def compare(self) -> None:
+        """Compare the baseline and three methods only on the selected website."""
+        p = self.policy()
+        try:
+            host = p.check_target(
+                parse_domains(self.panel.domains.get("1.0", "end")) if p.custom else (),
+                parse_domains(self.panel.excluded.get("1.0", "end")),
+                port_list(p.tcp),
+            )
+        except ValueError as exc:
+            self.pages.select(2)  # type: ignore[no-untyped-call]
+            self.panel.notice.set(str(exc))
+            return
+        self.activate()
+        diag = self.app.diagnostics
+        diag.web.set("https://" + host + "/")
+        diag.open("flurux")
+
+    def controls(self) -> None:
+        """Reflect component availability and lock out concurrent operations."""
+        installed = packages.chat_ready(packages.chat_base(packages.folder().parent))
+        self.base_status.set("winws2 · готов" if installed else "Нужна установка")
+        active = bool(self.app.pending)
+        locked = (
+            self.app.admin
+            or self.app.closing
+            or self.app.diagnostics.busy
+            or self.panel.busy
+            or self.app.downloading
+        )
+        self.run.configure(
+            text=("Перезапустить" if active else "Запустить")
+            if installed
+            else "Установить базу 2.0.0",
+            state="disabled"
+            if locked
+            or (active and (not installed or self.panel.stop.instate(["disabled"])))
+            or (not installed and self.panel.checking)
+            else "normal",
+        )
+        self.stop.configure(state=self.panel.stop.cget("state"))
+        self.base.configure(state=self.panel.chat.base_menu.cget("state"))
+        self.compare_button.configure(
+            state="disabled" if active or locked or not installed else "normal"
+        )
