@@ -27,6 +27,23 @@ from route_manager.runtime import Update  # noqa: E402
 
 
 class ZapretTests(unittest.TestCase):
+    def test_maintenance_errors_identify_the_failed_installation_check(self) -> None:
+        with (
+            patch.object(bundle, "installed_desktop", return_value=PROJECT),
+            patch.object(bundle, "protected_path"),
+            patch.object(bundle, "elevated_process", return_value=17),
+            patch.object(bundle, "wait_handle"),
+            patch.object(bundle, "close_handle") as close,
+            patch.object(bundle, "process_exit_code") as exit_code,
+        ):
+            for code, reason in ((5, "права папки"), (1338, "защиту файлов"), (1610, "путь")):
+                with self.subTest(code=code):
+                    exit_code.return_value = code
+                    with self.assertRaisesRegex(OSError, reason) as error:
+                        bundle._maintenance("rollback")
+                    self.assertNotIn("VPN", str(error.exception))
+            self.assertEqual(close.call_count, 3)
+
     def test_options_and_cascade_scope(self) -> None:
         draft = Settings(
             domains="ПРИМЕР.РФ example.org",

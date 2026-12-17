@@ -28,12 +28,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool elevated = IsUserAnAdmin() != FALSE;
     if (package && !elevated) return ERROR_ELEVATION_REQUIRED;
     const bool ordinary = elevated && !package && !vpn && (select_tab || !flurux::ordinary_desktop());
-    if (vpn || (elevated && !ordinary)) {
+    flurux::InstallLock install;
+    const bool privileged = vpn || (elevated && !ordinary);
+    if (privileged) {
+        auto status = flurux::InstallStatus::unsafe_component;
         try {
-            if (!flurux::admin_tree(root)) throw std::runtime_error("permissions");
-        } catch (...) {
-            MessageBoxW(nullptr, L"Для системного VPN требуется каталог установки с правами записи только у администраторов. Откройте FLURUX с обычными правами или восстановите установку в защищённой папке.", L"FLURUX", MB_ICONERROR);
-            return ERROR_ACCESS_DENIED;
+            status = flurux::admin_tree(module, install);
+        } catch (const std::exception&) {
+            // An unreadable or incomplete runtime must never run elevated.
+        }
+        if (status != flurux::InstallStatus::ok) {
+            DWORD code = ERROR_ACCESS_DENIED;
+            const wchar_t* reason = L"Проверьте права папки установки и её родительских папок. Для системного VPN установите FLURUX в защищённую папку Program Files.";
+            if (status == flurux::InstallStatus::unregistered) {
+                code = ERROR_BAD_CONFIGURATION;
+                reason = L"Windows Installer не подтвердил путь к FLURUX. Запустите установленную копию через «Пуск» или выберите «Восстановить» в установщике.";
+            } else if (status == flurux::InstallStatus::unsafe_component) {
+                code = ERROR_INVALID_SECURITY_DESCR;
+                reason = L"Не удалось подтвердить защиту файлов FLURUX. Закройте приложение и нажмите «Восстановить» в установщике.";
+            }
+            // The maintenance caller already reports errors in the Zapret panel.
+            if (!package) MessageBoxW(nullptr, reason, L"FLURUX · Системный VPN", MB_ICONERROR);
+            return code;
         }
     }
     if (vpn && !elevated) {
@@ -82,7 +98,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return error;
     }
     CloseHandle(child.hThread);
-    if(package){
+    if(privileged){
+        // Keep the directory pinned for later imports as well as interpreter startup.
         WaitForSingleObject(child.hProcess,INFINITE);
         if(!GetExitCodeProcess(child.hProcess,&error))error=GetLastError();
     }

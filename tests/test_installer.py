@@ -62,6 +62,14 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(rows("SELECT Property FROM AppSearch", 1), {("INSTALLDIR",)})
             self.assertEqual(
+                rows("SELECT ComponentId FROM Component WHERE KeyPath='FLURUX.exe'", 1),
+                {("{33120448-451B-5A7A-8A5E-E610FEAC65FD}",)},
+            )
+            self.assertEqual(
+                rows("SELECT Value FROM Property WHERE Property='ProductCode'", 1),
+                {("{670D8AC3-5471-5723-97EF-D5CF18A9614E}",)},
+            )
+            self.assertEqual(
                 rows("SELECT LockObject FROM MsiLockPermissionsEx", 1), {("INSTALLDIR",)}
             )
             self.assertEqual(
