@@ -144,18 +144,22 @@ def compile_gui(
     package: Path | None = None,
     *,
     max_folder: int | None = None,
+    inventory: Path | None = None,
 ) -> None:
     """Compile a statically linked native Windows GUI binary with release resources."""
 
     def rc_path(p: Path) -> str:
         return p.as_posix().replace('"', '""')
 
+    if (package is None) != (inventory is None):
+        raise ValueError("The desktop package and its file inventory must be supplied together.")
     rc = target.with_suffix(".rc")
     rc.write_text(
         '#include <windows.h>\n1 ICON "'
         + rc_path(ico)
         + '"\n'
         + ('201 RCDATA "' + rc_path(package) + '"\n' if package else "")
+        + ('202 RCDATA "' + rc_path(inventory) + '"\n' if inventory else "")
         + ('#include "' + rc_path(SOURCE / "setup_dialog.rc") + '"\n' if package else "")
         + f'1 VERSIONINFO\n FILEVERSION {VERSION.replace(".", ",")},0\n PRODUCTVERSION {VERSION.replace(".", ",")},0\n FILEOS VOS_NT_WINDOWS32\n FILETYPE VFT_APP\n BEGIN\n BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN\n'
         + f'VALUE "FileDescription", "FLURUX {"Setup" if package else "Desktop"}\\0"\nVALUE "ProductName", "FLURUX\\0"\nVALUE "FileVersion", "{VERSION}\\0"\nVALUE "ProductVersion", "{VERSION}\\0"\n'
@@ -196,6 +200,7 @@ def compile_gui(
             "ole32.lib",
             "oleaut32.lib",
             "advapi32.lib",
+            "bcrypt.lib",
             "uuid.lib",
         ],
         check=True,
@@ -260,9 +265,12 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
             cwd=temp,
             check=True,
         )
-        module.build(guard.resolve(), msi, desktop=files, validator=validator)
+        inventory = temp / "inventory.bin"
+        module.build(guard.resolve(), msi, desktop=files, validator=validator, inventory=inventory)
         installer = temp / "FLURUX-Setup.exe"
-        compile_gui(SOURCE / "setup.cpp", installer, ico, msi, max_folder=max_folder)
+        compile_gui(
+            SOURCE / "setup.cpp", installer, ico, msi, max_folder=max_folder, inventory=inventory
+        )
         # Copy out of the private build directory so a shared release inherits its destination ACL.
         staged = output.with_name("." + uuid.uuid4().hex + ".tmp")
         try:

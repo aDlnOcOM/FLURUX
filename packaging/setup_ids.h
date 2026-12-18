@@ -5,3 +5,4 @@
 #define IDC_BROWSE 302
 #define IDC_REMOVE 303
 #define IDC_VERSION 304
+#define IDC_DETAIL 305

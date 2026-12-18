@@ -13,6 +13,7 @@
 namespace fs = std::filesystem;
 static const wchar_t* product=L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}";
 #include "setup_ui.h"
+#include "setup_inventory.h"
 
 struct File {
     HANDLE value=INVALID_HANDLE_VALUE;
@@ -66,8 +67,8 @@ bool elevated(){
     BOOL ok=GetTokenInformation(token,TokenElevation,&status,sizeof(status),&size);
     CloseHandle(token);return !ok || status.TokenIsElevated;
 }
-void open_app(){
-    const auto app=registered_folder()/L"FLURUX.exe";
+void open_app(const fs::path& folder){
+    const auto app=folder/L"FLURUX.exe";
     if(elevated() || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",app.c_str(),nullptr,app.parent_path().c_str(),SW_SHOWNORMAL))<=32){
         MessageBoxW(nullptr,L"FLURUX установлен. Откройте его через меню «Пуск».",L"FLURUX",MB_OK|MB_ICONINFORMATION);
     }
@@ -81,8 +82,8 @@ static void refresh_shortcuts(bool removed) {
     }
 }
 
-static bool shortcuts_ready() {
-    const auto expected=registered_folder()/L"FLURUX.exe";
+static bool shortcuts_ready(const fs::path& folder) {
+    const auto expected=folder/L"FLURUX.exe";
     for (const auto* id : {&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop}) {
         Microsoft::WRL::ComPtr<IShellLinkW> link;
         Microsoft::WRL::ComPtr<IPersistFile> file;
@@ -95,6 +96,48 @@ static bool shortcuts_ready() {
     }
     return true;
 }
+
+static inventory::Result check_files(const fs::path& folder) {
+    struct WaitCursor {
+        HCURSOR previous = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        ~WaitCursor() { SetCursor(previous); }
+    } cursor;
+    return inventory::inspect(nullptr, folder, known_folder(FOLDERID_ProgramFilesX64)/L"FLURUX");
+}
+
+static std::wstring maintenance_detail(const SetupChoice& choice) {
+    if (choice.newer) return L"Для восстановления нужна сборка установленной версии или новее. "
+        L"Этот установщик позволяет только удалить приложение. Личные профили сохранятся.";
+    if (choice.older) return L"Обновление заменит файлы программы и оба ярлыка. Личные профили "
+        L"сохранятся. Закройте FLURUX и подтвердите запрос Windows.";
+    try {
+        const auto result = check_files(choice.folder);
+        const auto summary = result.different
+            ? L"Количество недоступных или отличающихся от этой сборки файлов — " + std::to_wstring(result.different)
+            : L"Все файлы совпадают с этой сборкой (" + std::to_wstring(result.checked) + L")";
+        return summary + L".\nВосстановление заменит файлы программы и заново создаст оба ярлыка. "
+            L"Личные профили сохранятся.";
+    } catch (...) {
+        return L"Не удалось проверить файлы. Повторно скачайте установщик для восстановления.";
+    }
+}
+
+static bool verified_install(const fs::path& folder) {
+    std::wstring error;
+    try {
+        const auto result = check_files(folder);
+        if (!result.different) return true;
+        error = L"Количество файлов с ошибками — " + std::to_wstring(result.different) +
+            L".\nПервый из них — " + result.first.native();
+    } catch (...) {
+        error = L"Не удалось проверить файлы приложения.";
+    }
+    error += L"\n\nАвтоматический запуск отменён. Закройте FLURUX и нажмите «Восстановить» "
+        L"в установщике этой сборки.";
+    MessageBoxW(nullptr, error.c_str(), L"Проверка FLURUX", MB_ICONERROR);
+    return false;
+}
+
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     try{
         Package package;
@@ -112,13 +155,16 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                                        INSTALLPROPERTY_VERSIONSTRING,version,&capacity);
         if(query!=ERROR_SUCCESS && query!=ERROR_UNKNOWN_PRODUCT) throw std::runtime_error("product");
         const bool installed=query==ERROR_SUCCESS;
-        SetupChoice choice{registered_folder(),version};
+        SetupChoice choice{registered_folder(),version,false,false,{}};
         if(installed){
             constexpr std::array<unsigned,3> current{FLURUX_VERSION_PARTS};
             std::array<unsigned,3> found{};
-            choice.newer=swscanf_s(version,L"%u.%u.%u",&found[0],&found[1],&found[2])!=3 ||
-                         found>current;
+            if(choice.version.empty()) choice.version=L"неизвестна";
+            wchar_t trailing[2]{};
+            choice.newer=swscanf_s(version,L"%u.%u.%u%c",&found[0],&found[1],&found[2],
+                                   trailing,2u)!=3 || found>current;
             choice.older=!choice.newer && found<current;
+            choice.detail=maintenance_detail(choice);
         }
         auto action=DialogBoxParamW(GetModuleHandleW(nullptr),
             MAKEINTRESOURCEW(installed?IDD_MAINTAIN:IDD_INSTALL),nullptr,setup_dialog,
@@ -164,15 +210,19 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             refresh_shortcuts(remove);
             if(remove)MessageBoxW(nullptr,L"FLURUX удалён.",L"FLURUX",MB_OK);
             else {
-                if(!shortcuts_ready())MessageBoxW(nullptr,L"Проверьте ярлыки в меню «Пуск» и на рабочем столе. Если ярлык отсутствует, откройте этот установщик и нажмите «Восстановить».",L"Ярлыки FLURUX",MB_ICONINFORMATION);
-                open_app();
+                const auto installedFolder=registered_folder();
+                if(!verified_install(installedFolder)) return ERROR_INVALID_DATA;
+                if(!shortcuts_ready(installedFolder))MessageBoxW(nullptr,L"Проверьте ярлыки в меню «Пуск» и на рабочем столе. Если ярлык отсутствует, откройте этот установщик и нажмите «Восстановить».",L"Ярлыки FLURUX",MB_ICONINFORMATION);
+                open_app(installedFolder);
             }
         }
         else if(rc==ERROR_SUCCESS_REBOOT_REQUIRED){
             MessageBoxW(nullptr,L"Операция завершена. Перезагрузите Windows.",L"FLURUX",MB_OK);
         }else if(rc!=ERROR_INSTALL_USEREXIT){
-            auto msg=L"Windows Installer не завершил установку. Код "+std::to_wstring(rc)+
-                L". Закройте запущенный FLURUX и повторите попытку.";
+            auto msg=L"Windows Installer не завершил операцию. Код "+std::to_wstring(rc)+
+                L". Закройте FLURUX и повторите попытку.";
+            if (installed && !remove && rc==ERROR_INSTALL_FAILURE)
+                msg+=L"\nОткройте EXE-установщик вручную и подтвердите запрос Windows, если он появится.";
             MessageBoxW(nullptr,msg.c_str(),L"FLURUX",MB_ICONERROR);
         }
         return rc;

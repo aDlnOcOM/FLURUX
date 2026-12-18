@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import msilib
 import re
+import struct
 import tempfile
 import tomllib
 import uuid
@@ -14,12 +15,27 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ID = uuid.UUID("23970cfd-8244-4722-b289-b6df91becb24")
 
 
+def write_inventory(target: Path, files: dict[Path, Path]) -> None:
+    """Record the exact MSI inputs for the native installer's post-install checks."""
+    with target.open("wb") as out:
+        out.write(struct.pack("<I", len(files)))
+        for relative, source in sorted(files.items()):
+            if relative.anchor or ".." in relative.parts or not relative.parts:
+                raise ValueError(f"Invalid installation path: {relative}")
+            name = relative.as_posix().encode("utf-8")
+            with source.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").digest()
+            out.write(struct.pack("<Q32sH", source.stat().st_size, digest, len(name)))
+            out.write(name)
+
+
 def build(
     guard: Path,
     output: Path,
     desktop: dict[Path, Path] | None = None,
     *,
     validator: Path | None = None,
+    inventory: Path | None = None,
 ) -> None:
     """Build a per-machine MSI with isolated code and no third-party engines."""
     if not msilib.AMD64:
@@ -136,6 +152,8 @@ def build(
             encoding="utf-8",
         )
         package_files[source.relative_to(ROOT)] = pins
+        if inventory is not None:
+            write_inventory(inventory, package_files)
         for relative, source_file in package_files.items():
             parent = Path()
             for part in relative.parent.parts:

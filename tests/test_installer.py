@@ -1,6 +1,8 @@
 """Check the desktop MSI layout without installing the product on the test machine."""
 
+import hashlib
 import importlib.util
+import struct
 import tempfile
 import tomllib
 import unittest
@@ -30,7 +32,14 @@ class InstallerTests(unittest.TestCase):
             assert spec and spec.loader
             builder = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(builder)
-            builder.build(guard, package, desktop={Path("FLURUX.exe"): guard}, validator=guard)
+            inventory = folder / "inventory.bin"
+            builder.build(
+                guard,
+                package,
+                desktop={Path("FLURUX.exe"): guard},
+                validator=guard,
+                inventory=inventory,
+            )
 
             def rows(sql: str, columns: int) -> set[tuple[str, ...]]:
                 db = msilib.OpenDatabase(str(package), msilib.MSIDBOPEN_READONLY)
@@ -41,6 +50,27 @@ class InstallerTests(unittest.TestCase):
                     result.add(tuple(record.GetString(i + 1) for i in range(columns)))
                 view.Close()
                 return result
+
+            with inventory.open("rb") as stream:
+                (count,) = struct.unpack("<I", stream.read(4))
+                self.assertEqual(count, len(rows("SELECT File FROM File", 1)))
+                entries = {}
+                for _ in range(count):
+                    size, digest, chars = struct.unpack("<Q32sH", stream.read(42))
+                    name = stream.read(chars).decode("utf-8")
+                    self.assertNotIn(name, entries)
+                    entries[name] = size, digest
+                self.assertFalse(stream.read())
+            guard_digest = hashlib.sha256(guard.read_bytes()).digest()
+            for name in ("FLURUX.exe", "Security/FluruxGuard.exe"):
+                self.assertEqual(entries[name], (guard.stat().st_size, guard_digest))
+            pins = "src/route_manager/release_pins.py"
+            expected = (ROOT / pins).read_text(encoding="utf-8")
+            configured = expected.split('GUARD_HASH = "', 1)[1].split('"', 1)[0]
+            encoded = (
+                expected.replace(configured, guard_digest.hex()).replace("\n", "\r\n").encode()
+            )
+            self.assertEqual(entries[pins], (len(encoded), hashlib.sha256(encoded).digest()))
 
             self.assertEqual(
                 rows("SELECT Directory_,Target,WkDir FROM Shortcut", 3),

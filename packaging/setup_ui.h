@@ -8,6 +8,7 @@ struct SetupChoice {
     std::wstring version;
     bool older = false;
     bool newer = false;
+    std::wstring detail;
 };
 
 #include "install_folder.h"
@@ -20,7 +21,11 @@ static fs::path registered_folder() {
     if (state == INSTALLSTATE_LOCAL && text[0]) return fs::path(text).parent_path();
     length = ARRAYSIZE(text);
     if (MsiGetProductInfoExW(product, nullptr, MSIINSTALLCONTEXT_MACHINE,
-        INSTALLPROPERTY_INSTALLLOCATION, text, &length) == ERROR_SUCCESS && text[0]) return fs::path(text);
+        INSTALLPROPERTY_INSTALLLOCATION, text, &length) == ERROR_SUCCESS && text[0]) {
+        fs::path folder(text);
+        if (folder.has_relative_path() && !folder.has_filename()) folder = folder.parent_path();
+        return folder;
+    }
     return known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";  // Versions without InstallLocation.
 }
 
@@ -53,7 +58,8 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
             SetDlgItemTextW(window, IDC_FOLDER, choice->folder.c_str());
             if (!choice->version.empty()) {
                 SetDlgItemTextW(window, IDC_VERSION, (L"Установлена версия " + choice->version).c_str());
-                if (choice->older) SetDlgItemTextW(window, IDOK, L"Обновить и восстановить");
+                SetDlgItemTextW(window, IDC_DETAIL, choice->detail.c_str());
+                if (choice->older) SetDlgItemTextW(window, IDOK, L"&Обновить и восстановить");
                 if (choice->newer) EnableWindow(GetDlgItem(window, IDOK), FALSE);
             }
             return TRUE;
