@@ -1,10 +1,12 @@
 """On-demand, profile-scoped service checks with no persisted network targets."""
 
+import hmac
 import socket
 import subprocess
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from secrets import token_bytes
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -20,9 +22,11 @@ from route_manager.diagnostics import (
 from route_manager.flurux_policy import MODE, VOICE_PORTS, Policy
 from route_manager.probe_scope import ProbeCache, covered_addresses, stun_addresses
 from route_manager.task_checks import TaskChecks
+from route_manager.windows import route_interface, route_network
 from route_manager.zapret_lists import domain_name
 
 SEGMENT_TYPES = ("audio/", "video/", "application/octet-stream", "application/mp4")
+_SESSION_KEY = token_bytes(32)
 FAMILIES = {"both": "Авто", "split": "Сравнить IPv4 и IPv6", "ipv4": "IPv4", "ipv6": "IPv6"}
 CURL_ERRORS = {
     "curl 6": "DNS · имя не разрешено",
@@ -93,6 +97,28 @@ class Checks:
 
 
 @dataclass(frozen=True, slots=True)
+class Measurement:
+    """Keep numeric evidence and process-local equality keys, never addresses or URLs."""
+
+    target: bytes = field(repr=False)
+    network: bytes = field(repr=False)
+    ms: float | None = None
+    mbps: float | None = None
+    loss: float | None = None
+    jitter: float | None = None
+
+
+def _route(address: str) -> tuple[int, bytes]:
+    index = route_interface(address)
+    network = route_network(index)
+    return index, hmac.digest(_SESSION_KEY, network, "sha256") if network else b""
+
+
+def _evidence(target: str, route: tuple[int, bytes]) -> Measurement:
+    return Measurement(hmac.digest(_SESSION_KEY, target.encode(), "sha256"), route[1])
+
+
+@dataclass(frozen=True, slots=True)
 class Reading:
     """Evidence for a single service, without the URL, IP or credentials."""
 
@@ -102,6 +128,27 @@ class Reading:
     value: str
     detail: str
     limited: bool = False
+    measurement: Measurement | None = None
+
+    @property
+    def comparable(self) -> bool:
+        """Only a completed probe on a known target may participate in A/B comparisons."""
+        return (
+            self.measurement is not None
+            and not self.limited
+            and self.status in ("Успешно", "Частично", "Сбой")
+        )
+
+
+def _changed(name: str, family: str, limited: bool = False) -> Reading:
+    return Reading(
+        name,
+        family,
+        "Пропущено",
+        "—",
+        "Во время запроса изменилась сеть. Повторите проверку после подключения.",
+        limited,
+    )
 
 
 def _websites(p: Policy) -> dict[str, str]:
@@ -147,6 +194,7 @@ def _page(
     for address in addresses[:2]:
         cancelled(stop)
         family = _protocol(address)
+        route = _route(address)
         code, first, speed, protocol = http_sample(
             url,
             None,
@@ -162,13 +210,23 @@ def _page(
             minimum_bytes=65536 if media else 0,
         )
         cancelled(stop)
+        if _route(address) != route:
+            return _changed(name, family, code == 429)
         if code or media or image or protocol not in ("curl 7", "curl 28", "curl 56", "curl 96"):
             break
         if address != addresses[0] or len(addresses) < 2:
             break
         note = f"Первый адрес · {CURL_ERRORS[protocol]}. Второй адрес · "
+    evidence = _evidence(url, route)
     if not code:
-        return Reading(name, family, "Сбой", "—", note + CURL_ERRORS.get(protocol, protocol))
+        return Reading(
+            name,
+            family,
+            "Сбой",
+            "—",
+            note + CURL_ERRORS.get(protocol, protocol),
+            measurement=evidence,
+        )
     if not 200 <= code < 300:
         hint = (
             "Перенаправление не открывалось."
@@ -179,9 +237,24 @@ def _page(
             if code == 429
             else "Сервер отклонил запрос."
         )
-        return Reading(name, family, "Сбой", f"HTTP {code}", note + hint, limited=code == 429)
+        return Reading(
+            name,
+            family,
+            "Сбой",
+            f"HTTP {code}",
+            note + hint,
+            limited=code == 429,
+            measurement=evidence,
+        )
     if quic and protocol not in ("HTTP/3", "HTTP/3.0"):
-        return Reading(name, family, "Сбой", "—", note + "Согласование HTTP/3 не подтверждено.")
+        return Reading(
+            name,
+            family,
+            "Сбой",
+            "—",
+            note + "Согласование HTTP/3 не подтверждено.",
+            measurement=evidence,
+        )
     elapsed = f"{first:.0f} мс" if first is not None else "—"
     value = f"{speed:.1f} Мбит/с" if speed is not None else elapsed
     detail = f"{protocol} · код {code} · первый байт {elapsed}."
@@ -189,7 +262,14 @@ def _page(
         detail += " Получено не менее 64 КиБ медиаданных."
     elif image:
         detail += " Получено изображение. Воспроизведение видео проверяется отдельно."
-    return Reading(name, family, "Успешно", value, note + detail)
+    return Reading(
+        name,
+        family,
+        "Успешно",
+        value,
+        note + detail,
+        measurement=replace(evidence, ms=first, mbps=speed),
+    )
 
 
 def voice_port(port: int) -> bool:
@@ -210,7 +290,12 @@ def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCa
             name, FAMILIES[cfg.ip_family], "Пропущено", "—", reason or "Нет подходящего адреса."
         )
     cancelled(stop)
+    route = _route(addresses[0])
     delay, jitter, loss = stun(replace(target, udp_host=addresses[0]), stop, family=cfg.ip_family)
+    cancelled(stop)
+    if _route(addresses[0]) != route:
+        return _changed(name, _protocol(addresses[0]))
+    evidence = _evidence(f"stun://[{target.udp_host}]:{target.udp_port}", route)
     scope = (
         "Порт голосового правила."
         if voice_port(target.udp_port)
@@ -220,7 +305,14 @@ def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCa
     value = f"{delay:.0f} мс" if delay is not None else "Нет ответа"
     spread = f"{jitter:.0f} мс" if jitter is not None else "нет данных"
     detail = f"{scope} Потери {loss:.0f}%, джиттер {spread}. Звонок проверяется в Discord."
-    return Reading(name, _protocol(addresses[0]), status, value, detail)
+    return Reading(
+        name,
+        _protocol(addresses[0]),
+        status,
+        value,
+        detail,
+        measurement=replace(evidence, ms=delay, jitter=jitter, loss=loss),
+    )
 
 
 def _measure(

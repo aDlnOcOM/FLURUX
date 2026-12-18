@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager.config import Settings  # noqa: E402
 from route_manager.flurux_checks import Checks, Reading, service_checks, voice_port  # noqa: E402
+from route_manager.flurux_comparison import compare, comparison_summary  # noqa: E402
 from route_manager.flurux_policy import MODE, Policy  # noqa: E402
 
 V4 = "192.0.2.2"
@@ -28,6 +29,37 @@ def settings(p: Policy = Policy()) -> Settings:
         exclude_domains="skip.googlevideo.com",
         exclude_ips="192.0.2.1 2001:db8::1",
     )
+
+
+class LocalComparisonTests(TestCase):
+    def test_real_udp_pair_reports_loss_recovery_without_leaking_the_endpoint(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            server.bind(("127.0.0.1", 0))
+            server.settimeout(4)
+            address = f"127.0.0.1:{server.getsockname()[1]}"
+            options = Checks(web=False, voice=True, udp=address, family="ipv4")
+            requests = []
+
+            def respond() -> None:
+                for i in range(8):
+                    request, peer = server.recvfrom(256)
+                    requests.append(request)
+                    if i != 1:
+                        server.sendto(b"\x01\x01" + request[2:], peer)
+
+            worker = threading.Thread(target=respond, daemon=True)
+            worker.start()
+            stop = threading.Event()
+            cfg = settings()
+            baseline = tuple(service_checks(cfg, options, stop))
+            latest = list(service_checks(cfg, options, stop))
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(requests), 8)
+            pairs = compare(baseline, latest)
+            self.assertIn("25% → 0%", pairs[0].detail)
+            self.assertIn("A 0/1 → B 1/1", comparison_summary(pairs))
+            self.assertNotIn(address, repr((baseline, latest, pairs)))
 
 
 class ServiceTests(TestCase):
@@ -172,6 +204,85 @@ class ServiceTests(TestCase):
         self.assertEqual(row.family, "IPv6")
         self.assertEqual(row.status, "Сбой")
         self.output.assert_not_called()
+
+    def test_comparison_joins_by_service_and_family_and_ignores_missing_probes(self) -> None:
+        opts = Checks(family="split")
+        self.output.side_effect = [
+            (0, f"200|{ms / 1000}|600|900|2|text/html") for ms in (80, 90, 100, 120, 60, 120)
+        ]
+        with patch("route_manager.flurux_checks.route_network", return_value=b"first network"):
+            baseline = tuple(self.read(opts))
+        with patch("route_manager.flurux_checks.route_network", return_value=b"other network"):
+            latest = self.read(Checks(family="ipv4"))
+        pairs = compare(baseline, list(reversed(latest)))
+        self.assertEqual([r.change for r in pairs], ["−20 мс", "+30 мс", "Нет пары", "Нет пары"])
+        self.assertIn("Изменилась сеть", pairs[0].detail)
+        self.assertEqual(comparison_summary(pairs), "Успешно A 2/2 → B 2/2 · Пропущено 2")
+        self.assertNotIn("other network", repr(latest))
+        self.assertNotIn(V4, repr(baseline))
+        self.assertEqual(self.output.call_count, 6)
+
+    def test_comparison_excludes_limits_and_unsupported_and_shows_recovery(self) -> None:
+        self.h3.return_value = False
+        self.output.side_effect = [
+            (28, ""),
+            (0, "429|0.01|0|0|2|text/html"),
+            (0, "200|0.12|100|10|2|text/html"),
+            (0, "200|0.04|100|10|2|text/html"),
+        ]
+        opts = Checks(quic=True, family="ipv4")
+        baseline = tuple(self.read(opts))
+        pairs = compare(baseline, self.read(opts))
+        self.assertEqual(
+            [r.change for r in pairs], ["Есть ответ", "Нет замера", "Лимит запросов", "Нет замера"]
+        )
+        self.assertIn("A 0/1 → B 1/1", comparison_summary(pairs))
+        self.assertEqual(pairs[2].baseline, "HTTP 429")
+
+    def test_comparison_checks_exact_links_and_never_includes_signed_urls(self) -> None:
+        opts = Checks(web=False, video=True, media=LINKS)
+        cfg = replace(settings(Policy(youtube=False, custom=True)), domains="googlevideo.com")
+        self.output.side_effect = [
+            (0, f"206|0.05|262144|{speed}|2|video/mp4")
+            for speed in (1048576, 1048576, 2097152, 2097152)
+        ]
+        baseline = tuple(self.read(opts, cfg))
+        latest = self.read(replace(opts, media=LINKS.replace("private", "rotated", 1)), cfg)
+        pairs = compare(baseline, latest)
+        self.assertEqual(pairs[0].change, "Разные цели")
+        self.assertEqual(pairs[1].change, "+8.4 Мбит/с")
+        self.assertEqual(pairs[1].baseline, "8.4 Мбит/с")
+        for private in ("rotated", "private", "googlevideo", V4):
+            self.assertNotIn(private, repr((pairs, baseline, latest)))
+
+    def test_comparison_checks_stun_endpoint_and_reports_jitter_and_loss(self) -> None:
+        opts = Checks(web=False, voice=True, udp="stun.example.org:3478")
+        self.stun.side_effect = [(82, 9, 25), (61, 5, 0), (105, 6, 0)]
+        with patch("route_manager.flurux_checks.route_network", return_value=b""):
+            baseline = tuple(self.read(opts))
+            (pair,) = compare(baseline, self.read(opts))
+        self.assertIn("не определила", pair.detail)
+        self.assertEqual(pair.change, "−21 мс")
+        self.assertEqual(pair.baseline, "82 мс · 25%")
+        self.assertIn("9 → 5 мс", pair.detail)
+        self.assertIn("−25 п. п.", pair.detail)
+        self.assertIn("A 0/1 → B 1/1", comparison_summary([pair]))
+        other = compare(baseline, self.read(replace(opts, udp="stun.example.org:50000")))
+        self.assertEqual(other[0].change, "Разные цели")
+        self.assertNotIn("stun.example.org", repr(other))
+        self.assertIn("Нет сопоставимых", comparison_summary(other))
+
+    def test_route_change_discards_inflight_http_and_stun_without_retrying_rate_limit(self) -> None:
+        self.output.return_value = (0, "429|0.01|0|0|2|text/html")
+        with patch("route_manager.flurux_checks.route_network", side_effect=[b"a", b"b"] * 2):
+            rows = self.read(Checks(voice=True, quic=True), settings(Policy(discord=False)))
+        self.assertEqual([r.status for r in rows], ["Пропущено"] * 3)
+        self.assertTrue(rows[0].limited)
+        self.assertIn("429", rows[1].detail)
+        self.assertIn("изменилась сеть", rows[2].detail)
+        self.assertFalse(any(r.comparable for r in rows))
+        self.output.assert_called_once()
+        self.stun.assert_called_once()
 
     def test_validate_before_any_request(self) -> None:
         for media in (
