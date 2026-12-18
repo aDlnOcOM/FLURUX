@@ -128,6 +128,7 @@ def build(
             "LICENSE",
             "docs/flowseal-2.0.0-issues.ru.md",
             "docs/zapret-flurux-roadmap.ru.md",
+            "docs/zapret2-measurements.ru.md",
         )
     }
     for path in sorted((ROOT / "src").rglob("*.py")):
@@ -138,6 +139,8 @@ def build(
     for name in ("Prepare-Zapret.ps1", "zapret-files.json"):
         package_files[Path("Security") / name] = ROOT / "security" / name
     if desktop:
+        release = Path("releases") / f"v{version}.md"
+        package_files[release] = ROOT / release
         package_files.update(desktop)
     with tempfile.TemporaryDirectory() as tmp:
         pins = Path(tmp) / "release_pins.py"

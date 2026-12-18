@@ -2,11 +2,13 @@
 
 import hashlib
 import importlib.util
+import re
 import struct
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 try:
     import msilib
@@ -108,6 +110,14 @@ class InstallerTests(unittest.TestCase):
             )
             with (ROOT / "pyproject.toml").open("rb") as project:
                 version = tomllib.load(project)["project"]["version"]
+            release = f"releases/v{version}.md"
+            body = (ROOT / release).read_bytes()
+            self.assertEqual(entries[release], (len(body), hashlib.sha256(body).digest()))
+            readme = (ROOT / "README.md").read_text(encoding="utf-8")
+            for link in re.findall(r"\]\(([^)\s]+)\)", readme):
+                url = urlsplit(link)
+                if not url.scheme and not url.netloc and url.path:
+                    self.assertIn(unquote(url.path), entries)
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='ProductVersion'", 1),
                 {(version,)},
