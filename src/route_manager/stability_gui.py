@@ -174,6 +174,17 @@ class StabilityPanel(ttk.Frame):
             "Действие и результат",
         ).pack(side="left", fill="x", expand=True)
         self.reader = ttk.Frame(self)
+        tools = ttk.Frame(self.reader)
+        tools.pack(fill="x", pady=(0, 5))
+        self.snapshot = tk.StringVar()
+        self.refresh = ttk.Button(tools, text="Обновить · F5", command=self._refresh_report)
+        self.refresh.pack(side="left")
+        self.copy = ttk.Button(tools, text="Копировать отчёт", command=self._copy_report)
+        self.copy.pack(side="left", padx=6)
+        named(
+            ttk.Label(tools, textvariable=self.snapshot, width=1, style="Muted.TLabel"),
+            "Время снимка и результат копирования",
+        ).pack(side="left", fill="x", expand=True)
         self.report = named(
             tk.Text(
                 self.reader,
@@ -193,6 +204,16 @@ class StabilityPanel(ttk.Frame):
             "Длительная проверка. Подробный отчёт",
         )
         text_navigation(self.report)
+        for control in (
+            self.report,
+            self.refresh,
+            self.copy,
+            self.view,
+            self.export,
+            self.abort,
+            self.back,
+        ):
+            control.bind("<F5>", self._refresh_report)
         scroll = ttk.Scrollbar(self.reader, command=self.report.yview)
         scroll.pack(side="right", fill="y")
         self.report.configure(yscrollcommand=scroll.set)
@@ -389,9 +410,11 @@ class StabilityPanel(ttk.Frame):
         self.last_save = self.run.elapsed
 
     def save_as(self) -> None:
-        """Export a snapshot including any missing or cancelled observations."""
+        """Export the visible snapshot, or the latest state from the task list."""
         if not self.run:
             return
+        visible = bool(self.reader.winfo_manager())
+        content = self.report.get("1.0", "end-1c") if visible else self.run.report()
         path = filedialog.asksaveasfilename(
             parent=self,
             title="Сохранить отчёт",
@@ -401,7 +424,13 @@ class StabilityPanel(ttk.Frame):
         )
         if path:
             try:
-                write_report(Path(path), self.run.report())
+                if self.path and Path(path).resolve() == self.path.resolve():
+                    self._save()
+                    self._draw()
+                    return
+                write_report(Path(path), content)
+                if visible:
+                    self.snapshot.set("Копия сохранена")
             except OSError:
                 self.notice.set("Не удалось сохранить файл. Выберите другую папку.")
 
@@ -415,13 +444,31 @@ class StabilityPanel(ttk.Frame):
         else:
             self._page(self.reader)
             self._render_report()
+            self._draw()
 
-    def _render_report(self) -> None:
+    def _refresh_report(self, event: object = None) -> str:
+        if self.reader.winfo_manager() and self.monitor:
+            self._render_report(preserve=True)
+        return "break"
+
+    def _copy_report(self) -> None:
+        try:
+            self.app._copy(self.report.get("1.0", "end-1c"))
+            self.snapshot.set("Отчёт скопирован")
+        except tk.TclError:
+            self.snapshot.set("Буфер обмена недоступен")
+
+    def _render_report(self, *, preserve: bool = False) -> None:
         if self.run:
+            first = self.report.index("@0,0") if preserve else "1.0"
+            follow = preserve and self.report.yview()[0] > 0 and self.report.yview()[1] >= 1
             self.report.configure(state="normal")
             self.report.delete("1.0", "end")
             self.report.insert("1.0", self.run.report())
             self.report.configure(state="disabled")
+            self.report.yview("end" if follow else first)
+            self.refresh.configure(state="normal" if self.monitor else "disabled")
+            self.snapshot.set(f"Снимок · {clock(self.run.elapsed)} от начала")
 
     def _selected(self, event: object = None) -> None:
         selection = self.table.selection()
@@ -522,7 +569,7 @@ class StabilityPanel(ttk.Frame):
             if self.winfo_manager():
                 if self.reader.winfo_manager():
                     self._page(self.reader)
-                    self._render_report()
+                    self._render_report(preserve=True)
                 else:
                     self._page(self.live)
             app._refresh_controls()
@@ -561,7 +608,7 @@ class StabilityPanel(ttk.Frame):
         elif run.ended:
             note = "Отчёт сохранён в %LOCALAPPDATA%\\FLURUX\\stability. Для копии нажмите «Сохранить…»."
         elif self.reader.winfo_manager():
-            note = "Снимок на момент открытия. Для обновления вернитесь к задачам и снова откройте отчёт."
+            note = "Тест продолжается. F5 обновит отчёт. Копирование и сохранение используют показанный снимок."
         else:
             note = "Выберите строку для действий. Отмечайте сбои сразу. Запись сохраняется каждые 30 с."
         self.notice.set(note)
