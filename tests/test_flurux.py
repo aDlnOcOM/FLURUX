@@ -15,6 +15,7 @@ from route_manager.config import Settings, ZapretConfig, prepare_zapret, zapret_
 from route_manager.diagnostic_routes import catalogue  # noqa: E402
 from route_manager.flurux_policy import METHODS, MODE, Policy  # noqa: E402
 from route_manager.flurux_runtime import (  # noqa: E402
+    RouteChanged,
     Sites,
     check_service,
     choose,
@@ -24,6 +25,7 @@ from route_manager.flurux_runtime import (  # noqa: E402
 )
 from route_manager.flurux_selection import Reply, Trial, worker_limit  # noqa: E402
 from route_manager.probe_scope import covered_address  # noqa: E402
+from route_manager.windows import route_interface  # noqa: E402
 
 
 def settings(p: Policy) -> Settings:
@@ -311,6 +313,58 @@ class FluruxTests(TestCase):
         report.assert_called_once()
         self.assertFalse(report.call_args.args[1])
         self.assertIn("Discord 0/3", report.call_args.args[0])
+
+    def test_windows_loopback_and_change_during_final_check(self) -> None:
+        self.assertGreater(route_interface("127.0.0.1"), 0)
+        self.assertGreaterEqual(route_interface("::1"), 0)
+        cfg = prepare(Policy(method="auto"))
+        ready, report = Mock(), Mock()
+        with (
+            patch("route_manager.flurux_runtime.Benchmark") as bench,
+            patch("route_manager.flurux_runtime.covered_address", return_value=("", "192.0.2.4")),
+            patch("route_manager.flurux_runtime.route_interface", return_value=5) as route,
+            patch("route_manager.flurux_runtime.sample") as probe,
+        ):
+
+            def switch(*args: object) -> Reply:
+                if probe.call_count == 8:
+                    route.return_value = 7
+                return Reply(200, 25)
+
+            probe.side_effect = switch
+            bench.return_value.running.side_effect = self._running
+            with self.assertRaisesRegex(RouteChanged, "интерфейс"):
+                run_adaptive(cfg, threading.Event(), Mock(), Mock(), ready, report)
+        self.assertEqual(probe.call_count, 8)
+        ready.assert_not_called()
+        report.assert_not_called()
+
+    def test_watch_resets_failures_across_interfaces_and_rolls_back(self) -> None:
+        cfg = prepare(Policy(watch=True))
+        stop = threading.Event()
+        started: list[str] = []
+        report = Mock()
+
+        def ready(label: str) -> None:
+            started.append(label)
+            if len(started) == 2:
+                stop.set()
+
+        with (
+            patch("route_manager.flurux_runtime.Benchmark") as bench,
+            patch("route_manager.flurux_runtime.covered_address", return_value=("", "192.0.2.3")),
+            patch("route_manager.flurux_runtime.monotonic", side_effect=range(0, 2000, 70)),
+            patch(
+                "route_manager.flurux_runtime.route_interface", side_effect=[5] * 3 + [7] * 6 + [8]
+            ),
+            patch("route_manager.flurux_runtime.sample", return_value=Reply(0, None)) as probe,
+        ):
+            bench.return_value.running.side_effect = self._running
+            run_adaptive(cfg, stop, Mock(), Mock(), ready, report)
+        self.assertEqual(probe.call_count, 3)
+        self.assertEqual(started, [METHODS["disorder"]] * 2)
+        self.assertFalse(report.call_args.args[1])
+        self.assertIn("прежний", report.call_args.args[0])
 
     def test_watch_tolerates_single_failure_and_switches_after_two(self) -> None:
         stop = threading.Event()

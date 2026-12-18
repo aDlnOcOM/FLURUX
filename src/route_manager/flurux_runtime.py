@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import monotonic
 
 from route_manager.benchmark import Benchmark
@@ -14,6 +14,7 @@ from route_manager.diagnostics import cancelled, http_sample
 from route_manager.flurux_policy import METHODS, MODE
 from route_manager.flurux_selection import Reply, Trial, site_name, worker_limit
 from route_manager.probe_scope import covered_address
+from route_manager.windows import route_interface
 
 type Report = Callable[[str], None]
 type Outcome = Callable[[str, bool], None]
@@ -27,7 +28,7 @@ def check_service(url: str, settings: Settings, stop: threading.Event) -> str:
         raise InterruptedError("Проверка остановлена.")
     if settings.flow_profile != MODE:
         raise ValueError("Профиль Zapret-FLURUX не активен.")
-    reason, address = covered_address(url, settings, pin=True)
+    reason, address = covered_address(url, settings, pin=True, stop=stop)
     if reason:
         return "Проверка пропущена · " + reason
     if stop.is_set():
@@ -63,6 +64,10 @@ def sample(host: str, address: str, family: str, stop: threading.Event) -> Reply
     return Reply(code, ms, detail)
 
 
+class RouteChanged(OSError):
+    """The current round no longer uses the original Windows interfaces."""
+
+
 @dataclass(slots=True)
 class Sites:
     """Keep the same allowed addresses and rate limits for an entire comparison."""
@@ -71,10 +76,21 @@ class Sites:
     family: str
     workers: int
     unavailable: dict[str, str]
+    interfaces: dict[str, int] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.interfaces = {host: route_interface(ip) for host, ip in self.addresses.items()}
+
+    def _check_routes(self) -> None:
+        if any(route_interface(ip) != self.interfaces[host] for host, ip in self.addresses.items()):
+            raise RouteChanged(
+                "Сетевой интерфейс изменился. Замеры сброшены. Повторите подключение."
+            )
 
     def measure(self, stop: threading.Event) -> dict[str, Reply]:
         """Join every probe before the engine can change, including during cancellation."""
         cancelled(stop)
+        self._check_routes()
         targets = [host for host in self.addresses if host not in self.unavailable]
 
         def run(host: str) -> Reply:
@@ -87,6 +103,7 @@ class Sites:
         else:
             results = {host: run(host) for host in targets}
         cancelled(stop)
+        self._check_routes()
         for host, reason in self.unavailable.items():
             results[host] = Reply(0, None, reason)
         for host, reply in results.items():
@@ -114,7 +131,9 @@ def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Site
     for host in hosts:
         cancelled(stop)
         try:
-            reason, address = covered_address(f"https://{host}/", settings, pin=True)
+            reason, address = covered_address(f"https://{host}/", settings, pin=True, stop=stop)
+        except InterruptedError:
+            raise
         except OSError:
             reason, address = "Ошибка DNS", ""
         if reason or not address:
@@ -192,18 +211,25 @@ def _watch(
     """Wait for two consecutive failures on the same site, ignoring skipped probes."""
     p = cfg.adaptive
     assert p is not None
-    failed: set[str] = set()
+    failed: dict[str, int] = {}
     deadline = monotonic() + int(p.interval)
     while not stop.wait(0.25):
         alive()
         if not p.watch or monotonic() < deadline:
             continue
         current = resolve_sites(cfg, stop, log)
-        answers = current.measure(stop)
+        try:
+            answers = current.measure(stop)
+        except RouteChanged:
+            failed.clear()
+            log("Сетевой интерфейс изменился во время контроля. Счётчики сбоев сброшены.")
+            deadline = monotonic() + int(p.interval)
+            continue
         alive()
         errors = {host for host, reply in answers.items() if not reply.ok}
-        repeated = failed.intersection(errors - current.unavailable.keys())
-        failed = errors - current.unavailable.keys()
+        previous = failed
+        failed = {host: current.interfaces[host] for host in errors - current.unavailable.keys()}
+        repeated = {host for host, index in failed.items() if previous.get(host) == index}
         for host in sorted(failed):
             attempt = 2 if host in repeated else 1
             log(f"{site_name(host)} · {answers[host].description} · сбой HTTPS {attempt} из 2")
@@ -240,17 +266,29 @@ def run_adaptive(
             if not sites.addresses:
                 raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
         while not stop.is_set():
-            trial = (
-                choose(bench, cfg, sites, stop, log, method if method != "auto" else "")
-                if sites and not rollback
-                else None
-            )
+            trial = None
+            if sites and not rollback:
+                try:
+                    trial = choose(bench, cfg, sites, stop, log, method if method != "auto" else "")
+                except RouteChanged:
+                    if method == "auto":
+                        raise
+                    log("Сетевой интерфейс изменился при подборе. Возвращаем прежний метод.")
             selected = trial.method if trial else method
             with bench.running(replace(cfg, strategy=p.code(selected)), stop) as alive:
                 report = ""
                 complete = False
                 if sites and trial:
-                    answers = sites.measure(stop)
+                    try:
+                        answers = sites.measure(stop)
+                    except RouteChanged:
+                        if method == "auto":
+                            raise
+                        log(
+                            "Сетевой интерфейс изменился при перепроверке. Возвращаем прежний метод."
+                        )
+                        rollback = True
+                        continue
                     alive()
                     passed = {host for host, reply in answers.items() if reply.ok}
                     if not passed and method == "auto":

@@ -1,6 +1,8 @@
 import ctypes as ct
 import msvcrt
 import os
+import socket
+import struct
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +13,30 @@ from time import monotonic, sleep
 KERNEL = ct.WinDLL("kernel32", use_last_error=True)
 SHELL = ct.WinDLL("shell32", use_last_error=True)
 OLE = ct.WinDLL("ole32", use_last_error=True)
+IPHLPAPI = ct.WinDLL("iphlpapi", use_last_error=True)
+IPHLPAPI.GetBestInterfaceEx.argtypes = (ct.c_void_p, ct.POINTER(wt.DWORD))
+IPHLPAPI.GetBestInterfaceEx.restype = wt.DWORD
 WAIT_TIMEOUT = 258
+
+
+def route_interface(address: str) -> int:
+    """Get the Windows interface index for a numeric destination without sending traffic.
+
+    Returns:
+        The selected interface index, or zero when no route is available.
+    """
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    packed = socket.inet_pton(family, address)
+    raw = (
+        struct.pack("=HHI16sI", family, 0, 0, packed, 0)
+        if family == socket.AF_INET6
+        else struct.pack("=HH4s8x", family, 0, packed)
+    )
+    destination = ct.create_string_buffer(raw)
+    index = wt.DWORD()
+    if IPHLPAPI.GetBestInterfaceEx(destination, ct.byref(index)):
+        return 0
+    return index.value
 
 
 class BasicLimits(ct.Structure):
