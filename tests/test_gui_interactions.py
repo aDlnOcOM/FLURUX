@@ -118,6 +118,40 @@ class DesktopTests(unittest.TestCase):
         self.click_top_tab(LABEL)
         self.click_top_tab("Справка")
 
+    def test_load_panel_collects_phase_events_limits_history_and_resets(self) -> None:
+        from route_manager.engine_metrics import EngineReading
+        from route_manager.runtime import Update
+
+        self.root.geometry("800x590")
+        self.app.show_full_tab("flurux")
+        panel = self.app.flurux.engine
+        self.app.flurux.pages.select(panel)
+        self.root.update()
+        self.assertTrue(panel.copy.instate(["disabled"]))
+        for i in range(36):
+            reading = EngineReading("Перекрытие", i % 2 == 0, 1330, 21.1, 16384, i)
+            self.app.events.put(Update.performance(reading))
+        self.pump(lambda: len(panel.reports) == 32)
+        self.root.update()
+        ids = panel.table.get_children()
+        self.assertEqual(len(ids), 32)
+        self.assertEqual(panel.table.item(ids[0], "values")[1], "Пуск")
+        self.assertIn("чтений 35", panel.detail.get())
+        panel.table.selection_set(ids[0])
+        self.pump(lambda: "чтений 4" in panel.detail.get())
+        with patch.object(self.app, "_copy") as copy:
+            panel.copy.invoke()
+            summary = copy.call_args.args[0]
+            self.assertEqual(len(summary.splitlines()), 32)
+            self.assertIn("16.0 МиБ", summary)
+        for widget in panel.winfo_children():
+            self.assertLessEqual(widget.winfo_y() + widget.winfo_height(), panel.winfo_height() + 1)
+            self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), panel.winfo_width() + 1)
+        panel.reset()
+        self.root.update()
+        self.assertFalse(panel.table.get_children())
+        self.assertTrue(panel.copy.instate(["disabled"]))
+
     def test_method_memory_and_monitor_controls_use_the_active_profile(self) -> None:
         from route_manager.config import Settings
         from route_manager.flurux_memory import SelectionMemory

@@ -1,6 +1,7 @@
 """Dedicated Windows controls for the pinned Zapret-FLURUX engine."""
 
 import tkinter as tk
+from collections.abc import Callable
 from functools import partial
 from tkinter import ttk
 from typing import TYPE_CHECKING
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING
 from route_manager import flowseal_install as packages
 from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
+from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import FILENAME, SelectionMemory
 from route_manager.flurux_policy import (
     CHOICES,
@@ -23,6 +25,80 @@ from route_manager.zapret_presets import FAMILIES
 
 if TYPE_CHECKING:
     from route_manager.zapret_gui import ZapretPanel
+
+
+class EnginePanel(ttk.Frame):
+    """Display the latest phase measurements without polling the engine or writing files."""
+
+    def __init__(self, parent: ttk.Notebook, copy: Callable[[str], None]) -> None:
+        super().__init__(parent, padding=(5, 6))
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        self.reports: list[str] = []
+        bar = ttk.Frame(self)
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(bar, text="WINWS2  /  РЕСУРСЫ", style="Kicker.TLabel").pack(side="left")
+        self.copy = ttk.Button(
+            bar, text="Копировать", state="disabled", command=lambda: copy("\n".join(self.reports))
+        )
+        self.copy.pack(side="right")
+        cols = ("Метод", "Этап", "Время, с", "CPU, мс", "Пик, МиБ")
+        self.table = named(
+            ttk.Treeview(self, columns=cols, show="headings", selectmode="browse", height=4),
+            "Нагрузка движка Zapret-FLURUX",
+        )
+        for col, width in zip(cols, (105, 60, 69, 71, 74), strict=True):
+            self.table.column(col, width=width, minwidth=50)
+            self.table.heading(col, text=col, anchor="w")
+        self.table.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.table.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        self.table.configure(yscrollcommand=scroll.set)
+        self.detail = tk.StringVar()
+        label = named(
+            ttk.Label(self, textvariable=self.detail, style="Muted.TLabel", wraplength=380),
+            "Показатели процесса",
+        )
+        label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        label.bind("<Configure>", lambda e: label.configure(wraplength=max(120, e.width - 5)))
+        self.table.bind("<<TreeviewSelect>>", self._selected)
+        self.reset()
+
+    def reset(self) -> None:
+        """Clear the preceding session, including any partial data."""
+        self.table.delete(*self.table.get_children())
+        self.reports.clear()
+        self.copy.state(["disabled"])
+        self.detail.set(
+            "Запустите Zapret-FLURUX. Пуск включает проверку базы и ожидание готовности. Показатели работы появятся после остановки или смены метода."
+        )
+
+    def record(self, sample: EngineReading) -> None:
+        """Append one phase, bounding both the widget and its clipboard history."""
+        if len(self.reports) == 32:
+            self.table.delete(self.table.get_children()[0])
+            self.reports.pop(0)
+        self.reports.append(sample.summary())
+        item = self.table.insert(
+            "",
+            "end",
+            values=(
+                sample.method,
+                sample.phase,
+                f"{sample.elapsed_ms / 1000:.2f}",
+                f"{sample.cpu_ms:.1f}",
+                f"{sample.peak_kib / 1024:.1f}",
+            ),
+        )
+        self.table.selection_set(item)
+        self.table.see(item)
+        self.copy.state(["!disabled"])
+        self._selected()
+
+    def _selected(self, event: object = None) -> None:
+        selection = self.table.selection()
+        if selection:
+            self.detail.set(self.reports[self.table.index(selection[0])])
 
 
 class FluruxPanel(ttk.Frame):
@@ -77,6 +153,8 @@ class FluruxPanel(ttk.Frame):
         for page, title in ((rules, "Правила"), (limits, "Порты и лимиты"), (health, "Автоподбор")):
             self.pages.add(page, text=title)
             page.columnconfigure(1, weight=1)
+        self.engine = EnginePanel(self.pages, lambda text: self.app._copy(text))
+        self.pages.add(self.engine, text="Нагрузка")
 
         def field(
             page: ttk.Frame, row: int, label: str, var: tk.StringVar, choices: tuple[str, ...] = ()

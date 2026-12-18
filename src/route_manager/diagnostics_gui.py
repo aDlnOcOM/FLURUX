@@ -17,6 +17,7 @@ from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
 from route_manager.diagnostic_routes import Case, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
+from route_manager.runtime import Update
 from route_manager.task_checks import comparison_summary
 from route_manager.task_policy import TASK_MODE
 from route_manager.theme import PANEL, NeonFrame
@@ -289,6 +290,10 @@ class DiagnosticsPanel(ttk.Frame):
         self.cancel.clear()
         self.busy = True
         self.uses_active = scope in ("active", "tasks_live")
+        if not self.uses_active and any(
+            case.base and case.base.flow_profile == flurux_policy.MODE for case in cases
+        ):
+            app.flurux.engine.reset()
         self.active_advanced = self.uses_active and cases[0].profile is not None
         app.advanced.diagnosing = True
         app._refresh_controls()
@@ -313,6 +318,7 @@ class DiagnosticsPanel(ttk.Frame):
             with ExitStack() as stack:
                 bench = Benchmark(stack) if scope in ("all", "zapret", "flow") else None
                 adaptive = Benchmark(stack)
+                adaptive.metrics = lambda reading: self.app.events.put(Update.performance(reading))
                 for i, case in enumerate(cases):
                     if self.cancel.is_set():
                         break

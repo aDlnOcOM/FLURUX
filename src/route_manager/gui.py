@@ -915,6 +915,8 @@ class App:
             )
         self._log("app", f"Выбран режим {MODES[settings.mode]}.")
         self.running_settings = settings
+        if zapret and zapret.adaptive:
+            self.flurux.engine.reset()
         self.session = Session(self.data, self.entry, self.events)
         self.session.exits = exits
         self.session.cover_engine = "tor" if tor else "zapret"
@@ -1096,6 +1098,10 @@ class App:
                 break
             if event.kind.startswith("component-"):
                 self.zapret.update_job(event)
+            elif event.kind == "performance" and event.measurement is not None:
+                self.flurux.engine.record(event.measurement)
+                self._log(event.engine, event.message)
+                continue
             elif event.kind == "progress":
                 if not self.download_stop.is_set():
                     self.status["tor"].configure(text=event.message)
