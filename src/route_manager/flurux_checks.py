@@ -376,34 +376,62 @@ def _measure(
     return Reading(name, FAMILIES[cfg.ip_family], "Сбой", "—", detail)
 
 
+def _tasks(policy: Policy, options: Checks) -> list[tuple[str, str | None, dict[str, bool]]]:
+    tasks: list[tuple[str, str | None, dict[str, bool]]] = []
+    hosts = _websites(policy) if options.web or options.quic else {}
+    for host, name in hosts.items():
+        url = f"https://{host}/"
+        if options.web:
+            tasks.append((f"Сайт · {name}", url, {}))
+        if options.quic:
+            tasks.append((f"HTTP/3 · {name}", url, {"quic": True}))
+    if options.voice:
+        tasks.append(("Голос · STUN", "", {}))
+    if options.video and policy.youtube:
+        tasks.append(("Видео · превью", TaskChecks().image, {"image": True}))
+    if options.video:
+        links = options.segments()
+        for i, url in enumerate(links, 1):
+            tasks.append((f"Видео · сегмент {i}/{len(links)}", url, {"media": True}))
+        if not links:
+            tasks.append(("Видео · сегменты", None, {}))
+    return tasks
+
+
+def _families(options: Checks) -> tuple[str, ...]:
+    return ("ipv4", "ipv6") if options.family == "split" else (options.family,)
+
+
+def check_labels(policy: Policy, options: Checks) -> tuple[str, ...]:
+    """Describe upcoming result rows without resolving hosts or exposing private URLs."""
+    tasks = _tasks(policy, options)
+    return tuple(
+        name if family == "both" else f"{name} · {FAMILIES[family]}"
+        for family in _families(options)
+        for name, _, _ in tasks
+    )
+
+
 def service_checks(cfg: Settings, options: Checks, stop: threading.Event) -> Iterator[Reading]:
     """Yield independent observations for this active profile without changing routes."""
-    policy = options.validate(cfg)
-    hosts = _websites(policy) if options.web or options.quic else {}
-    families = ("ipv4", "ipv6") if options.family == "split" else (options.family,)
+    tasks = _tasks(options.validate(cfg), options)
     deadline = monotonic() + 60
     cache = ProbeCache()
     limited: set[str] = set()
-    for family in families:
+    for family in _families(options):
         cancelled(stop)
         snapshot = replace(cfg, ip_family=family)
-        tasks: list[tuple[str, str, dict[str, bool]]] = []
-        for host, name in hosts.items():
-            url = f"https://{host}/"
-            if options.web:
-                tasks.append((f"Сайт · {name}", url, {}))
-            if options.quic:
-                tasks.append((f"HTTP/3 · {name}", url, {"quic": True}))
-        if options.voice:
-            tasks.append(("Голос · STUN", "", {}))
-        if options.video and policy.youtube:
-            tasks.append(("Видео · превью", TaskChecks().image, {"image": True}))
-        if options.video:
-            links = options.segments()
-            for i, url in enumerate(links, 1):
-                tasks.append((f"Видео · сегмент {i}/{len(links)}", url, {"media": True}))
         for name, url, flags in tasks:
             cancelled(stop)
+            if url is None:
+                yield Reading(
+                    name,
+                    FAMILIES[family],
+                    "Не измерено",
+                    "—",
+                    "Для проверки передачи видео укажите от 2 до 6 ссылок на сегменты.",
+                )
+                continue
             if monotonic() >= deadline:
                 yield Reading(
                     name, FAMILIES[family], "Пропущено", "—", "Исчерпан минутный бюджет проверок."
@@ -424,12 +452,3 @@ def service_checks(cfg: Settings, options: Checks, stop: threading.Event) -> Ite
             if result.limited:
                 limited.add(host)
             yield result
-        if options.video and not options.media.strip():
-            cancelled(stop)
-            yield Reading(
-                "Видео · сегменты",
-                FAMILIES[family],
-                "Не измерено",
-                "—",
-                "Для проверки передачи видео укажите от 2 до 6 ссылок на сегменты.",
-            )

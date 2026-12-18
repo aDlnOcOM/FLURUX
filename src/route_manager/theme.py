@@ -154,6 +154,30 @@ def apply_style(root: tk.Tk) -> None:
         )
     s.configure("TCheckbutton", indicatorbackground=INPUT, indicatorforeground=ACCENT, padding=3)
     s.configure("Simple.TCheckbutton", background=PANEL)
+    s.configure(
+        "Checks.Horizontal.TProgressbar",
+        background=ACCENT,
+        troughcolor=INPUT,
+        bordercolor=INPUT,
+        lightcolor=ACCENT,
+        darkcolor=ACCENT,
+        thickness=7,
+    )
+    s.configure(
+        "Country.TRadiobutton",
+        background=INPUT,
+        foreground=TEXT,
+        font=("Segoe UI", 9),
+        padding=(5, 5),
+        indicatorbackground=PANEL,
+    )
+    s.map(
+        "Country.TRadiobutton",
+        background=[("selected", GOLD_DARK), ("active", "#373736")],
+        foreground=[("selected", ACCENT)],
+        indicatorbackground=[("selected", ACCENT)],
+        indicatorforeground=[("selected", INK)],
+    )
     s.map(
         "TCheckbutton",
         background=[("active", GOLD_DARK)],

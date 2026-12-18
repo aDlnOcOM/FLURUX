@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager.config import Settings  # noqa: E402
-from route_manager.flurux_checks import Checks, Reading, service_checks, voice_port  # noqa: E402
+from route_manager.flurux_checks import Checks, Reading, check_labels, service_checks, voice_port  # noqa: E402
 from route_manager.flurux_comparison import compare, comparison_summary  # noqa: E402
 from route_manager.flurux_policy import MODE, Policy  # noqa: E402
 
@@ -84,6 +84,22 @@ class ServiceTests(TestCase):
     def read(self, options: Checks, cfg: Settings | None = None) -> list[Reading]:
         """Run one frozen snapshot and collect its rows."""
         return list(service_checks(cfg or settings(), options, self.stop))
+
+    def test_progress_lists_real_rows_without_exposing_targets_or_making_requests(self) -> None:
+        for media in ("", LINKS):
+            options = Checks(video=True, media=media, voice=True, quic=True, family="split")
+            self.output.reset_mock()
+            self.stun.reset_mock()
+            self.dns.reset_mock()
+            labels = check_labels(options.validate(settings()), options)
+            self.output.assert_not_called()
+            self.stun.assert_not_called()
+            self.dns.assert_not_called()
+            self.assertNotIn("private", str(labels))
+            self.assertNotIn("googlevideo", str(labels))
+            self.assertNotIn(options.udp, str(labels))
+            rows = self.read(options)
+            self.assertEqual(labels, tuple(f"{r.name} · {r.family}" for r in rows))
 
     def test_family_pinning_same_destinations_no_proxy_or_redirects(self) -> None:
         self.output.side_effect = [

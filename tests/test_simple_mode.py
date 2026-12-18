@@ -286,6 +286,33 @@ class SimpleDesktopTests(TestCase):
         self.assertTrue(p.quick.winfo_ismapped())
         self.assertEqual(p.options().services, "youtube")
 
+    def test_country_shortcuts_and_search_do_not_connect(self) -> None:
+        p = self.panel
+        self.assertTrue(p.countries.winfo_ismapped())
+        self.assertFalse(p.browser.winfo_ismapped())
+        self.assertFalse(p.exit_actions.winfo_ismapped())
+        for code, button in p.shortcuts.items():
+            self.assertTrue(button.winfo_ismapped())
+            self.assertLessEqual(button.winfo_x() + button.winfo_width(), p.countries.winfo_width())
+            button.invoke()
+            self.root.update()
+            self.assertTrue(button.instate(["selected"]))
+            self.assertEqual(load_settings(self.app.settings_path).exit_country, code)
+        p.region.set("ислан")
+        p.save_country()
+        self.assertEqual(p.region.get(), "Исландия")
+        self.assertEqual(self.app.exit_country, "IS")
+        p.region.set("гви")
+        p.save_country()
+        self.assertTrue(p.message.get())
+        self.assertEqual(load_settings(self.app.settings_path).exit_country, "IS")
+        p.region.set("Франция")
+        p.picker.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(self.app.exit_country, "FR")
+        self.assertFalse(self.app.pending)
+        self.assertIsNone(self.app.session)
+
     def test_tor_rotation_and_live_switch_preserve_profile(self) -> None:
         app = self.app
         p = self.panel
@@ -311,6 +338,10 @@ class SimpleDesktopTests(TestCase):
         app.events.put(Update("tor", "status", "Подключён", True))
         app._poll()
         self.assertIn("192.0.2.5", p.current.get())
+        self.root.update()
+        self.assertTrue(p.browser.winfo_ismapped())
+        self.assertTrue(p.exit_actions.winfo_ismapped())
+        self.assertFalse(p.countries.winfo_ismapped())
         self.assertFalse(p.rotate.instate(["disabled"]))
         p.same.invoke()
         self.assertEqual(session.exits.pending(), "DE")

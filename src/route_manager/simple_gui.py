@@ -141,7 +141,8 @@ class SimplePanel(ttk.Notebook):
         hero.rowconfigure(0, weight=1)
         text = ttk.Frame(hero, style="Hero.TFrame", padding=(18, 5))
         text.grid(row=0, column=0, sticky="ew")
-        ttk.Label(text, text="СОСТОЯНИЕ ПОДКЛЮЧЕНИЯ", style="Kicker.TLabel").pack(anchor="w")
+        self.route_label = ttk.Label(text, style="Kicker.TLabel")
+        self.route_label.pack(anchor="w")
         named(
             ttk.Label(text, textvariable=self.state_text, style="HeroTitle.TLabel"),
             "Состояние подключения",
@@ -154,7 +155,6 @@ class SimplePanel(ttk.Notebook):
         self.browser = ttk.Button(
             bar, text="Открыть Edge", command=lambda: self.app.open_edge(simple=True)
         )
-        self.browser.pack(side="left", padx=7)
         art = self.app.motion.canvas(hero)
         art.grid(row=0, column=1, sticky="nsew")
 
@@ -175,19 +175,33 @@ class SimplePanel(ttk.Notebook):
         )
         self.picker.configure(state="normal", postcommand=self._filter, height=12)
         self.picker.bind("<FocusIn>", lambda _: self.picker.selection_range(0, "end"))
+        self.picker.bind("<<ComboboxSelected>>", lambda _: self.save_country())
         self.picker.bind(
             "<Return>", lambda _: self.change_ip() if self.app.tor_ready else self.save_country()
         )
         self._paragraph(self.exit_frame, self.current, "CardMuted.TLabel")
-        actions = ttk.Frame(self.exit_frame, style="Card.TFrame")
-        actions.pack(anchor="w", pady=(8, 0))
-        self.rotate = ttk.Button(actions, text="Сменить IP", command=self.change_ip)
+        self.countries = ttk.Frame(self.exit_frame, style="Card.TFrame")
+        self.shortcuts: dict[str, ttk.Radiobutton] = {}
+        for col, code in enumerate(("", "US", "DE", "NL")):
+            choice = ttk.Radiobutton(
+                self.countries,
+                text=REGIONS[code] if code else "Авто",
+                variable=self.region,
+                value=REGIONS[code],
+                command=self.save_country,
+                style="Country.TRadiobutton",
+            )
+            self.countries.columnconfigure(col, weight=1)
+            choice.grid(row=0, column=col, sticky="ew", padx=(5 if col else 0, 0))
+            self.shortcuts[code] = choice
+        self.exit_actions = ttk.Frame(self.exit_frame, style="Card.TFrame")
+        self.rotate = ttk.Button(self.exit_actions, text="Сменить IP", command=self.change_ip)
         self.rotate.pack(side="left")
         self.same = ttk.Button(
-            actions, text="Другой IP здесь", command=lambda: self.change_ip(same=True)
+            self.exit_actions, text="Другой IP здесь", command=lambda: self.change_ip(same=True)
         )
         self.same.pack(side="left", padx=(5, 0))
-        self.check = ttk.Button(actions, text="Проверить IP", command=self.probe)
+        self.check = ttk.Button(self.exit_actions, text="Проверить IP", command=self.probe)
         self.check.pack(side="left", padx=(5, 0))
 
         right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
@@ -398,30 +412,43 @@ class SimplePanel(ttk.Notebook):
             self.message.set(str(exc))
         self.refresh()
 
+    def _matches(self) -> tuple[str, ...]:
+        query = self.region.get().strip().casefold()
+        return tuple(
+            code
+            for code, name in REGIONS.items()
+            if query in name.casefold() or query == code.lower()
+        )
+
     def _filter(self) -> None:
         query = self.region.get().strip().casefold()
-        names = tuple(REGIONS.values())
-        if query and not any(query == label.casefold() for label in names):
-            names = tuple(
-                name
-                for code, name in REGIONS.items()
-                if query in name.casefold() or query == code.lower()
-            )
-        self.picker.configure(values=names)
+        full = (
+            not query
+            or query == "авто"
+            or any(query == name.casefold() for name in REGIONS.values())
+        )
+        codes = tuple(REGIONS) if full else self._matches()
+        self.picker.configure(values=tuple(REGIONS[code] for code in codes))
 
     def _region(self) -> str:
-        value = country(self.region.get())
+        try:
+            value = country(self.region.get())
+        except ValueError:
+            matches = self._matches()
+            if len(matches) == 1 and len(self.region.get().strip()) >= 3:
+                return matches[0]
+            raise
         if value not in REGIONS:
             raise ValueError("Выберите страну в списке или укажите её код, например DE.")
         return value
 
     def save_country(self) -> None:
         """Store a country without rotating any running connection."""
-        if self.app.pending:
+        if self.app.pending or self.app.downloading or self.request:
             return
         try:
             self.app.apply_exit(self._region(), True)
-            self.message.set("Страна сохранена для следующего подключения.")
+            self.message.set("")
         except (OSError, ValueError) as exc:
             self.message.set(str(exc))
 
@@ -661,7 +688,9 @@ class SimplePanel(ttk.Notebook):
         tor = mode != "zapret"
         state = "Отключено"
         detail = (
-            "Выберите страну или оставьте автоматический подбор."
+            "Новый IP будет только в отдельном окне Edge."
+            if mode == "tor"
+            else "Новый IP — в отдельном окне Edge. Выберите сервисы для обычных приложений."
             if tor
             else "Выберите сервисы и профиль Zapret-FLURUX."
         )
@@ -710,6 +739,13 @@ class SimplePanel(ttk.Notebook):
             detail = "Дождитесь завершения операции в полном режиме."
         elif app.overview.get() == "Ошибка маршрута":
             state, detail = "Нет связи", "Проверьте подключение к интернету или измените параметры."
+        self.route_label.configure(
+            text={
+                "tor": "TOR  /  БРАУЗЕР",
+                "zapret": "ZAPRET  /  ПРИЛОЖЕНИЯ",
+                "both": "TOR + ZAPRET  /  БРАУЗЕР И ПРИЛОЖЕНИЯ",
+            }.get(mode, "СОСТОЯНИЕ ПОДКЛЮЧЕНИЯ")
+        )
         self.state_text.set(state)
         self.summary.set(detail)
         busy = bool(app.closing or app.zapret.busy or app.advanced.busy or app.diagnostics.busy)
@@ -751,13 +787,26 @@ class SimplePanel(ttk.Notebook):
                 "Для смены IP в отдельном окне Edge добавьте Tor."
             )
         self._connection_cards(tor, active, bool(stopping))
-        if tor and not self.browser.winfo_manager():
-            self.browser.pack(side="left", padx=7)
-        elif not tor:
+        if tor and app.tor_ready and not stopping and not app.closing:
+            if not self.browser.winfo_manager():
+                self.browser.pack(side="left", padx=7)
+            self.browser.state(["!disabled"])
+        else:
             self.browser.pack_forget()
-        self.browser.configure(state="normal" if app.tor_ready else "disabled")
-        exits = app.session.exits if live and app.tor_ready and app.session else None
+            self.browser.state(["disabled"])
+        exits = (
+            app.session.exits if live and app.tor_ready and app.session and not stopping else None
+        )
         current = exits.current if exits else None
+        if active:
+            self.countries.pack_forget()
+        elif not self.countries.winfo_manager():
+            self.countries.pack(fill="x", pady=(8, 0))
+        if current and tor:
+            if not self.exit_actions.winfo_manager():
+                self.exit_actions.pack(anchor="w", pady=(8, 0))
+        else:
+            self.exit_actions.pack_forget()
         self.current.set(
             (
                 REGIONS.get(current.country, current.country)
@@ -768,7 +817,7 @@ class SimplePanel(ttk.Notebook):
             if current
             else "IP появится после проверки выхода Tor."
             if active
-            else "Введите страну или её код, например DE."
+            else "Введите название или код страны, например DE."
         )
         can_change = bool(current and not busy and not app.check_running)
         self.picker.configure(state="normal" if not active or can_change else "disabled")

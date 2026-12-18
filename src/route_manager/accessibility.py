@@ -51,6 +51,8 @@ _client = 0xFFFFFFFC
 _roles = {
     "TButton": 43,
     "TCheckbutton": 44,
+    "TRadiobutton": 45,
+    "TProgressbar": 48,
     "TEntry": 42,
     "TCombobox": 46,
     "TNotebook": 60,
@@ -114,7 +116,9 @@ class AccessibleControls:
         kind = widget.winfo_class()
         name = _names.get(widget, "")
         value = ""
-        state = 0 if isinstance(widget, ttk.Label) else 0x100000  # STATE_SYSTEM_FOCUSABLE
+        state = (
+            0 if isinstance(widget, (ttk.Label, ttk.Progressbar)) else 0x100000
+        )  # STATE_SYSTEM_FOCUSABLE
         if isinstance(widget, ttk.Widget):
             if widget.instate(["disabled"]):
                 state |= 1
@@ -122,12 +126,18 @@ class AccessibleControls:
                 state |= 4
             if widget.instate(["readonly"]):
                 state |= 0x40
-        if isinstance(widget, (ttk.Label, ttk.Checkbutton, ttk.Button)):
+        if isinstance(widget, (ttk.Label, ttk.Checkbutton, ttk.Radiobutton, ttk.Button)):
             if name and isinstance(widget, ttk.Label) and widget.cget("textvariable"):
                 value = str(widget.getvar(str(widget.cget("textvariable"))))
             name = name or str(widget.cget("text"))
-            if isinstance(widget, ttk.Checkbutton) and widget.instate(["selected"]):
+            if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton)) and widget.instate(
+                ["selected"]
+            ):
                 state |= 0x10
+        elif isinstance(widget, ttk.Progressbar) and str(widget.cget("mode")) == "determinate":
+            maximum = float(widget.cget("maximum"))
+            if maximum > 0:
+                value = f"{float(widget.cget('value')) / maximum:.0%}"
         elif isinstance(widget, ttk.Entry):
             if widget.cget("show"):
                 state |= 0x20000000  # STATE_SYSTEM_PROTECTED; never fetch password text.

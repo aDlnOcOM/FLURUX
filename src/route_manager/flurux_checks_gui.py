@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from route_manager.accessibility import named
 from route_manager.config import Settings
 from route_manager.diagnostics import DEFAULT_UDP
-from route_manager.flurux_checks import FAMILIES, Checks, Reading, service_checks
+from route_manager.flurux_checks import FAMILIES, Checks, Reading, check_labels, service_checks
 from route_manager.flurux_comparison import Comparison, compare, comparison_summary
 from route_manager.flurux_policy import MODE, Policy
 from route_manager.theme import ACCENT, DANGER, HERO, PANEL, NeonFrame
@@ -36,6 +36,8 @@ class ServicePanel(ttk.Frame):
         self.reference_time = ""
         self.finished = ""
         self.differences: list[Comparison] = []
+        self.steps: tuple[str, ...] = ()
+        self.copy_timer: str | None = None
         self.media = tk.StringVar()
         self.udp = tk.StringVar(value=DEFAULT_UDP)
         self.family = tk.StringVar()
@@ -54,10 +56,7 @@ class ServicePanel(ttk.Frame):
         )
         self.go = ttk.Button(top, text="Проверить", style="Primary.TButton", command=self.start)
         self.go.pack(side="right")
-        self.abort = ttk.Button(
-            top, text="Отменить", command=app.diagnostics.cancel.set, state="disabled"
-        )
-        self.abort.pack(side="right", padx=6)
+        self.abort = ttk.Button(top, text="Отменить", command=self._cancel)
 
         form = NeonFrame(self, surface=PANEL, gold=False, cut=12)
         form.grid(row=1, column=0, sticky="ew")
@@ -85,17 +84,15 @@ class ServicePanel(ttk.Frame):
         )
         self.pick.pack(side="right")
         ttk.Label(fields, text="Версия IP", style="CardMuted.TLabel").pack(side="right", padx=7)
-        ttk.Label(body, text="Сегменты", style="Card.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 10)
-        )
+        self.link_label = ttk.Label(body, text="Сегменты", style="Card.TLabel")
+        self.link_label.grid(row=1, column=0, sticky="w", padx=(0, 10))
         self.links = named(
             ttk.Entry(body, textvariable=self.media, show="•", width=20, exportselection=False),
             "От двух до шести HTTPS-ссылок на сегменты через пробел",
         )
         self.links.grid(row=1, column=1, sticky="ew", pady=2)
-        ttk.Label(body, text="Сервер STUN", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 10)
-        )
+        self.server_label = ttk.Label(body, text="Сервер STUN", style="Card.TLabel")
+        self.server_label.grid(row=2, column=0, sticky="w", padx=(0, 10))
         self.server = named(ttk.Entry(body, textvariable=self.udp, width=20), "Сервер STUN и порт")
         self.server.grid(row=2, column=1, sticky="ew", pady=2)
         self.hint = ttk.Label(body, style="CardMuted.TLabel", wraplength=690, justify="left")
@@ -107,9 +104,18 @@ class ServicePanel(ttk.Frame):
         bar = ttk.Frame(self)
         bar.grid(row=2, column=0, sticky="ew", pady=5)
         bar.columnconfigure(0, weight=1)
-        ttk.Label(bar, textvariable=self.summary, style="Meta.TLabel", width=1).grid(
-            row=0, column=0, sticky="ew"
+        named(
+            ttk.Label(bar, textvariable=self.summary, style="Meta.TLabel", width=1),
+            "Ход и итог проверки",
+        ).grid(row=0, column=0, sticky="ew")
+        self.progress = named(
+            ttk.Progressbar(
+                bar, style="Checks.Horizontal.TProgressbar", mode="determinate", length=195
+            ),
+            "Выполнено проверок",
         )
+        self.progress.grid(row=0, column=1, columnspan=3, sticky="ew", pady=11)
+        self.progress.grid_remove()
         self.pin = ttk.Button(bar, text="Закрепить A", command=self._pin, state="disabled")
         self.pin.grid(row=0, column=1)
         self.toggle = ttk.Button(bar, text="Сравнить A/B", command=self._toggle, state="disabled")
@@ -132,6 +138,7 @@ class ServicePanel(ttk.Frame):
         scroll.grid(row=0, column=1, sticky="ns")
         self.table.configure(yscrollcommand=scroll.set)
         self.table.bind("<<TreeviewSelect>>", self._select)
+        self.table.bind("<<Copy>>", self._copy)
         footer = NeonFrame(self, surface=HERO, gold=True, cut=10)
         footer.grid(row=4, column=0, sticky="ew", pady=(7, 0))
         ttk.Label(footer.body, text="ZAPRET-FLURUX  /  БЕЗ TOR", style="Kicker.TLabel").pack(
@@ -202,7 +209,9 @@ class ServicePanel(ttk.Frame):
         """Disable new tests while the active profile changes or stops."""
         if self.cfg and not self.busy:
             ready = self.available() and self.cfg is self.app.running_settings
-            self.go.state(["!disabled" if ready else "disabled"])
+            self.go.state(
+                ["!disabled" if ready and any(f.get() for f in self.flags.values()) else "disabled"]
+            )
             if not ready:
                 self.detail.set("Сеанс прерван. Дождитесь подключения или вернитесь назад.")
 
@@ -224,6 +233,7 @@ class ServicePanel(ttk.Frame):
             self.app.flurux.service_button.focus_set()
 
     def _reset(self) -> None:
+        self._restore_copy()
         self.table.delete(*self.table.get_children())
         self.rows.clear()
         self.last_options = None
@@ -339,6 +349,9 @@ class ServicePanel(ttk.Frame):
         )
 
     def _toggle(self) -> None:
+        selected = self.table.selection()
+        target = self.table.item(selected[0], "values")[:2] if selected else ()
+        self._restore_copy()
         if self.differences:
             self.differences.clear()
             self.toggle.configure(text="Сравнить A/B")
@@ -348,28 +361,62 @@ class ServicePanel(ttk.Frame):
             self.toggle.configure(text="Результаты B")
             self.summary.set(comparison_summary(self.differences))
         self._render()
+        if target:
+            for item in self.table.get_children():
+                if self.table.item(item, "values")[:2] == target:
+                    self.table.selection_set(item)
+                    self.table.focus(item)
+                    self.table.see(item)
+                    self._select()
+                    break
 
     def _fields(self) -> None:
         for k, box in self.boxes.items():
             box.state(["!disabled" if self.enabled[k] and not self.busy else "disabled"])
-        for k, entry in (("video", self.links), ("voice", self.server)):
+        for k, entry, label in (
+            ("video", self.links, self.link_label),
+            ("voice", self.server, self.server_label),
+        ):
+            if self.flags[k].get():
+                label.grid()
+                entry.grid()
+            else:
+                label.grid_remove()
+                entry.grid_remove()
             entry.state(["!disabled" if self.flags[k].get() and not self.busy else "disabled"])
         self.pick.state(["disabled" if self.busy else "!disabled"])
+        selected = any(flag.get() for flag in self.flags.values())
         self.go.state(
             [
                 "disabled"
-                if self.busy or not self.available() or self.cfg is not self.app.running_settings
+                if self.busy
+                or not selected
+                or not self.available()
+                or self.cfg is not self.app.running_settings
                 else "!disabled"
             ]
         )
-        self.abort.state(["!disabled" if self.busy else "disabled"])
+        if self.busy:
+            self.abort.configure(text="Отменить", state="normal")
+            self.abort.pack(side="right", padx=6)
+            for button in (self.pin, self.toggle, self.copy):
+                button.grid_remove()
+            self.progress.grid()
+        else:
+            self.abort.pack_forget()
+            self.abort.state(["disabled"])
+            self.progress.grid_remove()
+            for button in (self.pin, self.toggle, self.copy):
+                button.grid()
         hints = []
+        if not selected:
+            hints.append("Выберите хотя бы одну проверку.")
         if self.flags["video"].get():
             hints.append("Видео · 2–6 HTTPS-ссылок через пробел, до 1 МиБ на сегмент.")
             if self.preview:
                 hints.append("Без ссылок проверяется только превью YouTube.")
         if self.flags["voice"].get():
-            hints.append("STUN на порту 3478 измеряет общую связь UDP вне голосовых портов.")
+            hints.append("STUN проверяет передачу UDP. Качество звонка проверяется в Discord.")
         self.hint.configure(
             text=" ".join(hints)
             or "Проверяются разрешённые адреса из активных правил без перехода по ссылкам."
@@ -396,7 +443,7 @@ class ServicePanel(ttk.Frame):
             family=next(k for k, v in FAMILIES.items() if v == self.family.get()),
         )
         try:
-            opts.validate(self.cfg)
+            self.steps = check_labels(opts.validate(self.cfg), opts)
         except ValueError as exc:
             self.detail.set(str(exc))
             return
@@ -414,9 +461,22 @@ class ServicePanel(ttk.Frame):
         self.app.advanced.diagnosing = True
         self._fields()
         self.app._refresh_controls()
-        self.summary.set("Идёт проверка…")
+        self._progress()
+        self.abort.focus_set()
         self.detail.set("Результаты появятся по мере проверки. Выберите строку для подробностей.")
         threading.Thread(target=self._work, args=(self.cfg, opts, diag.cancel), daemon=True).start()
+
+    def _progress(self) -> None:
+        done, total = len(self.rows), len(self.steps)
+        self.progress.configure(value=done, maximum=max(1, total))
+        if done < total:
+            self.summary.set(f"{done + 1} из {total}  ·  {self.steps[done]}")
+
+    def _cancel(self) -> None:
+        if self.busy:
+            self.app.diagnostics.cancel.set()
+            self.abort.configure(text="Остановка…", state="disabled")
+            self.summary.set("Останавливаем проверку…")
 
     def _work(self, cfg: Settings, opts: Checks, stop: threading.Event) -> None:
         complete = False
@@ -444,8 +504,11 @@ class ServicePanel(ttk.Frame):
             row = self.queue.get_nowait()
             if isinstance(row, bool):
                 self.busy = diag.busy = diag.uses_active = self.app.advanced.diagnosing = False
+                restore_focus = self.focus_get() == self.abort
                 self._fields()
                 self.app._refresh_controls()
+                if restore_focus and self.winfo_ismapped():
+                    (self.table if self.rows else self.go).focus_set()
                 if self.rows:
                     self.copy.state(["!disabled"])
                 if self.reference:
@@ -456,6 +519,7 @@ class ServicePanel(ttk.Frame):
                     self.summary.set("Проверка не завершена")
                 elif self.rows:
                     self.finished = datetime.now().strftime("%H:%M:%S")
+                    self.summary.set(self._counts())
                     if self.reference:
                         self.toggle.state(["!disabled"])
                         self._toggle()
@@ -474,7 +538,7 @@ class ServicePanel(ttk.Frame):
                 self.table.selection_set(str(idx))
                 self.table.focus(str(idx))
                 self._select()
-            self.summary.set(self._counts())
+            self._progress()
 
     def _select(self, event: object = None) -> None:
         selected = self.table.selection()
@@ -484,7 +548,16 @@ class ServicePanel(ttk.Frame):
                 self.differences[idx].detail if self.differences else self.rows[idx].detail
             )
 
-    def _copy(self) -> None:
+    def _restore_copy(self) -> None:
+        if self.copy_timer is not None:
+            self.after_cancel(self.copy_timer)
+            self.copy_timer = None
+        self.copy.configure(text="Копировать отчёт")
+
+    def _copy(self, event: object = None) -> str:
+        if self.busy or not self.rows:
+            return "break"
+        self._restore_copy()
         lines = ["FLURUX · " + self.summary.get()]
         if self.differences:
             lines.append(f"A · {self.reference_time}   B · {self.finished}   Изменение B − A")
@@ -493,4 +566,11 @@ class ServicePanel(ttk.Frame):
             lines.extend(
                 " · ".join((r.name, r.family, r.status, r.value, r.detail)) for r in self.rows
             )
-        self.app._copy("\n".join(lines))
+        try:
+            self.app._copy("\n".join(lines))
+        except tk.TclError:
+            self.detail.set("Буфер обмена недоступен. Повторите копирование.")
+        else:
+            self.copy.configure(text="Скопировано")
+            self.copy_timer = self.after(1800, self._restore_copy)
+        return "break"

@@ -232,6 +232,17 @@ class DesktopTests(unittest.TestCase):
             self.root.update()
             self.assertTrue(panel.winfo_ismapped())
             self.assertTrue(panel.server.instate(["disabled"]))
+            self.assertFalse(panel.server.winfo_ismapped())
+            self.assertFalse(panel.abort.winfo_ismapped())
+            for key in ("web", "video", "quic"):
+                panel.boxes[key].invoke()
+            self.root.update()
+            self.assertFalse(panel.links.winfo_ismapped())
+            self.assertTrue(panel.go.instate(["disabled"]))
+            for key in ("web", "video", "quic"):
+                panel.boxes[key].invoke()
+            self.root.update()
+            self.assertTrue(panel.links.winfo_ismapped())
             run.assert_not_called()
             panel.media.set("https://a.googlevideo.com/1?secret=value")
             panel.go.invoke()
@@ -258,6 +269,13 @@ class DesktopTests(unittest.TestCase):
                 report = copy.call_args.args[0]
                 self.assertIn("Нет HTTP/3", report)
                 self.assertNotIn("secret", report)
+                self.assertEqual(panel.copy.cget("text"), "Скопировано")
+                panel.table.event_generate("<<Copy>>")
+                self.assertEqual(copy.call_count, 2)
+            with patch.object(app, "_copy", side_effect=tk.TclError("busy")):
+                panel.copy.invoke()
+                self.assertIn("Буфер обмена недоступен", panel.detail.get())
+                self.assertEqual(panel.copy.cget("text"), "Копировать отчёт")
             panel.back()
             self.root.update()
             self.assertEqual(app.help.tabs.select(), str(app.user_tabs["flurux"]))
@@ -393,6 +411,11 @@ class DesktopTests(unittest.TestCase):
                 app.simple.service_button.invoke()
                 panel.go.invoke()
                 self.pump(started.is_set)
+                self.root.update()
+                self.assertTrue(panel.progress.winfo_ismapped())
+                self.assertTrue(panel.abort.winfo_ismapped())
+                self.assertIn("1 из", panel.summary.get())
+                self.assertFalse(panel.copy.winfo_ismapped())
                 if back:
                     panel.back()
                 else:
@@ -401,6 +424,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(app.diagnostics.cancel.is_set())
                 self.assertFalse(app.diagnostics.busy)
                 self.assertFalse(panel.rows)
+                self.assertFalse(panel.progress.winfo_manager())
                 self.assertFalse(app.session.stop.is_set())
                 if not back:
                     self.assertTrue(panel.go.instate(["disabled"]))
