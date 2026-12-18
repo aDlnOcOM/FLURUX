@@ -14,6 +14,7 @@ YOUTUBE = ("youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com
 DISCORD = ("discord.com", "discord.gg", "discordapp.net", "discordapp.com", "discord.media")
 VOICE_PORTS = "19294-19344,50000-50100"
 INTERVALS = ("30", "60", "120", "300")
+WORKERS = {"auto": "Авто", "1": "По очереди", "2": "До 2 сайтов", "4": "До 4 сайтов"}
 PRESETS = {
     "Экономный": ("split", "4", "2"),
     "Баланс": ("disorder", "10", "4"),
@@ -54,6 +55,8 @@ class Policy:
     watch: bool = False
     target: str = "www.youtube.com"
     interval: str = "60"
+    include_services: bool = False
+    workers: str = "auto"
 
     @classmethod
     def read(cls, raw: str) -> "Policy":
@@ -65,7 +68,11 @@ class Policy:
             obj = cls(**values)
             if any(type(getattr(obj, f.name)) is not f.type for f in fields(cls)):
                 raise TypeError
-            if obj.method not in CHOICES or obj.interval not in INTERVALS:
+            if (
+                obj.method not in CHOICES
+                or obj.interval not in INTERVALS
+                or obj.workers not in WORKERS
+            ):
                 raise ValueError
             for limit, maximum in ((obj.tcp_limit, 20), (obj.udp_limit, 10)):
                 if limit not in {str(i) for i in range(1, maximum + 1)}:
@@ -106,6 +113,18 @@ class Policy:
                 "Для проверки нужен домен из включённых правил без исключения и TCP-порт 443."
             )
         return host
+
+    def check_hosts(
+        self, domains: tuple[str, ...], excluded: tuple[str, ...], tcp: str
+    ) -> tuple[str, ...]:
+        """Include the explicit target once, optionally adding enabled service homepages."""
+        hosts = [self.check_target(domains, excluded, tcp)]
+        if self.include_services:
+            if self.youtube:
+                hosts.append("www.youtube.com")
+            if self.discord:
+                hosts.append("discord.com")
+        return tuple(dict.fromkeys(hosts))
 
     def code(self, method: str | None = None) -> str:
         """Encode one method, five switches and two packet budgets."""

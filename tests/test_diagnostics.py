@@ -90,6 +90,17 @@ class MeasurementTests(unittest.TestCase):
                 )
                 self.assertNotIn("--location", args)
 
+    def test_selection_requires_body_and_short_timeout(self) -> None:
+        for result in ((0, "200|0.01|0|0|2|text/plain"), (63, "200|0.01|7|0|2|text/plain")):
+            with patch("route_manager.diagnostics.output", return_value=result) as run:
+                code, *_ = http_sample(
+                    "https://example.org", None, threading.Event(), timeout=4, require_body=True
+                )
+                self.assertEqual(code, 0)
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--max-time") + 1], "4")
+                self.assertEqual(args[args.index("--connect-timeout") + 1], "4")
+
     def test_direct_http_and_video_use_actual_response(self) -> None:
         with ThreadingHTTPServer(("127.0.0.1", 0), Payload) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
