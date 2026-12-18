@@ -10,7 +10,8 @@ from route_manager.accessibility import named
 from route_manager.config import Settings, load_settings, save_settings
 from route_manager.countries import REGIONS
 from route_manager.exits import country
-from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SimpleOptions
+from route_manager.flurux_policy import CHOICES, LABEL, MODE, Policy
+from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions
 from route_manager.theme import ACCENT, BG, EDGE, HERO, INK, INPUT, MUTED, TEXT, NeonFrame
 
 if TYPE_CHECKING:
@@ -101,7 +102,10 @@ class SimplePanel(ttk.Notebook):
         self.advanced_busy = False
         self.bridge = tk.StringVar(value=BRIDGES[options.bridge])
         self.profile = tk.StringVar(value=options.profile)
+        self.services = tk.StringVar(value=SERVICES[options.services])
         self.voice = tk.BooleanVar(value=options.voice)
+        self.no_voice = tk.BooleanVar(value=False)
+        self.voice_boxes: list[ttk.Checkbutton] = []
         self.quic = tk.BooleanVar(value=options.quic)
         self.watch = tk.BooleanVar(value=options.watch)
         self.region = tk.StringVar(value=REGIONS.get(app.exit_country, app.exit_country))
@@ -118,6 +122,8 @@ class SimplePanel(ttk.Notebook):
         self._build_home()
         self._build_settings()
         self.route.trace_add("write", lambda *_: self.refresh())
+        self.services.trace_add("write", self._sync_services)
+        self._sync_services()
 
     def _build_home(self) -> None:
         page = self.home
@@ -150,22 +156,26 @@ class SimplePanel(ttk.Notebook):
 
         left = self.app._card(page, "Что подключить", row=1, column=0, padding=(0, 0, 5, 0))
         self.route_box = self._choice(left, self.route, tuple(ROUTES.values()), "Что подключить")
-        self._paragraph(left, self.route_hint, "CardMuted.TLabel")
-        self.check = ttk.Button(left, text="Проверить подключение", command=self.probe)
-        self.check.pack(anchor="w", pady=(8, 0))
-        self.exit_frame = ttk.Frame(page)
-        self.exit_frame.grid(row=1, column=1, sticky="nsew", padx=(5, 0))
-        self.exit_frame.columnconfigure(0, weight=1)
-        self.exit_frame.rowconfigure(0, weight=1)
-        right = self.app._card(self.exit_frame, "Страна выхода")
-        self.picker = self._choice(right, self.region, tuple(REGIONS.values()), "Страна выхода")
+        self.route_box.bind("<<ComboboxSelected>>", self._save_home)
+        self.direct_frame = ttk.Frame(left, style="Card.TFrame")
+        self._paragraph(self.direct_frame, self.route_hint, "CardMuted.TLabel")
+        self.add_tor = ttk.Button(
+            self.direct_frame,
+            text="Добавить Tor для смены IP",
+            command=lambda: self._switch("both"),
+        )
+        self.exit_frame = ttk.Frame(left, style="Card.TFrame")
+        self._paragraph(self.exit_frame, "Страна выхода Tor", "Card.TLabel")
+        self.picker = self._choice(
+            self.exit_frame, self.region, tuple(REGIONS.values()), "Страна выхода"
+        )
         self.picker.configure(state="normal", postcommand=self._filter, height=12)
         self.picker.bind("<FocusIn>", lambda _: self.picker.selection_range(0, "end"))
         self.picker.bind(
             "<Return>", lambda _: self.change_ip() if self.app.tor_ready else self.save_country()
         )
-        self._paragraph(right, self.current, "CardMuted.TLabel")
-        actions = ttk.Frame(right, style="Card.TFrame")
+        self._paragraph(self.exit_frame, self.current, "CardMuted.TLabel")
+        actions = ttk.Frame(self.exit_frame, style="Card.TFrame")
         actions.pack(anchor="w", pady=(8, 0))
         self.rotate = ttk.Button(actions, text="Сменить IP", command=self.change_ip)
         self.rotate.pack(side="left")
@@ -173,15 +183,42 @@ class SimplePanel(ttk.Notebook):
             actions, text="Другой IP здесь", command=lambda: self.change_ip(same=True)
         )
         self.same.pack(side="left", padx=(5, 0))
-        self.media_frame = ttk.Frame(page)
-        self.media_frame.grid(row=1, column=1, sticky="nsew", padx=(5, 0))
-        self.media_frame.columnconfigure(0, weight=1)
-        self.media_frame.rowconfigure(0, weight=1)
-        media = self.app._card(self.media_frame, "Видео и связь")
+        self.check = ttk.Button(actions, text="Проверить IP", command=self.probe)
+        self.check.pack(side="left", padx=(5, 0))
+
+        right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
+        self.offer = ttk.Frame(right, style="Card.TFrame")
+        self._paragraph(
+            self.offer,
+            "YouTube и Discord в привычных приложениях. Ваш IP останется прежним.",
+            "Card.TLabel",
+        )
+        self._paragraph(
+            self.offer,
+            "Можно включить отдельно или вместе с браузером через Tor.",
+            "CardMuted.TLabel",
+        )
+        shortcuts = ttk.Frame(self.offer, style="Card.TFrame")
+        shortcuts.pack(anchor="w", pady=(12, 0))
+        self.only_flurux = ttk.Button(
+            shortcuts, text="Только Zapret-FLURUX", command=lambda: self._switch("zapret")
+        )
+        self.only_flurux.pack(side="left")
+        self.add_flurux = ttk.Button(
+            shortcuts, text="Добавить к Tor", command=lambda: self._switch("both")
+        )
+        self.add_flurux.pack(side="left", padx=(6, 0))
+        self.quick = self._flurux_controls(right, quick=True)
+        self.session_panel = ttk.Frame(right, style="Card.TFrame")
         self.media = tk.StringVar()
-        self._paragraph(media, self.media, "Card.TLabel")
-        ttk.Button(media, text="Изменить параметры", command=self.show_settings).pack(
-            anchor="w", pady=(10, 0)
+        self._paragraph(self.session_panel, self.media, "Card.TLabel")
+        tests = ttk.Frame(self.session_panel, style="Card.TFrame")
+        tests.pack(anchor="w", pady=(10, 0))
+        self.test_youtube = ttk.Button(
+            tests, text="Проверить YouTube", command=lambda: self.probe("youtube")
+        )
+        self.test_discord = ttk.Button(
+            tests, text="Проверить Discord", command=lambda: self.probe("discord")
         )
         status = named(
             ttk.Label(
@@ -195,6 +232,61 @@ class SimplePanel(ttk.Notebook):
         )
         status.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
         status.bind("<Configure>", lambda e: status.configure(wraplength=max(200, e.width - 6)))
+
+    def _flurux_controls(self, parent: ttk.Frame, *, quick: bool) -> ttk.Frame:
+        controls = ttk.Frame(parent, style="Card.TFrame")
+        controls.columnconfigure(1, weight=1)
+        for row, (title, var, values) in enumerate(
+            (
+                ("Сервисы", self.services, tuple(SERVICES.values())),
+                ("Профиль", self.profile, PROFILES),
+            )
+        ):
+            ttk.Label(controls, text=title, style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 10)
+            )
+            box = named(
+                ttk.Combobox(controls, textvariable=var, values=values, state="readonly", width=12),
+                f"{title} Zapret-FLURUX",
+            )
+            box.grid(row=row, column=1, sticky="ew", pady=3)
+            if quick:
+                box.bind("<<ComboboxSelected>>", self._save_home)
+        flags = ttk.Frame(controls, style="Card.TFrame")
+        flags.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        for row, col, name, flag in (
+            (0, 0, "Голос Discord", self.voice),
+            (0, 1, "QUIC / HTTP/3", self.quic),
+            (1, 0, "Повторять подбор при сбоях", self.watch),
+        ):
+            toggle = ttk.Checkbutton(flags, text=name, variable=flag, style="Simple.TCheckbutton")
+            toggle.grid(
+                row=row, column=col, columnspan=2 if row else 1, sticky="w", padx=(0, 8), pady=1
+            )
+            if quick:
+                toggle.configure(command=self._save_home)
+            if flag is self.voice:
+                self.voice_boxes.append(toggle)
+        return controls
+
+    def _sync_services(self, *_: str) -> None:
+        discord = self.services.get() != SERVICES["youtube"]
+        for box in self.voice_boxes:
+            box.configure(variable=self.voice if discord else self.no_voice)
+            box.state(["!disabled" if discord else "disabled"])
+
+    def _switch(self, route: str) -> None:
+        self.route.set(ROUTES[route])
+        self.route_box.focus_set()
+        self._save_home()
+
+    def _save_home(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
+        try:
+            self._save_options()
+            self.message.set("")
+        except (OSError, ValueError) as exc:
+            self.message.set(str(exc))
+        self.refresh()
 
     @staticmethod
     def _choice(
@@ -236,20 +328,11 @@ class SimplePanel(ttk.Notebook):
             "После подключения нажмите «Открыть Edge». Новый IP действует в этом окне браузера. Для смены IP в текущей стране нажмите «Другой IP здесь».",
             "CardMuted.TLabel",
         )
-        right = self.app._card(page, "YouTube и Discord", row=1, column=1, padding=(5, 0, 0, 0))
-        self._paragraph(right, "Способ подключения", "Card.TLabel")
-        self._choice(right, self.profile, PROFILES, "Способ подключения YouTube и Discord")
-        for name, var in (
-            ("Голосовой чат Discord", self.voice),
-            ("Учитывать QUIC / HTTP/3", self.quic),
-            ("Повторять подбор при сбоях", self.watch),
-        ):
-            ttk.Checkbutton(right, text=name, variable=var, style="Simple.TCheckbutton").pack(
-                anchor="w", pady=(6, 0)
-            )
+        right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
+        self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))
         self._paragraph(
             right,
-            "Автоподбор сравнивает три способа на YouTube. При включённом контроле сайт проверяется раз в минуту. Два сбоя запускают новый подбор.",
+            "Автоподбор сравнивает три способа на сайте YouTube или Discord, если выбран только он. При повторном подборе сайт проверяется раз в минуту. Два сбоя запускают новый подбор.",
             "CardMuted.TLabel",
         )
         footer = ttk.Frame(page)
@@ -266,8 +349,15 @@ class SimplePanel(ttk.Notebook):
         """Return a validated selection for the next connection."""
         route = next(k for k, v in ROUTES.items() if self.route.get() == v)
         bridge = next(k for k, v in BRIDGES.items() if self.bridge.get() == v)
+        services = next(k for k, v in SERVICES.items() if self.services.get() == v)
         return SimpleOptions(
-            route, bridge, self.profile.get(), self.voice.get(), self.quic.get(), self.watch.get()
+            route,
+            bridge,
+            self.profile.get(),
+            self.voice.get(),
+            self.quic.get(),
+            self.watch.get(),
+            services,
         )
 
     def show_settings(self) -> None:
@@ -278,19 +368,21 @@ class SimplePanel(ttk.Notebook):
         """Reset only the preferences on the current page."""
         defaults = SimpleOptions()
         self.bridge.set(BRIDGES[defaults.bridge])
+        self.services.set(SERVICES[defaults.services])
         self.profile.set(defaults.profile)
         self.quic.set(defaults.quic)
         self.voice.set(defaults.voice)
         self.watch.set(defaults.watch)
 
+    def _save_options(self) -> None:
+        path = self.app.settings_path
+        save_settings(path, replace(load_settings(path), simple_options=self.options().encode()))
+
     def save_options(self) -> None:
         """Save only simplified preferences and return to the main screen."""
         self.select(self.home)  # type: ignore[no-untyped-call]
         try:
-            path = self.app.settings_path
-            save_settings(
-                path, replace(load_settings(path), simple_options=self.options().encode())
-            )
+            self._save_options()
             self.message.set("Параметры сохранены. Они применятся при следующем подключении.")
         except (ValueError, OSError) as exc:
             self.message.set(str(exc))
@@ -335,13 +427,26 @@ class SimplePanel(ttk.Notebook):
         except (ValueError, OSError) as exc:
             self.message.set(str(exc))
 
-    def probe(self) -> None:
-        """Use the session's actual route for a bounded connectivity check."""
-        if self.app.tor_ready:
-            self.app.check(True, identity=True)
-        elif "zapret" in self.app.ready_engines:
-            self.app.check(False, site="https://www.youtube.com/")
-        if self.app.check_running:
+    def _session_policy(self) -> Policy | None:
+        app = self.app
+        draft = app.running_settings if app.pending else self.request
+        if not draft or draft.mode == "tor" or draft.flow_profile != MODE:
+            return None
+        return Policy.read(draft.flurux_options)
+
+    def probe(self, service: str = "tor") -> None:
+        """Check the selected service directly, or verify the separate browser's exit."""
+        app = self.app
+        if app.check_running or app.closing:
+            return
+        if service == "tor" and app.tor_ready:
+            app.check(True, identity=True)
+        elif "zapret" in app.ready_engines and (policy := self._session_policy()):
+            if service == "youtube" and policy.youtube:
+                app.check(False, site="https://www.youtube.com/", service="YouTube")
+            elif service == "discord" and policy.discord:
+                app.check(False, site="https://discord.com/", service="Discord")
+        if app.check_running:
             self.message.set("Проверяем подключение…")
 
     def toggle_connection(self) -> None:
@@ -452,6 +557,74 @@ class SimplePanel(ttk.Notebook):
         ):
             self.refresh()
 
+    def _connection_cards(self, tor: bool, active: bool, stopping: bool) -> None:
+        app = self.app
+        chosen, hidden = (
+            (self.exit_frame, self.direct_frame) if tor else (self.direct_frame, self.exit_frame)
+        )
+        hidden.pack_forget()
+        chosen.pack(fill="x")
+        if active:
+            self.add_tor.pack_forget()
+        else:
+            self.add_tor.pack(anchor="w", pady=(12, 0))
+
+        panel = (
+            self.session_panel
+            if active
+            else self.offer
+            if self.options().route == "tor"
+            else self.quick
+        )
+        for frame in (self.session_panel, self.offer, self.quick):
+            if frame is not panel:
+                frame.pack_forget()
+        panel.pack(fill="x", pady=(7, 0))
+        if not active:
+            return
+        policy = self._session_policy()
+        if not policy:
+            self.media.set(
+                "Работает другой профиль полного режима."
+                if "zapret" in app.pending
+                else "Для подключения Zapret-FLURUX остановите текущий сеанс и выберите «Zapret-FLURUX + Tor»."
+            )
+        else:
+            services = [
+                name
+                for name, checked in (
+                    ("YouTube", policy.youtube),
+                    ("Discord", policy.discord),
+                    ("голос", policy.voice),
+                    ("QUIC", policy.web and policy.quic),
+                    ("свои списки", policy.custom),
+                )
+                if checked
+            ]
+            self.media.set(
+                " · ".join(services)
+                + "\n"
+                + CHOICES[policy.method]
+                + (f" · контроль каждые {policy.interval} с" if policy.watch else "")
+                + (
+                    "\nПроверка сайта не оценивает голос и видео."
+                    if policy.youtube or policy.discord
+                    else ""
+                )
+            )
+        can_test = "zapret" in app.ready_engines and not (
+            stopping or app.check_running or app.diagnostics.busy or app.closing
+        )
+        for button, enabled in (
+            (self.test_youtube, policy and policy.youtube),
+            (self.test_discord, policy and policy.discord),
+        ):
+            if enabled:
+                button.pack(side="left", padx=(0, 5))
+                button.configure(state="normal" if can_test else "disabled")
+            else:
+                button.pack_forget()
+
     def refresh(self) -> None:
         """Display actual readiness and exit information, never a guessed public address."""
         app = self.app
@@ -474,7 +647,7 @@ class SimplePanel(ttk.Notebook):
         detail = (
             "Выберите страну или оставьте автоматический подбор."
             if tor
-            else "Выберите подключение для видео и голосового чата."
+            else "Выберите сервисы и профиль Zapret-FLURUX."
         )
         if stopping:
             state, detail = "Остановка", "Завершаем подключение…"
@@ -493,7 +666,7 @@ class SimplePanel(ttk.Notebook):
                 detail = (
                     "Откройте Edge, чтобы использовать выбранный IP."
                     if tor
-                    else "Откройте YouTube или Discord как обычно."
+                    else "Откройте выбранные сервисы как обычно."
                 )
             elif app.expected_engines - app.pending:
                 state, detail = (
@@ -541,9 +714,11 @@ class SimplePanel(ttk.Notebook):
                 ROUTES[mode]
                 if app.return_mode is not None
                 else {
-                    "both": "Zapret + Tor",
+                    "both": "Zapret-FLURUX + Tor"
+                    if app.running_settings.flow_profile == MODE
+                    else "Zapret + Tor",
                     "tor": "Tor",
-                    "zapret": "Zapret",
+                    "zapret": LABEL if app.running_settings.flow_profile == MODE else "Zapret",
                     "cascade": "Tor через WebTunnel",
                 }.get(mode, mode)
             )
@@ -554,28 +729,10 @@ class SimplePanel(ttk.Notebook):
             )
         else:
             self.route_hint.set(
-                {
-                    "tor": "IP изменится только в отдельном окне Edge через Tor.",
-                    "zapret": "Для обычного браузера и Discord. Ваш IP останется прежним.",
-                    "both": "Новый IP в отдельном Edge. YouTube и Discord работают также в обычных приложениях.",
-                }.get(mode, "Подключение через Tor.")
+                "Для обычного браузера и приложений. Ваш IP останется прежним. "
+                "Для смены IP в отдельном окне Edge добавьте Tor."
             )
-        if tor:
-            self.media_frame.grid_remove()
-            self.exit_frame.grid()
-        else:
-            self.exit_frame.grid_remove()
-            self.media_frame.grid()
-            self.media.set(
-                "YouTube и Discord · без смены IP\n"
-                + (
-                    "Настройки действующего сеанса смотрите в полном режиме."
-                    if live
-                    else self.profile.get()
-                    + " · "
-                    + ("с голосовым чатом" if self.voice.get() else "без голосового чата")
-                )
-            )
+        self._connection_cards(tor, active, bool(stopping))
         if tor and not self.browser.winfo_manager():
             self.browser.pack(side="left", padx=7)
         elif not tor:
@@ -601,9 +758,6 @@ class SimplePanel(ttk.Notebook):
         self.same.configure(state="normal" if can_change else "disabled")
         self.check.configure(
             state="normal"
-            if ready
-            and (not tor or app.tor_ready)
-            and not app.check_running
-            and not app.diagnostics.busy
+            if app.tor_ready and not stopping and not app.check_running and not app.diagnostics.busy
             else "disabled"
         )

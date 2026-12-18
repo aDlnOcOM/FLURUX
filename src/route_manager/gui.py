@@ -35,6 +35,7 @@ from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.flurux_gui import FluruxPanel
 from route_manager.flurux_policy import LABEL as FLURUX_LABEL
+from route_manager.flurux_runtime import check_service
 from route_manager.help_gui import HelpPanel
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
@@ -923,7 +924,9 @@ class App:
             self.tor_ready = False
         self._refresh_controls()
 
-    def check(self, via_tor: bool, *, identity: bool = False, site: str = "") -> None:
+    def check(
+        self, via_tor: bool, *, identity: bool = False, site: str = "", service: str = ""
+    ) -> None:
         """Probe a URL or verify that the public endpoint sees a Tor exit."""
         if (
             self.admin
@@ -938,15 +941,23 @@ class App:
         except ValueError as exc:
             self.probe_result.set(str(exc))
             return
+        session, settings = self.session, self.running_settings
+        if service and (
+            via_tor or not session or not settings or "zapret" not in self.ready_engines
+        ):
+            return
         self.check_running = True
         self.probe_result.set("Проверка…")
         self._refresh_controls()
         port = self.tor_port if via_tor else None
-        route = "Tor" if via_tor else "Без SOCKS5"
+        route = "Tor" if via_tor else service or "Без SOCKS5"
 
         def run() -> None:
             try:
-                result = check_route(url, port, tor_check=identity, stop=self.check_stop)
+                if service and session and settings:
+                    result = check_service(url, settings, session.stop)
+                else:
+                    result = check_route(url, port, tor_check=identity, stop=self.check_stop)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 result = f"Ошибка · {exc}"
             self.events.put(Update("check", "check", f"{route} · {result}"[:450]))

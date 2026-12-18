@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from route_manager.config import Settings, ZapretConfig, prepare_zapret, zapret_options  # noqa: E402
 from route_manager.diagnostic_routes import catalogue  # noqa: E402
 from route_manager.flurux_policy import METHODS, MODE, Policy  # noqa: E402
-from route_manager.flurux_runtime import choose, run_adaptive, sample  # noqa: E402
+from route_manager.flurux_runtime import check_service, choose, run_adaptive, sample  # noqa: E402
 from route_manager.probe_scope import covered_address  # noqa: E402
 
 
@@ -106,6 +106,30 @@ class FluruxTests(TestCase):
             p = Policy.read(row.base.flurux_options)
             self.assertEqual(p.method, method)
             self.assertFalse(p.watch)
+
+    def test_service_checks_stay_inside_active_rules(self) -> None:
+        stop = threading.Event()
+        cfg = settings(Policy(youtube=False))
+        url = "https://discord.com/"
+        with (
+            patch("route_manager.probe_scope.socket.getaddrinfo") as resolve,
+            patch("route_manager.flurux_runtime.http_sample") as http,
+        ):
+            self.assertIn("пропущена", check_service("https://www.youtube.com/", cfg, stop))
+            resolve.assert_not_called()
+            resolve.return_value = [(0, 0, 0, "", ("192.0.2.2", 443))]
+            self.assertIn("пропущена", check_service(url, cfg, stop))
+            http.assert_not_called()
+            resolve.return_value.append((0, 0, 0, "", ("192.0.2.7", 443)))
+            http.return_value = (302, 45.0, None, "HTTP/2")
+            self.assertIn("перенаправление", check_service(url, cfg, stop))
+            http.assert_called_once_with(
+                url, None, stop, family=cfg.ip_family, address="192.0.2.7", follow=False
+            )
+            stop.set()
+            with self.assertRaises(InterruptedError):
+                check_service(url, cfg, stop)
+            http.assert_called_once()
 
     def test_http_errors_do_not_win(self) -> None:
         stop = threading.Event()

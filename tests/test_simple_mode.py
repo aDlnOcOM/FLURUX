@@ -6,21 +6,46 @@ import tempfile
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
+from tkinter import ttk
 from unittest import TestCase
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from route_manager.config import Settings, TorConfig, load_settings, save_settings  # noqa: E402
+from route_manager.config import Settings, TorConfig, load_settings, save_settings, zapret_options  # noqa: E402
 from route_manager.exits import ExitIP  # noqa: E402
 from route_manager.flurux_policy import MODE, Policy  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402
-from route_manager.simple_mode import ROUTES, SimpleOptions  # noqa: E402
+from route_manager.simple_mode import PROFILES, ROUTES, SERVICES, SimpleOptions  # noqa: E402
 
 
 class TemplateTests(TestCase):
+    def test_old_profiles_and_scoped_https_checks(self) -> None:
+        old = SimpleOptions.read('{"route":"both","voice":false,"profile":"Баланс"}')
+        self.assertEqual(old, SimpleOptions(route="both", voice=False, profile="Баланс"))
+        self.assertEqual(SimpleOptions.read('{"services":"invalid"}'), SimpleOptions())
+        for service in SERVICES:
+            for profile in PROFILES:
+                with self.subTest(service=service, profile=profile):
+                    options = SimpleOptions(
+                        route="zapret", services=service, profile=profile, quic=False, watch=True
+                    )
+                    draft = options.template(Settings(), "", "")
+                    policy = Policy.read(draft.flurux_options)
+                    self.assertEqual(policy.youtube, service != "discord")
+                    self.assertEqual(policy.discord, service != "youtube")
+                    self.assertEqual(policy.voice, service != "youtube")
+                    self.assertEqual(policy.method == "auto", profile == "Автоподбор")
+                    self.assertTrue(policy.watch)
+                    self.assertEqual(
+                        policy.target, "discord.com" if service == "discord" else "www.youtube.com"
+                    )
+                    self.assertEqual(zapret_options(draft)[2:], ("443", "off"))
+                    with self.assertRaises(ValueError):
+                        zapret_options(replace(draft, exclude_domains=policy.target))
+
     def test_simple_presets_leave_advanced_settings_untouched(self) -> None:
         saved = Settings(
             mode="cascade",
@@ -130,6 +155,93 @@ class SimpleDesktopTests(TestCase):
             self.root.update()
             self.assertEqual(self.app.dumb_mode.get(), expected)
             self.assertEqual(self.panel.winfo_ismapped(), expected)
+
+    def test_home_shortcuts_persist_without_changing_advanced_profile(self) -> None:
+        app, p = self.app, self.panel
+        saved = Settings(flow_profile="general", flurux_options=Policy(custom=True).encode())
+        save_settings(app.settings_path, saved)
+        self.assertTrue(p.only_flurux.winfo_ismapped())
+        p.only_flurux.invoke()
+        self.root.update()
+        self.assertFalse(p.picker.winfo_ismapped())
+        self.assertTrue(p.quick.winfo_ismapped())
+        boxes = [w for w in p.quick.winfo_children() if isinstance(w, ttk.Combobox)]
+        self.assertEqual(len(boxes), 2)
+        boxes[0].set(SERVICES["youtube"])
+        boxes[0].event_generate("<<ComboboxSelected>>")
+        self.assertTrue(all(box.instate(["disabled", "!selected"]) for box in p.voice_boxes))
+        self.assertFalse(p.options().policy().voice)
+        boxes[0].set(SERVICES["discord"])
+        self.assertTrue(all(box.instate(["!disabled", "selected"]) for box in p.voice_boxes))
+        boxes[1].set("Экономный")
+        boxes[1].event_generate("<<ComboboxSelected>>")
+        p.voice_boxes[0].invoke()
+        self.assertFalse(p.voice.get())
+        p.add_tor.invoke()
+        self.root.update()
+        self.assertTrue(p.picker.winfo_ismapped())
+        self.assertTrue(p.quick.winfo_ismapped())
+        self.assertEqual(p.options().route, "both")
+        self.assertIsNone(app.session)
+        self.assertEqual(
+            load_settings(app.settings_path), replace(saved, simple_options=p.options().encode())
+        )
+        self._close()
+        self._open()
+        self.assertEqual(
+            self.panel.options(),
+            SimpleOptions(route="both", profile="Экономный", voice=False, services="discord"),
+        )
+        self.panel.defaults()
+        self.assertEqual(self.panel.services.get(), SERVICES["both"])
+
+    def test_combined_service_checks_use_the_running_profile_not_the_next_draft(self) -> None:
+        app, p = self.app, self.panel
+        app.tor.set("tor.exe")
+        p.add_flurux.invoke()
+        p.services.set(SERVICES["discord"])
+        p.quic.set(False)
+        p.watch.set(True)
+        with (
+            patch("route_manager.simple_gui.packages.chat_ready", return_value=True),
+            patch(
+                "route_manager.config.flowseal_install.require_pinned_base", return_value=self.temp
+            ),
+            patch(
+                "route_manager.gui.prepare_tor",
+                return_value=TorConfig(Path("tor.exe"), None, "direct", (), 19050),
+            ),
+            patch("route_manager.gui.Session.start") as start,
+        ):
+            p.action.invoke()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0].adaptive, p.options().policy())
+        self.assertEqual(start.call_args.args[0].udp_ports, "off")
+        self.assertTrue(p.test_discord.instate(["disabled"]))
+        for engine in ("tor", "zapret"):
+            app.events.put(Update(engine, "status", "Готово", True))
+        app._poll()
+        self.root.update()
+        self.assertTrue(p.test_discord.winfo_ismapped())
+        self.assertFalse(p.test_youtube.winfo_ismapped())
+        self.assertFalse(p.quick.winfo_ismapped())
+        p.services.set(SERVICES["youtube"])
+        p.save_options()
+        with patch.object(app, "check") as check:
+            p.probe("youtube")
+            check.assert_not_called()
+            p.test_discord.invoke()
+            check.assert_called_once_with(False, site="https://discord.com/", service="Discord")
+            p.check.invoke()
+            check.assert_called_with(True, identity=True)
+        app.stop()
+        self.assertTrue(p.test_discord.instate(["disabled"]))
+        for engine in ("tor", "zapret"):
+            app.events.put(Update(engine, "done", ""))
+        app._poll()
+        self.root.update()
+        self.assertTrue(p.quick.winfo_ismapped())
+        self.assertEqual(p.options().services, "youtube")
 
     def test_tor_rotation_and_live_switch_preserve_profile(self) -> None:
         app = self.app

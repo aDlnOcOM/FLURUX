@@ -16,6 +16,27 @@ from route_manager.probe_scope import covered_address
 type Report = Callable[[str], None]
 
 
+def check_service(url: str, settings: Settings, stop: threading.Event) -> str:
+    """Check a single HTTPS endpoint inside the active profile without following redirects."""
+    if stop.is_set():
+        raise InterruptedError("Проверка остановлена.")
+    if settings.flow_profile != MODE:
+        raise ValueError("Профиль Zapret-FLURUX не активен.")
+    reason, address = covered_address(url, settings, pin=True)
+    if reason:
+        return "Проверка пропущена · " + reason
+    if stop.is_set():
+        raise InterruptedError("Проверка остановлена.")
+    status, ms, _, detail = http_sample(
+        url, None, stop, family=settings.ip_family, address=address, follow=False
+    )
+    if not status:
+        return "Нет ответа HTTPS · " + detail
+    timing = f" · первый байт за {ms:.0f} мс" if ms is not None else ""
+    redirect = " · перенаправление" if 300 <= status < 400 else ""
+    return f"HTTP {status}" + redirect + timing
+
+
 def sample(url: str, address: str, family: str, stop: threading.Event) -> float | None:
     """Measure time to the first HTTPS byte without following redirects."""
     try:

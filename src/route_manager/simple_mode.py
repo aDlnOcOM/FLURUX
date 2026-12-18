@@ -8,9 +8,10 @@ from route_manager.flurux_policy import MODE, PRESETS, Policy
 
 ROUTES = {
     "tor": "Браузер со сменой IP",
-    "zapret": "YouTube и Discord",
-    "both": "Браузер + YouTube и Discord",
+    "zapret": "Zapret-FLURUX",
+    "both": "Zapret-FLURUX + Tor",
 }
+SERVICES = {"both": "YouTube и Discord", "youtube": "Только YouTube", "discord": "Только Discord"}
 BRIDGES = {
     "saved": "Как в полном режиме",
     "direct": "Обычное подключение",
@@ -29,6 +30,7 @@ class SimpleOptions:
     voice: bool = True
     quic: bool = True
     watch: bool = False
+    services: str = "both"
 
     @classmethod
     def read(cls, raw: str) -> "SimpleOptions":
@@ -39,6 +41,7 @@ class SimpleOptions:
                 options.route in ROUTES
                 and options.bridge in BRIDGES
                 and options.profile in PROFILES
+                and options.services in SERVICES
                 and all(isinstance(v, bool) for v in (options.voice, options.quic, options.watch))
             ):
                 return options
@@ -50,17 +53,25 @@ class SimpleOptions:
         """Return a compact value for the application's encrypted settings."""
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
 
-    def template(self, saved: Settings, region: str, tor: str) -> Settings:
-        """Compile an ephemeral profile while preserving saved exclusions and Tor bridges."""
+    def policy(self) -> Policy:
+        """Keep automatic HTTPS checks and voice traffic inside the selected services."""
         method, tcp, udp = PRESETS.get(self.profile, ("auto", "10", "4"))
-        policy = Policy(
+        youtube = self.services != "discord"
+        discord = self.services != "youtube"
+        return Policy(
             method=method,
+            youtube=youtube,
+            discord=discord,
             tcp_limit=tcp,
             udp_limit=udp,
-            voice=self.voice,
+            voice=discord and self.voice,
             quic=self.quic,
             watch=self.watch,
+            target="www.youtube.com" if youtube else "discord.com",
         )
+
+    def template(self, saved: Settings, region: str, tor: str) -> Settings:
+        """Compile an ephemeral profile while preserving saved exclusions and Tor bridges."""
         return replace(
             saved,
             mode=self.route,
@@ -69,7 +80,7 @@ class SimpleOptions:
             transport=saved.transport if self.bridge == "saved" else self.bridge,
             snowflake_bridges=saved.snowflake_bridges if self.bridge == "saved" else "",
             flow_profile=MODE,
-            flurux_options=policy.encode(),
+            flurux_options=self.policy().encode(),
             ip_family="both",
             strategy="split",
             noise_profiles="{}",
