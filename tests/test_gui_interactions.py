@@ -118,6 +118,55 @@ class DesktopTests(unittest.TestCase):
         self.click_top_tab(LABEL)
         self.click_top_tab("Справка")
 
+    def test_method_memory_and_monitor_controls_use_the_active_profile(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_memory import SelectionMemory
+        from route_manager.flurux_policy import CHOICES, MODE, Policy
+        from route_manager.runtime import Session
+        from route_manager.simple_mode import PROFILES, SimpleOptions
+
+        app = self.app
+        app.show_full_tab("flurux")
+        app.flurux.pages.select(2)
+        self.root.geometry("800x590")
+        remembered = SelectionMemory(app.data, self.fail)
+        remembered.save("b" * 64, "split")
+        panel = app.flurux
+        panel.method.set(CHOICES["auto"])
+        app._refresh_controls()
+        panel.remember_box.invoke()
+        self.assertFalse(panel.policy().remember)
+        panel.save()
+        self.assertFalse(Policy.read(load_settings(app.settings_path).flurux_options).remember)
+        self.assertFalse(panel.forget_button.instate(["disabled"]))
+        panel.forget_button.invoke()
+        self.assertFalse(remembered.path.exists())
+        self.assertTrue(panel.forget_button.instate(["disabled"]))
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = app.expected_engines = app.ready_engines = {"zapret"}
+        for enabled in (False, True):
+            app.running_settings = Settings(
+                mode="zapret", flow_profile=MODE, flurux_options=Policy(watch=enabled).encode()
+            )
+            panel.watch.set(not enabled)
+            app._refresh_controls()
+            panel.retry_button.invoke()
+            self.assertEqual(app.session.check_now.is_set(), enabled)
+        app.zapret.notice.set("Сведения о проверке HTTPS. " * 8)
+        self.root.update()
+        for box, action in (
+            (panel.watch_box, panel.retry_button),
+            (panel.remember_box, panel.forget_button),
+        ):
+            self.assertLessEqual(box.winfo_x() + box.winfo_width(), action.winfo_x())
+            self.assertGreaterEqual(action.winfo_width(), action.winfo_reqwidth())
+        self.assertTrue(SimpleOptions.read("{}").remember)
+        app.simple.profile.set(PROFILES[1])
+        self.assertTrue(all(box.instate(["disabled"]) for box in app.simple.memory_boxes))
+        app.simple.profile.set(PROFILES[0])
+        app.simple.memory_boxes[1].invoke()
+        self.assertFalse(app.simple.options().policy().remember)
+
     def test_service_screen_uses_active_settings_and_copies_only_results(self) -> None:
         from route_manager.config import Settings
         from route_manager.flurux_checks import Reading

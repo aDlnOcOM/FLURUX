@@ -31,6 +31,7 @@ class SimpleOptions:
     quic: bool = True
     watch: bool = False
     services: str = "both"
+    remember: bool = True
 
     @classmethod
     def read(cls, raw: str) -> "SimpleOptions":
@@ -42,7 +43,10 @@ class SimpleOptions:
                 and options.bridge in BRIDGES
                 and options.profile in PROFILES
                 and options.services in SERVICES
-                and all(isinstance(v, bool) for v in (options.voice, options.quic, options.watch))
+                and all(
+                    isinstance(v, bool)
+                    for v in (options.voice, options.quic, options.watch, options.remember)
+                )
             ):
                 return options
         except (TypeError, ValueError):
@@ -69,6 +73,7 @@ class SimpleOptions:
             watch=self.watch,
             target="www.youtube.com" if youtube else "discord.com",
             include_services=True,
+            remember=self.remember,
         )
 
     def template(self, saved: Settings, region: str, tor: str) -> Settings:

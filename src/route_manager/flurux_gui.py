@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from route_manager import flowseal_install as packages
 from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
+from route_manager.flurux_memory import FILENAME, SelectionMemory
 from route_manager.flurux_policy import (
     CHOICES,
     INTERVALS,
@@ -43,6 +44,7 @@ class FluruxPanel(ttk.Frame):
         self.quic = tk.BooleanVar(value=p.quic)
         self.custom = tk.BooleanVar(value=p.custom)
         self.watch = tk.BooleanVar(value=p.watch)
+        self.remember = tk.BooleanVar(value=p.remember)
         self.target = tk.StringVar(value=p.target)
         self.interval = tk.StringVar(value=p.interval)
         self.include_services = tk.BooleanVar(value=p.include_services)
@@ -142,15 +144,27 @@ class FluruxPanel(ttk.Frame):
         )
         self.services_box.grid(row=1, column=0, columnspan=2, sticky="w", pady=4)
         self.workers_box = field(health, 2, "Проверять", self.workers, tuple(WORKERS.values()))
+        watch = ttk.Frame(health)
+        watch.grid(row=3, column=0, columnspan=2, sticky="ew", pady=3)
         self.watch_box = ttk.Checkbutton(
-            health, text="Повторять подбор после двух сбоев", variable=self.watch
+            watch, text="Повторять подбор после двух сбоев", variable=self.watch
         )
-        self.watch_box.grid(row=3, column=0, columnspan=2, sticky="w", pady=4)
+        self.watch_box.pack(side="left")
+        self.retry_button = ttk.Button(watch, text="Проверить сейчас", command=self.retry)
+        self.retry_button.pack(side="right")
         self.interval_box = field(health, 4, "Интервал, с", self.interval, INTERVALS)
+        memory = ttk.Frame(health)
+        memory.grid(row=5, column=0, columnspan=2, sticky="ew", pady=3)
+        self.remember_box = ttk.Checkbutton(
+            memory, text="Запоминать метод на сутки", variable=self.remember
+        )
+        self.remember_box.pack(side="left")
+        self.forget_button = ttk.Button(memory, text="Забыть метод", command=self.forget)
+        self.forget_button.pack(side="right")
         note(
             health,
-            5,
-            "Укажите домен из правил и TCP 443. Для запуска выберите «Автоподбор по HTTPS» на вкладке «Правила». Сначала учитывается доступность сайтов, затем задержка.",
+            6,
+            "Выберите «Автоподбор по HTTPS» в правилах и включите TCP 443. При сбоях сети пауза растёт до 15 минут.",
         )
 
         preview = NeonFrame(self, surface=HERO)
@@ -203,6 +217,7 @@ class FluruxPanel(ttk.Frame):
             self.custom,
             self.quic,
             self.watch,
+            self.remember,
             self.method,
             self.interval,
             self.include_services,
@@ -231,6 +246,7 @@ class FluruxPanel(ttk.Frame):
             tcp=self.tcp.get(),
             udp=self.udp.get(),
             watch=self.watch.get(),
+            remember=self.remember.get(),
             target=self.target.get().strip(),
             interval=self.interval.get(),
             include_services=self.include_services.get(),
@@ -260,6 +276,7 @@ class FluruxPanel(ttk.Frame):
             (self.udp_budget, p.voice or udp),
             (self.method_box, p.web),
             (self.watch_box, p.web),
+            (self.remember_box, p.web and p.method == "auto"),
             (self.services_box, p.youtube or p.discord),
             (self.workers_box, p.include_services and (p.youtube or p.discord)),
             (self.interval_box, p.watch),
@@ -281,10 +298,30 @@ class FluruxPanel(ttk.Frame):
         if p.voice:
             actions.append(f"Discord / STUN · до {p.udp_limit}")
         self.lua.set("\n".join(actions) or "Выберите хотя бы одно правило")
-        self.health.set(
-            ("Автоподбор при запуске" if p.method == "auto" else "Ручной выбор метода")
-            + (f"\nПроверка каждые {p.interval} с" if p.watch else "\nФоновые запросы выключены")
+        startup = (
+            ("Автоподбор · память 24 ч" if p.remember else "Полный подбор при запуске")
+            if p.method == "auto"
+            else "Ручной выбор метода"
         )
+        self.health.set(
+            startup
+            + (f"\nПроверка от {p.interval} с" if p.watch else "\nФоновые запросы выключены")
+        )
+
+    def forget(self) -> None:
+        """Drop the one shared saved choice when the application is idle."""
+        if self.app.pending or self.app.admin:
+            return
+        if SelectionMemory(self.app.data, self.panel.notice.set).forget():
+            self.panel.notice.set("Метод забыт. При следующем автоподборе проверим все варианты.")
+            self.controls()
+
+    def retry(self) -> None:
+        """Ask the monitoring worker to check the active profile ahead of schedule."""
+        session = self.app.session
+        if session and not self.retry_button.instate(["disabled"]):
+            session.check_now.set()
+            self.panel.notice.set("Контроль HTTPS · запрошена внеочередная проверка.")
 
     def activate(self) -> None:
         """Select this profile for the shared connection panel."""
@@ -356,6 +393,20 @@ class FluruxPanel(ttk.Frame):
             else "normal",
         )
         self.stop.configure(state=self.panel.stop.cget("state"))
+        self.forget_button.configure(
+            state="disabled"
+            if locked or active or not (self.app.data / FILENAME).is_file()
+            else "normal"
+        )
+        running = self.app.running_settings
+        watching = (
+            not locked
+            and not self.app.check_running
+            and self.app.services.available()
+            and running is not None
+            and Policy.read(running.flurux_options).watch
+        )
+        self.retry_button.configure(state="normal" if watching else "disabled")
         self.base.configure(state=self.panel.chat.base_menu.cget("state"))
         self.compare_button.configure(
             state="disabled" if active or locked or not installed else "normal"

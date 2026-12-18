@@ -109,6 +109,8 @@ class SimplePanel(ttk.Notebook):
         self.voice_boxes: list[ttk.Checkbutton] = []
         self.quic = tk.BooleanVar(value=options.quic)
         self.watch = tk.BooleanVar(value=options.watch)
+        self.remember = tk.BooleanVar(value=options.remember)
+        self.memory_boxes: list[ttk.Checkbutton] = []
         self.region = tk.StringVar(value=REGIONS.get(app.exit_country, app.exit_country))
         self.state_text = tk.StringVar()
         self.summary = tk.StringVar()
@@ -124,6 +126,7 @@ class SimplePanel(ttk.Notebook):
         self._build_settings()
         self.route.trace_add("write", lambda *_: self.refresh())
         self.services.trace_add("write", self._sync_services)
+        self.profile.trace_add("write", self._sync_services)
         self._sync_services()
 
     def _build_home(self) -> None:
@@ -259,16 +262,17 @@ class SimplePanel(ttk.Notebook):
         for row, col, name, flag in (
             (0, 0, "Голос Discord", self.voice),
             (0, 1, "QUIC / HTTP/3", self.quic),
-            (1, 0, "Повторять подбор при сбоях", self.watch),
+            (1, 0, "Автоповтор", self.watch),
+            (1, 1, "Запоминать метод", self.remember),
         ):
             toggle = ttk.Checkbutton(flags, text=name, variable=flag, style="Simple.TCheckbutton")
-            toggle.grid(
-                row=row, column=col, columnspan=2 if row else 1, sticky="w", padx=(0, 8), pady=1
-            )
+            toggle.grid(row=row, column=col, sticky="w", padx=(0, 8), pady=1)
             if quick:
                 toggle.configure(command=self._save_home)
             if flag is self.voice:
                 self.voice_boxes.append(toggle)
+            elif flag is self.remember:
+                self.memory_boxes.append(toggle)
         return controls
 
     def _sync_services(self, *_: str) -> None:
@@ -276,6 +280,8 @@ class SimplePanel(ttk.Notebook):
         for box in self.voice_boxes:
             box.configure(variable=self.voice if discord else self.no_voice)
             box.state(["!disabled" if discord else "disabled"])
+        for box in self.memory_boxes:
+            box.state(["!disabled" if self.profile.get() == PROFILES[0] else "disabled"])
 
     def _switch(self, route: str) -> None:
         self.route.set(ROUTES[route])
@@ -334,7 +340,7 @@ class SimplePanel(ttk.Notebook):
         self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))
         self._paragraph(
             right,
-            "Автоподбор проверяет выбранные сайты и повторяет попытки для двух лучших методов. Фоновая проверка идёт раз в минуту. Два сбоя подряд на одном сайте запускают новый подбор.",
+            "Автоподбор запоминает рабочий метод на сутки и проверяет его при подключении. Автоповтор проверяет сайты раз в минуту. При сбоях сети пауза увеличивается.",
             "CardMuted.TLabel",
         )
         footer = ttk.Frame(page)
@@ -360,6 +366,7 @@ class SimplePanel(ttk.Notebook):
             self.quic.get(),
             self.watch.get(),
             services,
+            self.remember.get(),
         )
 
     def show_settings(self) -> None:
@@ -375,6 +382,7 @@ class SimplePanel(ttk.Notebook):
         self.quic.set(defaults.quic)
         self.voice.set(defaults.voice)
         self.watch.set(defaults.watch)
+        self.remember.set(defaults.remember)
 
     def _save_options(self) -> None:
         path = self.app.settings_path
@@ -612,7 +620,7 @@ class SimplePanel(ttk.Notebook):
                 " · ".join(services)
                 + "\n"
                 + CHOICES[policy.method]
-                + (f" · контроль каждые {policy.interval} с" if policy.watch else "")
+                + (f" · контроль от {policy.interval} с" if policy.watch else "")
                 + (
                     "\nПроверка сайта не оценивает голос и видео."
                     if policy.youtube or policy.discord
