@@ -6,15 +6,17 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from secrets import randbelow
 from time import monotonic
 
 from route_manager.benchmark import Benchmark
 from route_manager.config import Settings, ZapretConfig
 from route_manager.diagnostics import cancelled, http_sample
+from route_manager.flurux_memory import SelectionMemory, selection_key
 from route_manager.flurux_policy import METHODS, MODE
-from route_manager.flurux_selection import Reply, Trial, site_name, worker_limit
+from route_manager.flurux_selection import Reply, Trial, WatchPace, site_name, worker_limit
 from route_manager.probe_scope import covered_address
-from route_manager.windows import route_interface
+from route_manager.windows import internet_hint, route_interface, route_network
 
 type Report = Callable[[str], None]
 type Outcome = Callable[[str, bool], None]
@@ -77,12 +79,27 @@ class Sites:
     workers: int
     unavailable: dict[str, str]
     interfaces: dict[str, int] = field(init=False, repr=False)
+    networks: dict[int, bytes] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.interfaces = {host: route_interface(ip) for host, ip in self.addresses.items()}
+        self.networks = {idx: route_network(idx) for idx in set(self.interfaces.values())}
+
+    def route(self, host: str) -> tuple[int, int, bytes]:
+        """Distinguish address families and Windows networks on the same adapter."""
+        idx = self.interfaces[host]
+        return idx, 6 if ":" in self.addresses[host] else 4, self.networks[idx]
+
+    def memory_key(self, cfg: ZapretConfig) -> str:
+        """Only a fully measurable profile may reuse or store a result."""
+        if self.unavailable:
+            return ""
+        return selection_key(cfg, {host: self.route(host)[1:] for host in self.addresses})
 
     def _check_routes(self) -> None:
-        if any(route_interface(ip) != self.interfaces[host] for host, ip in self.addresses.items()):
+        if any(
+            route_interface(ip) != self.interfaces[host] for host, ip in self.addresses.items()
+        ) or any(route_network(idx) != key for idx, key in self.networks.items()):
             raise RouteChanged(
                 "Сетевой интерфейс изменился. Замеры сброшены. Повторите подключение."
             )
@@ -123,6 +140,7 @@ def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Site
         flurux_options=p.encode(),
         ip_family=cfg.ip_family,
         domains="\n".join(cfg.domains),
+        ips="\n".join(cfg.ips),
         exclude_domains="\n".join(cfg.excluded),
         exclude_ips="\n".join(cfg.excluded_ips),
     )
@@ -152,6 +170,8 @@ def choose(
     stop: threading.Event,
     log: Report,
     previous: str = "",
+    *,
+    offset: int = 0,
 ) -> Trial | None:
     """Screen all methods, then repeat the best two without overlapping driver leases."""
     p = cfg.adaptive
@@ -159,6 +179,9 @@ def choose(
         raise ValueError("Не задан профиль Zapret-FLURUX.")
     cancelled(stop)
     trials = [Trial(key) for key in METHODS]
+    offset %= len(trials)
+    trials = trials[offset:] + trials[:offset]
+    first = trials[0]
     log(f"Автоподбор · сайтов {len(sites.addresses)} · одновременно {sites.workers}")
     # Do not spend the comparison budget waiting for the first UAC prompt.
     deadline: float | None = None
@@ -192,12 +215,21 @@ def choose(
         trials = trials[:2]
         if not trials:
             break
+        if phase == 1 and trials[0] is first:
+            trials.reverse()  # Change the opener while keeping each pair of probes on one lease.
     if trials:
         return trials[0]
     if previous:
         log("Нет устойчивых ответов HTTPS. Возвращаем прежний метод.")
         return None
     raise OSError("Нет устойчивых ответов HTTPS 2xx. Проверьте сайт или выберите метод вручную.")
+
+
+def _can_compare(current: Sites, answers: dict[str, Reply], repeated: set[str]) -> bool:
+    """Prefer direct evidence on the same route, otherwise ask Windows without probing third parties."""
+    working = {current.route(host) for host, reply in answers.items() if reply.ok}
+    affected = {current.route(host) for host in repeated}
+    return all(route in working or internet_hint(route[0]) is True for route in affected)
 
 
 def _watch(
@@ -207,40 +239,93 @@ def _watch(
     log: Report,
     outcome: Outcome | None,
     partial: bool,
+    pace: WatchPace,
+    check_now: threading.Event | None,
 ) -> Sites | None:
-    """Wait for two consecutive failures on the same site, ignoring skipped probes."""
+    """Switch only after repeated transport failures on a network with Internet access."""
     p = cfg.adaptive
     assert p is not None
-    failed: dict[str, int] = {}
-    deadline = monotonic() + int(p.interval)
+    failed: dict[str, tuple[int, int, bytes]] = {}
+    deadline = monotonic() + pace.delay
     while not stop.wait(0.25):
         alive()
-        if not p.watch or monotonic() < deadline:
+        manual = check_now is not None and check_now.is_set()
+        if not p.watch or (not manual and monotonic() < deadline):
             continue
+        if manual and check_now is not None:
+            check_now.clear()
         current = resolve_sites(cfg, stop, log)
         try:
             answers = current.measure(stop)
         except RouteChanged:
             failed.clear()
+            pace.healthy = 0
             log("Сетевой интерфейс изменился во время контроля. Счётчики сбоев сброшены.")
-            deadline = monotonic() + int(p.interval)
+            deadline = monotonic() + pace.delay
             continue
         alive()
         errors = {host for host, reply in answers.items() if not reply.ok}
         previous = failed
-        failed = {host: current.interfaces[host] for host in errors - current.unavailable.keys()}
-        repeated = {host for host, index in failed.items() if previous.get(host) == index}
+        failed = {
+            host: current.route(host)
+            for host in errors - current.unavailable.keys()
+            if answers[host].retryable
+        }
+        repeated = {host for host, route in failed.items() if previous.get(host) == route}
         for host in sorted(failed):
             attempt = 2 if host in repeated else 1
             log(f"{site_name(host)} · {answers[host].description} · сбой HTTPS {attempt} из 2")
-        if repeated:
-            return current
-        if partial and not errors:
+        if not errors:
+            pace.success()
+            if (partial or manual) and outcome:
+                outcome(
+                    f"Все выбранные сайты отвечают по HTTPS. Следующая проверка через {pace.delay} с.",
+                    True,
+                )
             partial = False
+        elif repeated or not failed:
+            pace.pause()
+            if repeated and _can_compare(current, answers, repeated):
+                cancelled(stop)
+                return current
+            reason = (
+                "Доступ в интернет не подтверждён."
+                if repeated
+                else f"{site_name(min(errors))} · {answers[min(errors)].description}."
+            )
+            message = f"{reason} Подбор отложен. Следующая проверка через {pace.delay} с."
             if outcome:
-                outcome("Все выбранные сайты снова отвечают по HTTPS.", True)
-        deadline = monotonic() + int(p.interval)
+                outcome(message, False)
+            else:
+                log(message)
+            partial = True
+        else:
+            pace.healthy = 0
+            if manual and outcome:
+                outcome("Сбой HTTPS. Ожидаем вторую проверку перед сменой метода.", False)
+                partial = True
+        deadline = monotonic() + pace.delay
     return None
+
+
+def _verify_saved(sites: Sites, stop: threading.Event, alive: Callable[[], None]) -> bool:
+    """Keep the same engine running only after two complete, successful rounds."""
+    for _ in range(2):
+        replies = sites.measure(stop)
+        alive()
+        cancelled(stop)
+        if (
+            replies
+            and all(answer.retryable for answer in replies.values())
+            and all(internet_hint(index) is False for index in sites.networks)
+        ):
+            raise OSError(
+                "Сайты не ответили, и Windows не подтверждает выход в интернет. "
+                "Метод сохранён. Проверьте сеть и повторите подключение."
+            )
+        if not replies or not all(answer.ok for answer in replies.values()):
+            return False
+    return True
 
 
 def run_adaptive(
@@ -250,6 +335,9 @@ def run_adaptive(
     changing: Callable[[], None],
     ready: Report,
     outcome: Outcome | None = None,
+    *,
+    memory: SelectionMemory | None = None,
+    check_now: threading.Event | None = None,
 ) -> None:
     """Select a method, verify it after activation and watch each site independently."""
     p = cfg.adaptive
@@ -258,6 +346,9 @@ def run_adaptive(
     with ExitStack() as stack:
         bench = Benchmark(stack)
         method = p.method
+        pace = WatchPace(int(p.interval))
+        offset = randbelow(len(METHODS))
+        saved = ""
         sites = None
         rollback = False
         if method == "auto":
@@ -265,20 +356,42 @@ def run_adaptive(
             sites = resolve_sites(cfg, stop, log)
             if not sites.addresses:
                 raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
+            if memory and p.remember:
+                saved = memory.read(sites.memory_key(cfg))
         while not stop.is_set():
             trial = None
-            if sites and not rollback:
+            if sites and not rollback and not saved:
                 try:
-                    trial = choose(bench, cfg, sites, stop, log, method if method != "auto" else "")
+                    trial = choose(
+                        bench,
+                        cfg,
+                        sites,
+                        stop,
+                        log,
+                        method if method != "auto" else "",
+                        offset=offset,
+                    )
+                    offset = (offset + 1) % len(METHODS)
                 except RouteChanged:
                     if method == "auto":
                         raise
                     log("Сетевой интерфейс изменился при подборе. Возвращаем прежний метод.")
-            selected = trial.method if trial else method
+            selected = trial.method if trial else saved or method
             with bench.running(replace(cfg, strategy=p.code(selected)), stop) as alive:
                 report = ""
                 complete = False
-                if sites and trial:
+                if sites and saved:
+                    log("Автоподбор · проверяем сохранённый метод «" + METHODS[saved] + "».")
+                    if not _verify_saved(sites, stop, alive):
+                        if memory:
+                            memory.forget()
+                        log("Сохранённый метод не подтвердился. Запускаем полный подбор.")
+                        saved = ""
+                        continue
+                    complete = True
+                    report = f"{METHODS[saved]} · сохранённый метод · все сайты ответили 2/2."
+                    saved = ""
+                elif sites and trial:
                     try:
                         answers = sites.measure(stop)
                     except RouteChanged:
@@ -302,6 +415,9 @@ def run_adaptive(
                         rollback = True
                         continue
                     complete = len(passed) == len(answers) == len(trial.confirmed())
+                    cancelled(stop)
+                    if complete and memory and p.remember and p.method == "auto":
+                        memory.save(sites.memory_key(cfg), selected)
                     report = trial.summary()
                     for host in sorted(trial.confirmed() - passed):
                         report += f" · {site_name(host)} сейчас — {answers[host].description}"
@@ -313,6 +429,11 @@ def run_adaptive(
                 ready(METHODS[method])
                 if report and outcome:
                     outcome(report, complete)
-                sites = _watch(cfg, stop, alive, log, outcome, bool(report) and not complete)
+                if pace.level:
+                    log(f"Контроль HTTPS · следующая проверка через {pace.delay} с.")
+                sites = _watch(
+                    cfg, stop, alive, log, outcome, bool(report) and not complete, pace, check_now
+                )
                 if sites:
+                    cancelled(stop)
                     changing()

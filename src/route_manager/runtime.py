@@ -15,6 +15,7 @@ from route_manager.config import (
     ZapretConfig,
     torrc,
 )
+from route_manager.flurux_memory import SelectionMemory
 from route_manager.flurux_runtime import run_adaptive
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
@@ -74,6 +75,7 @@ class Session:
         self.events = events
         self.stop = threading.Event()
         self.zapret_ready = threading.Event()
+        self.check_now = threading.Event()
         self.zapret_finished = threading.Event()
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
@@ -147,13 +149,18 @@ class Session:
             def outcome(message: str, complete: bool) -> None:
                 self.emit("zapret", "selection", message, ready=complete)
 
+            def report(message: str) -> None:
+                self.emit("zapret", "log", message)
+
             run_adaptive(
                 config,
                 self.stop,
-                lambda message: self.emit("zapret", "log", message),
+                report,
                 changing,
                 ready,
                 outcome,
+                memory=SelectionMemory(self.data, report),
+                check_now=self.check_now,
             )
             return
         with (

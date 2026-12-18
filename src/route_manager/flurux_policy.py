@@ -57,6 +57,7 @@ class Policy:
     interval: str = "60"
     include_services: bool = False
     workers: str = "auto"
+    remember: bool = True
 
     @classmethod
     def read(cls, raw: str) -> "Policy":

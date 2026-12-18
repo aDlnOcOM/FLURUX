@@ -74,6 +74,7 @@ class FluruxTests(TestCase):
             '{"interval":"1"}',
             '{"workers":"100"}',
             '{"include_services":"true"}',
+            '{"remember":1}',
             '{"unknown":"x"}',
             "null",
         ):
@@ -354,6 +355,7 @@ class FluruxTests(TestCase):
             patch("route_manager.flurux_runtime.Benchmark") as bench,
             patch("route_manager.flurux_runtime.covered_address", return_value=("", "192.0.2.3")),
             patch("route_manager.flurux_runtime.monotonic", side_effect=range(0, 2000, 70)),
+            patch("route_manager.flurux_runtime.internet_hint", return_value=True),
             patch(
                 "route_manager.flurux_runtime.route_interface", side_effect=[5] * 3 + [7] * 6 + [8]
             ),
@@ -378,6 +380,8 @@ class FluruxTests(TestCase):
         with (
             patch("route_manager.flurux_runtime.Benchmark") as bench,
             patch("route_manager.flurux_runtime.covered_address", return_value=("", "192.0.2.3")),
+            patch("route_manager.flurux_runtime.internet_hint", return_value=True),
+            patch("route_manager.flurux_runtime.randbelow", return_value=0),
             patch(
                 "route_manager.flurux_runtime.monotonic",
                 side_effect=[0, 61, 61, 122, 122, 183, 183, 244] + [244] * 20,
@@ -386,7 +390,7 @@ class FluruxTests(TestCase):
                 "route_manager.flurux_runtime.sample",
                 side_effect=[
                     Reply(0, None) if n is None else Reply(200, n)
-                    for n in (None, 25, None, None, 12, 40, None, 12, 12, 40, 40, 12)
+                    for n in (None, 25, None, None, 12, 40, None, 40, 40, 12, 12, 12)
                 ],
             ) as probe,
         ):

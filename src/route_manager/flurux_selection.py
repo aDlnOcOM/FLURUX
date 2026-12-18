@@ -38,6 +38,20 @@ class Reply:
         )
 
     @property
+    def retryable(self) -> bool:
+        """Restrict automatic method changes to transport failures."""
+        return self.status == 0 and self.detail in {
+            "",
+            "curl 7",
+            "curl 18",
+            "curl 28",
+            "curl 35",
+            "curl 52",
+            "curl 55",
+            "curl 56",
+        }
+
+    @property
     def redirect(self) -> bool:
         """Return whether the destination asks the client to navigate elsewhere."""
         return self.status in (301, 302, 303, 307, 308)
@@ -52,6 +66,31 @@ class Reply:
         if self.status:
             return f"HTTP {self.status}"
         return self.detail or "нет ответа HTTPS"
+
+
+@dataclass(slots=True)
+class WatchPace:
+    """Slow repeated background requests until two consecutive healthy rounds."""
+
+    base: int
+    level: int = 0
+    healthy: int = 0
+
+    @property
+    def delay(self) -> int:
+        """Return a bounded delay between checks with no effect on manual requests."""
+        return min(900, self.base << self.level)
+
+    def pause(self) -> None:
+        """Back off after a failed check or a method search, including rollback."""
+        self.healthy = 0
+        self.level = min(5, self.level + 1)
+
+    def success(self) -> None:
+        """Return to the configured interval after sustained recovery."""
+        self.healthy = min(2, self.healthy + 1)
+        if self.healthy == 2:
+            self.level = 0
 
 
 @dataclass(slots=True)

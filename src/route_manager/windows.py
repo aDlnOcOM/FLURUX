@@ -19,6 +19,65 @@ IPHLPAPI.GetBestInterfaceEx.restype = wt.DWORD
 WAIT_TIMEOUT = 258
 
 
+class _InterfaceRow(ct.Structure):
+    """MIB_IF_ROW2 from netioapi.h. Only the interface and network GUIDs are read."""
+
+    _fields_ = [
+        ("luid", ct.c_uint64),
+        ("index", wt.DWORD),
+        ("interface", ct.c_ubyte * 16),
+        ("alias", wt.WCHAR * 257),
+        ("description", wt.WCHAR * 257),
+        ("address_length", wt.DWORD),
+        ("physical_addresses", ct.c_ubyte * 64),
+        ("mtu_through_direction", wt.DWORD * 7),
+        ("flags", ct.c_ubyte),
+        ("status", wt.DWORD * 3),
+        ("network", ct.c_ubyte * 16),
+        ("connection_type", wt.DWORD),
+        ("counters", ct.c_uint64 * 20),
+    ]
+
+
+class _ConnectivityHint(ct.Structure):
+    _fields_ = [
+        ("level", ct.c_int),
+        ("cost", ct.c_int),
+        ("limits", ct.c_ubyte * 3),
+    ]
+
+
+IPHLPAPI.GetIfEntry2.argtypes = (ct.POINTER(_InterfaceRow),)
+IPHLPAPI.GetIfEntry2.restype = wt.DWORD
+_hint = getattr(IPHLPAPI, "GetNetworkConnectivityHintForInterface", None)
+if _hint is not None:
+    _hint.argtypes = (wt.DWORD, ct.POINTER(_ConnectivityHint))
+    _hint.restype = wt.DWORD
+
+
+def route_network(index: int) -> bytes:
+    """Return an in-memory pair of Windows GUIDs, or empty bytes if unavailable."""
+    row = _InterfaceRow(index=index)
+    if (
+        not index
+        or IPHLPAPI.GetIfEntry2(ct.byref(row))
+        or not any(row.network)
+        or not any(row.interface)
+    ):
+        return b""
+    return bytes(row.interface) + bytes(row.network)
+
+
+def internet_hint(index: int) -> bool | None:
+    """Read the Windows per-interface Internet hint without initiating a network request."""
+    if not index:
+        return False
+    hint = _ConnectivityHint()
+    if _hint is None or _hint(index, ct.byref(hint)) or hint.level not in (1, 2, 3, 4):
+        return None
+    return int(hint.level) == 3  # NetworkConnectivityLevelHintInternetAccess
+
+
 def route_interface(address: str) -> int:
     """Get the Windows interface index for a numeric destination without sending traffic.
 
