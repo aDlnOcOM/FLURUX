@@ -69,6 +69,12 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
         switch (LOWORD(wparam)) {
         case IDCANCEL: EndDialog(window, IDCANCEL); return TRUE;
         case IDC_BROWSE: browse(window); return TRUE;
+        case IDC_DEFAULT_FOLDER:
+            if (choice->version.empty()) {
+                SetDlgItemTextW(window, IDC_FOLDER, choice->folder.c_str());
+                SetFocus(GetDlgItem(window, IDC_FOLDER));
+            }
+            return TRUE;
         case IDC_REMOVE:
             if (MessageBoxW(window, L"Удалить FLURUX и оба ярлыка? Настройки и профили останутся на диске. Если включена блокировка сети, сначала снимите её в разделе «Каскады».",
                 L"Удаление FLURUX", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES)
@@ -81,10 +87,12 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
                 GetDlgItemTextW(window, IDC_FOLDER, text, ARRAYSIZE(text));
                 fs::path folder(text);
                 if (folder.has_relative_path() && folder.filename().empty()) folder = folder.parent_path();
-                if (!valid_folder(folder)) {
-                    auto hint = L"Укажите новую или пустую папку на локальном диске, без ссылок. Максимальная длина пути — "+std::to_wstring(FLURUX_MAX_FOLDER)+L" символов.";
+                std::wstring hint;
+                if (!valid_folder(folder, hint)) {
                     MessageBoxW(window, hint.c_str(),
                         L"Папка установки", MB_OK | MB_ICONINFORMATION);
+                    SetFocus(GetDlgItem(window, IDC_FOLDER));
+                    SendDlgItemMessageW(window, IDC_FOLDER, EM_SETSEL, 0, -1);
                     return TRUE;
                 }
                 choice->folder = folder;

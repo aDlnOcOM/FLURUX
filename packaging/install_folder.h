@@ -8,36 +8,59 @@ static fs::path known_folder(REFKNOWNFOLDERID id) {
     return folder;
 }
 
-static bool valid_folder(const fs::path& folder) {
+static bool valid_folder(const fs::path& folder, std::wstring& problem) {
+    problem.clear();
+    const auto reject = [&problem](const std::wstring& message) {
+        problem = message;
+        return false;
+    };
+    const auto inaccessible = L"Нет доступа к папке. Проверьте права или выберите другую папку.";
+    const auto occupied = L"В этой папке уже есть файлы. Выберите новую или пустую папку.";
+    const auto linked = L"Путь содержит ссылку или точку подключения. Выберите папку без ссылок.";
     const auto value = folder.native();
-    if (value.size() < 4 || value.size() > FLURUX_MAX_FOLDER || !iswalpha(value[0]) || value[1] != L':' ||
+    if (value.size() > FLURUX_MAX_FOLDER)
+        return reject(L"Сократите путь до " + std::to_wstring(FLURUX_MAX_FOLDER) + L" символов. Сейчас в нём " +
+                      std::to_wstring(value.size()) + L".");
+    if (value.size() < 4 || !iswalpha(value[0]) || value[1] != L':' ||
         value[2] != L'\\' || value.find_first_of(L"\"*/<>?|", 3) != std::wstring::npos ||
-        value.find(L':', 2) != std::wstring::npos || GetDriveTypeW(folder.root_path().c_str()) != DRIVE_FIXED) return false;
+        value.find(L':', 2) != std::wstring::npos)
+        return reject(L"Укажите полный путь к папке на локальном диске, например C:\\Apps\\FLURUX.");
+    if (GetDriveTypeW(folder.root_path().c_str()) != DRIVE_FIXED)
+        return reject(L"Диск недоступен или не подходит для установки. Выберите локальный несъёмный диск.");
     fs::path current = folder.root_path();
     for (const auto& part : folder.relative_path()) {
         const auto name = part.native();
         if (name.empty() || name.back() == L'.' || name.back() == L' ' ||
-            std::any_of(name.begin(), name.end(), [](wchar_t c){return c < 32;})) return false;
+            std::any_of(name.begin(), name.end(), [](wchar_t c){return c < 32;}))
+            return reject(L"Проверьте имена папок. Уберите управляющие символы, точки и пробелы в конце имени.");
         wchar_t device[256]{};
-        if (QueryDosDeviceW(part.stem().c_str(), device, ARRAYSIZE(device))) return false;
+        if (QueryDosDeviceW(part.stem().c_str(), device, ARRAYSIZE(device)))
+            return reject(L"Имя папки зарезервировано Windows. Выберите другое имя.");
         current /= part;
         DWORD attr = GetFileAttributesW(current.c_str());
         if (attr == INVALID_FILE_ATTRIBUTES) {
             auto error = GetLastError();
-            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return false;
-        } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return reject(inaccessible);
+        } else if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+            return reject(linked);
+        } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            return reject(L"На пути к папке уже есть файл с таким именем. Выберите другой путь.");
+        }
     }
     std::error_code error;
-    if (!fs::exists(folder, error)) return !error;
-    if (fs::is_empty(folder, error)) return !error;
-    if (error || _wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str())) return false;
+    if (!fs::exists(folder, error)) return error ? reject(inaccessible) : true;
+    if (fs::is_empty(folder, error)) return true;
+    if (error) return reject(inaccessible);
+    if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str()))
+        return reject(occupied);
     // Uninstall leaves manually added engines and administrator profiles in place.
     for (const auto& item : fs::directory_iterator(folder)) {
         const auto name=item.path().filename().native();
-        if (name!=L"Security" && name!=L"engines" && name!=L"AdminData") return false;
+        if (name!=L"Security" && name!=L"engines" && name!=L"AdminData") return reject(occupied);
         const auto attributes=GetFileAttributesW(item.path().c_str());
-        if (attributes==INVALID_FILE_ATTRIBUTES || !(attributes&FILE_ATTRIBUTE_DIRECTORY) ||
-            (attributes&FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        if (attributes==INVALID_FILE_ATTRIBUTES) return reject(inaccessible);
+        if (attributes&FILE_ATTRIBUTE_REPARSE_POINT) return reject(linked);
+        if (!(attributes&FILE_ATTRIBUTE_DIRECTORY)) return reject(occupied);
     }
     return true;
 }

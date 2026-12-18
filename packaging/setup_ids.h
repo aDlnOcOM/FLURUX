@@ -6,3 +6,4 @@
 #define IDC_REMOVE 303
 #define IDC_VERSION 304
 #define IDC_DETAIL 305
+#define IDC_DEFAULT_FOLDER 306

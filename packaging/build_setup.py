@@ -160,7 +160,15 @@ def compile_gui(
         + '"\n'
         + ('201 RCDATA "' + rc_path(package) + '"\n' if package else "")
         + ('202 RCDATA "' + rc_path(inventory) + '"\n' if inventory else "")
-        + ('#include "' + rc_path(SOURCE / "setup_dialog.rc") + '"\n' if package else "")
+        + (
+            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64)"\n'
+            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64)"\n'
+            + '#include "'
+            + rc_path(SOURCE / "setup_dialog.rc")
+            + '"\n'
+            if package
+            else ""
+        )
         + f'1 VERSIONINFO\n FILEVERSION {VERSION.replace(".", ",")},0\n PRODUCTVERSION {VERSION.replace(".", ",")},0\n FILEOS VOS_NT_WINDOWS32\n FILETYPE VFT_APP\n BEGIN\n BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN\n'
         + f'VALUE "FileDescription", "FLURUX {"Setup" if package else "Desktop"}\\0"\nVALUE "ProductName", "FLURUX\\0"\nVALUE "FileVersion", "{VERSION}\\0"\nVALUE "ProductVersion", "{VERSION}\\0"\n'
         + 'END END\nBLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0409, 1200 END\nEND\n',
