@@ -109,6 +109,7 @@ def build(
             "README.md",
             "LICENSE",
             "docs/flowseal-2.0.0-issues.ru.md",
+            "docs/zapret-flurux-roadmap.ru.md",
         )
     }
     for path in sorted((ROOT / "src").rglob("*.py")):
