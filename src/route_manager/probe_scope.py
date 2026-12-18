@@ -3,7 +3,7 @@
 import ipaddress
 import socket
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from queue import Empty, SimpleQueue
 from time import monotonic
 from urllib.parse import urlsplit
@@ -12,14 +12,48 @@ from route_manager import flurux_policy
 from route_manager.config import Settings, parse_domains, port_list
 from route_manager.zapret_lists import parse_ips
 
-type DnsCache = dict[tuple[str, int, int], tuple[str, ...]]
+type Networks = tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+
+
+@dataclass(slots=True, repr=False)
+class ProbeCache:
+    """Share normalized rules and DNS only inside one round, never between profiles."""
+
+    dns: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
+    _domains: dict[str, frozenset[str]] = field(default_factory=dict)
+    _networks: dict[str, Networks] = field(default_factory=dict)
+
+    def matches(self, raw: str, hostname: str) -> bool:
+        """Match only exact DNS suffixes without scanning all domains for each URL."""
+        if not raw:
+            return False
+        if raw not in self._domains:
+            self._domains[raw] = frozenset(parse_domains(raw))
+        domains = self._domains[raw]
+        suffix = hostname
+        while "." in suffix:
+            if suffix in domains:
+                return True
+            suffix = suffix.partition(".")[2]
+        return False
+
+    def networks(self, raw: str) -> Networks:
+        """Keep IPv4 and IPv6 exclusions intact across TCP and UDP probes."""
+        if raw not in self._networks:
+            self._networks[raw] = tuple(ipaddress.ip_network(v) for v in parse_ips(raw))
+        return self._networks[raw]
 
 
 def covered_address(
-    url: str, cfg: Settings, *, pin: bool = False, stop: threading.Event | None = None
+    url: str,
+    cfg: Settings,
+    *,
+    pin: bool = False,
+    stop: threading.Event | None = None,
+    cache: ProbeCache | None = None,
 ) -> tuple[str, str]:
     """Choose one covered address and pin curl to it when IP filters are in use."""
-    reason, addresses = covered_addresses(url, cfg, pin=pin, stop=stop)
+    reason, addresses = covered_addresses(url, cfg, pin=pin, stop=stop, cache=cache)
     return reason, addresses[0] if addresses else ""
 
 
@@ -30,7 +64,7 @@ def covered_addresses(
     pin: bool = True,
     quic: bool = False,
     stop: threading.Event | None = None,
-    cache: DnsCache | None = None,
+    cache: ProbeCache | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Check protocol and port before resolving all allowed addresses in resolver order."""
     uri = urlsplit(url)
@@ -64,6 +98,7 @@ def stun_addresses(
     port: int,
     cfg: Settings,
     stop: threading.Event,
+    cache: ProbeCache | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Allow only the explicitly selected STUN control, retaining both exclusion lists."""
     if (
@@ -72,7 +107,7 @@ def stun_addresses(
     ):
         return "Проверка голоса выключена в профиле.", ()
     name = hostname.rstrip(".").encode("idna").decode("ascii").lower()
-    return _addresses(name, port, cfg, True, stop, udp=True, control=True)
+    return _addresses(name, port, cfg, True, stop, udp=True, control=True, cache=cache)
 
 
 def _lookup(
@@ -124,23 +159,24 @@ def _addresses(
     *,
     udp: bool,
     control: bool = False,
-    cache: DnsCache | None = None,
+    cache: ProbeCache | None = None,
 ) -> tuple[str, tuple[str, ...]]:
+    if stop is not None and stop.is_set():
+        raise InterruptedError("Проверка отменена.")
+    rules = cache or ProbeCache()
     try:
         literal = ipaddress.ip_address(hostname)
     except ValueError:
         literal = None
 
     def matches(raw: str) -> bool:
-        return literal is None and any(
-            hostname == entry or hostname.endswith("." + entry) for entry in parse_domains(raw)
-        )
+        return literal is None and rules.matches(raw, hostname)
 
     if matches(cfg.exclude_domains):
         return "Домен входит в исключения.", ()
     by_name = control or matches(cfg.domains)
-    included = () if control else tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.ips))
-    excluded = tuple(ipaddress.ip_network(v) for v in parse_ips(cfg.exclude_ips))
+    included = () if control else rules.networks(cfg.ips)
+    excluded = rules.networks(cfg.exclude_ips)
     if not included and not by_name:
         return "Адрес отсутствует в списках профиля.", ()
     if not included and not excluded and not pin:
@@ -151,11 +187,10 @@ def _addresses(
     if literal is None:
         # Reuse a DNS answer only inside one run. Reapply the protocol and IP rules each time.
         key = (hostname, port_number, family)
-        values = cache.get(key) if cache is not None else None
+        values = rules.dns.get(key)
         if values is None:
             values = _lookup(hostname, port_number, family, udp, stop)
-            if cache is not None:
-                cache[key] = values
+            rules.dns[key] = values
         candidates = [ipaddress.ip_address(value) for value in values]
     else:
         candidates = [literal] if cfg.ip_family in ("both", f"ipv{literal.version}") else []

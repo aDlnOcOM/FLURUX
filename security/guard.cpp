@@ -21,6 +21,7 @@
 #include <cwctype>
 #include <iostream>
 #include "hashes.h"
+#include "engine_metrics.h"
 
 namespace fs=std::filesystem;
 using std::wstring;
@@ -164,7 +165,9 @@ void fake_repeats(wstring& line, const wstring& count){
     require(line.size()<32767);
 }
 int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
-           const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package",const wstring& repeats=L""){
+           const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package",const wstring& repeats=L"",
+           volatile LONG* metrics=nullptr){
+    const auto start=GetTickCount64();
     const bool tasks=strategy.rfind(L"tasks-",0)==0;
     const bool official=strategy.rfind(L"fs-",0)==0;
     const bool chat=strategy==L"chat200";
@@ -245,7 +248,13 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     auto error=GetLastError();DeleteProcThreadAttributeList(si.lpAttributeList);require(started!=FALSE,error);
     Handle process(pi.hProcess),thread(pi.hThread);HANDLE waits[]={signals.parent.h,signals.stop.h,process.h};
     DWORD wait=WaitForMultipleObjects(3,waits,FALSE,1200);
-    if(wait==WAIT_TIMEOUT){require(SetEvent(signals.ready.h)!=FALSE);wait=WaitForMultipleObjects(3,waits,FALSE,INFINITE);}
+    if(wait==WAIT_TIMEOUT){
+        sample_engine(process.h,start,metrics);
+        require(SetEvent(signals.ready.h)!=FALSE);
+        wait=WaitForMultipleObjects(3,waits,FALSE,INFINITE);
+        if(metrics && wait==WAIT_OBJECT_0+1)
+            sample_engine(process.h,start,metrics+sizeof(EngineSample)/sizeof(LONG));
+    }
     if(wait==WAIT_OBJECT_0+2){DWORD rc=0;GetExitCodeProcess(process.h,&rc);return rc?rc:1;}
     require(wait==WAIT_OBJECT_0 || wait==WAIT_OBJECT_0+1);return 0;
 }
@@ -254,6 +263,10 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
 int wmain(int argc,wchar_t** argv){
     try{
         if(argc==2 && wstring(argv[1])==L"self-test"){
+            LONG slot[16]{1,2};
+            sample_engine(GetCurrentProcess(),GetTickCount64(),slot+2);
+            sample_engine(GetCurrentProcess(),GetTickCount64(),slot+9);
+            require(slot[0]==1 && slot[1]==2 && slot[2]==0x31584c46 && slot[9]==0x31584c46);
             RouteLists empty{};
             auto voice=flurux_arguments(L"base",L"flx-1001001004",empty,L"off",L"off");
             require(voice.find(L"--wf-tcp")==wstring::npos && voice.find(L"--out-range=-d4")!=wstring::npos);

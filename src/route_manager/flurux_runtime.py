@@ -12,10 +12,11 @@ from time import monotonic
 from route_manager.benchmark import Benchmark
 from route_manager.config import Settings, ZapretConfig
 from route_manager.diagnostics import cancelled, http_sample
+from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory, selection_key
 from route_manager.flurux_policy import METHODS, MODE
 from route_manager.flurux_selection import Reply, Trial, WatchPace, site_name, worker_limit
-from route_manager.probe_scope import covered_address
+from route_manager.probe_scope import ProbeCache, covered_address
 from route_manager.windows import internet_hint, route_interface, route_network
 
 type Report = Callable[[str], None]
@@ -146,10 +147,13 @@ def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Site
     )
     addresses: dict[str, str] = {}
     unavailable: dict[str, str] = {}
+    cache = ProbeCache()
     for host in hosts:
         cancelled(stop)
         try:
-            reason, address = covered_address(f"https://{host}/", settings, pin=True, stop=stop)
+            reason, address = covered_address(
+                f"https://{host}/", settings, pin=True, stop=stop, cache=cache
+            )
         except InterruptedError:
             raise
         except OSError:
@@ -338,6 +342,7 @@ def run_adaptive(
     *,
     memory: SelectionMemory | None = None,
     check_now: threading.Event | None = None,
+    metrics: Callable[[EngineReading], None] | None = None,
 ) -> None:
     """Select a method, verify it after activation and watch each site independently."""
     p = cfg.adaptive
@@ -345,6 +350,7 @@ def run_adaptive(
         raise ValueError("Не задан профиль Zapret-FLURUX.")
     with ExitStack() as stack:
         bench = Benchmark(stack)
+        bench.metrics = metrics
         method = p.method
         pace = WatchPace(int(p.interval))
         offset = randbelow(len(METHODS))

@@ -29,7 +29,7 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
                 code[4]=static_cast<wchar_t>(L'0'+index);
                 const wstring repeats=adaptive[4];
                 rc=zapret(dir,signals,code,lists,adaptive[1],adaptive[2],adaptive[3],L"package",
-                          repeats==L"0"?L"":repeats);
+                          repeats==L"0"?L"":repeats,slot+2);
             }else if(index==60){
                 auto data=reinterpret_cast<const volatile BYTE*>(slot)+8;
                 wstring id;

@@ -15,6 +15,7 @@ from route_manager.config import (
     ZapretConfig,
     torrc,
 )
+from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory
 from route_manager.flurux_runtime import run_adaptive
 from route_manager.noise import CoverTraffic, Noise
@@ -41,6 +42,12 @@ class Update:
     kind: str
     message: str
     ready: bool = False
+    measurement: EngineReading | None = None
+
+    @classmethod
+    def performance(cls, reading: EngineReading) -> "Update":
+        """Share the same process sample with the journal and the load panel."""
+        return cls("zapret", "performance", reading.summary(), measurement=reading)
 
 
 class LogTail:
@@ -120,7 +127,7 @@ class Session:
 
     def _zapret(self, config: ZapretConfig) -> None:
         self.emit("zapret", "status", "Ожидание Windows UAC")
-        if config.adaptive and (config.adaptive.method == "auto" or config.adaptive.watch):
+        if config.adaptive:
             started = False
 
             def changing() -> None:
@@ -152,6 +159,9 @@ class Session:
             def report(message: str) -> None:
                 self.emit("zapret", "log", message)
 
+            def metrics(reading: EngineReading) -> None:
+                self.events.put(Update.performance(reading))
+
             run_adaptive(
                 config,
                 self.stop,
@@ -161,6 +171,7 @@ class Session:
                 outcome,
                 memory=SelectionMemory(self.data, report),
                 check_now=self.check_now,
+                metrics=metrics,
             )
             return
         with (

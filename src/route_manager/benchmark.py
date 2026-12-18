@@ -13,6 +13,7 @@ from time import monotonic
 
 from route_manager import flowseal
 from route_manager.config import ZapretConfig
+from route_manager.engine_metrics import EngineReading, engine_reading
 from route_manager.private_files import kernel
 from route_manager.security import guard_path
 from route_manager.task_policy import IPSETS
@@ -32,6 +33,7 @@ class Benchmark:
         self.events: dict[str, int] = {}
         self.scope: Lists | None = None
         self.fixed: tuple[str, ...] = ()
+        self.metrics: Callable[[EngineReading], None] | None = None
 
     @staticmethod
     def _fixed(cfg: ZapretConfig) -> tuple[str, ...]:
@@ -124,7 +126,7 @@ class Benchmark:
         for key in ("stop", "ready", "done"):
             if not kernel.ResetEvent(self.events[key]):
                 raise ct.WinError(ct.get_last_error())
-        self.slot[: len(payload)] = payload
+        self.slot[:] = payload.ljust(64, b"\0")
         if not kernel.SetEvent(self.events["request"]):
             raise ct.WinError(ct.get_last_error())
         try:
@@ -136,9 +138,18 @@ class Benchmark:
                 if monotonic() > limit:
                     raise TimeoutError("Движок не сообщил о готовности.")
             alive()
+            if cfg.adaptive and self.metrics:
+                startup = engine_reading(self.slot[:], payload[0], startup=True)
+                if startup:
+                    self.metrics(startup)
             yield alive
         finally:
             kernel.SetEvent(self.events["stop"])
             while not wait_handle(self.events["done"], 100):
                 if wait_handle(self.process):
                     break
+            else:
+                if cfg.adaptive and self.metrics:
+                    active = engine_reading(self.slot[:], payload[0], startup=False)
+                    if active:
+                        self.metrics(active)

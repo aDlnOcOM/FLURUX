@@ -18,7 +18,7 @@ from route_manager.diagnostics import (
     stun,
 )
 from route_manager.flurux_policy import MODE, VOICE_PORTS, Policy
-from route_manager.probe_scope import DnsCache, covered_addresses, stun_addresses
+from route_manager.probe_scope import ProbeCache, covered_addresses, stun_addresses
 from route_manager.task_checks import TaskChecks
 from route_manager.zapret_lists import domain_name
 
@@ -128,7 +128,7 @@ def _page(
     url: str,
     cfg: Settings,
     stop: threading.Event,
-    cache: DnsCache,
+    cache: ProbeCache,
     *,
     quic: bool = False,
     image: bool = False,
@@ -201,9 +201,9 @@ def voice_port(port: int) -> bool:
     return False
 
 
-def _voice(options: Checks, cfg: Settings, stop: threading.Event) -> Reading:
+def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCache) -> Reading:
     target = Targets.parse("example.org", "", options.udp)
-    reason, addresses = stun_addresses(target.udp_host, target.udp_port, cfg, stop)
+    reason, addresses = stun_addresses(target.udp_host, target.udp_port, cfg, stop, cache)
     name = "Голос · STUN"
     if reason or not addresses:
         return Reading(
@@ -229,12 +229,14 @@ def _measure(
     cfg: Settings,
     opts: Checks,
     stop: threading.Event,
-    cache: DnsCache,
+    cache: ProbeCache,
     **flags: bool,
 ) -> Reading:
     cancelled(stop)
     try:
-        return _page(name, url, cfg, stop, cache, **flags) if url else _voice(opts, cfg, stop)
+        return (
+            _page(name, url, cfg, stop, cache, **flags) if url else _voice(opts, cfg, stop, cache)
+        )
     except InterruptedError:
         raise
     except socket.gaierror:
@@ -258,7 +260,7 @@ def service_checks(cfg: Settings, options: Checks, stop: threading.Event) -> Ite
     hosts = _websites(policy) if options.web or options.quic else {}
     families = ("ipv4", "ipv6") if options.family == "split" else (options.family,)
     deadline = monotonic() + 60
-    cache: DnsCache = {}
+    cache = ProbeCache()
     limited: set[str] = set()
     for family in families:
         cancelled(stop)

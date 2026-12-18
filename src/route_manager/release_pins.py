@@ -1,6 +1,6 @@
 """SHA-256 of Windows release files, derived from verified release archives."""
 
-GUARD_HASH = "7b37fa04dfdf14f308adb2b3a1e9a11c71d9b0e439390248441ae5934e38da1d"
+GUARD_HASH = "8154d441b772308fc950a447cabbac0142b21d1ea9c2551480dccab435fc07ae"
 ENGINE_FILES = {
     "8f30682ee198855440d2a7fe070d5d3653793b2d01bb8c85eea88f93bbe7c8b9": {
         "libcronet.dll": "3217c6260fbca5f16072e0b79735742f40109a63bb0ff88fd6b96dd6b54a2928",
