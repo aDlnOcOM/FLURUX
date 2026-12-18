@@ -68,6 +68,7 @@ class SimpleOptions:
             quic=self.quic,
             watch=self.watch,
             target="www.youtube.com" if youtube else "discord.com",
+            include_services=True,
         )
 
     def template(self, saved: Settings, region: str, tor: str) -> Settings:

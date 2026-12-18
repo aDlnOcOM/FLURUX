@@ -98,6 +98,7 @@ class SimplePanel(ttk.Notebook):
         self.request: Settings | None = None
         self.installing = False
         self.route = tk.StringVar(value=ROUTES[options.route])
+        self.partial = False
         self.active_route = tk.StringVar()
         self.advanced_busy = False
         self.bridge = tk.StringVar(value=BRIDGES[options.bridge])
@@ -332,7 +333,7 @@ class SimplePanel(ttk.Notebook):
         self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))
         self._paragraph(
             right,
-            "Автоподбор сравнивает три способа на сайте YouTube или Discord, если выбран только он. При повторном подборе сайт проверяется раз в минуту. Два сбоя запускают новый подбор.",
+            "Автоподбор проверяет выбранные сайты и повторяет попытки для двух лучших методов. Фоновая проверка идёт раз в минуту. Два сбоя подряд на одном сайте запускают новый подбор.",
             "CardMuted.TLabel",
         )
         footer = ttk.Frame(page)
@@ -522,6 +523,8 @@ class SimplePanel(ttk.Notebook):
 
     def event(self, event: "Update") -> None:
         """Keep the simplified status synchronized with the shared worker queue."""
+        if event.engine == "zapret" and event.kind in ("status", "done"):
+            self.partial = False
         if event.kind == "component-feed-done" and self.request:
             self.advance()
         elif self.installing and event.kind in (
@@ -535,6 +538,9 @@ class SimplePanel(ttk.Notebook):
             elif event.kind == "component-error":
                 self.cancel()
                 self.message.set(event.message)
+        elif event.kind == "selection":
+            self.partial = not event.ready
+            self.message.set(event.message)
         elif event.kind in ("check", "exit", "download-error"):
             self.message.set(event.message)
         elif event.kind == "log" and event.engine in self.app.expected_engines:
@@ -661,7 +667,9 @@ class SimplePanel(ttk.Notebook):
                 else "Проверяем компоненты…",
             )
         elif live:
-            if ready and (not tor or app.tor_ready):
+            if ready and self.partial:
+                state, detail = "Частично", "Доступность всех сайтов не подтверждена."
+            elif ready and (not tor or app.tor_ready):
                 state = "Подключено"
                 detail = (
                     "Откройте Edge, чтобы использовать выбранный IP."

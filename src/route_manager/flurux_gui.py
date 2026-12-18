@@ -8,7 +8,15 @@ from typing import TYPE_CHECKING
 from route_manager import flowseal_install as packages
 from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
-from route_manager.flurux_policy import CHOICES, INTERVALS, LABEL, PRESETS, VOICE_PORTS, Policy
+from route_manager.flurux_policy import (
+    CHOICES,
+    INTERVALS,
+    LABEL,
+    PRESETS,
+    VOICE_PORTS,
+    WORKERS,
+    Policy,
+)
 from route_manager.theme import HERO, NeonFrame
 from route_manager.zapret_presets import FAMILIES
 
@@ -37,6 +45,8 @@ class FluruxPanel(ttk.Frame):
         self.watch = tk.BooleanVar(value=p.watch)
         self.target = tk.StringVar(value=p.target)
         self.interval = tk.StringVar(value=p.interval)
+        self.include_services = tk.BooleanVar(value=p.include_services)
+        self.workers = tk.StringVar(value=WORKERS[p.workers])
         self.tcp = tk.StringVar(value=p.tcp)
         self.udp = tk.StringVar(value=p.udp)
         self.tcp_limit = tk.StringVar(value=p.tcp_limit)
@@ -124,21 +134,23 @@ class FluruxPanel(ttk.Frame):
             5,
             "До 16 портов через запятую. Лимит задаёт число первых исходящих пакетов с данными на соединение. Семейство IP общее с вкладкой Zapret.",
         )
-        field(health, 0, "Сайт HTTPS", self.target)
-        note(
+        field(health, 0, "Домен HTTPS", self.target)
+        self.services_box = ttk.Checkbutton(
             health,
-            1,
-            "Введите домен из выбранных правил. Для подбора при запуске выберите «Автоподбор по HTTPS» в поле «Метод TLS».",
+            text="Добавить сайты YouTube и Discord из правил",
+            variable=self.include_services,
         )
+        self.services_box.grid(row=1, column=0, columnspan=2, sticky="w", pady=4)
+        self.workers_box = field(health, 2, "Проверять", self.workers, tuple(WORKERS.values()))
         self.watch_box = ttk.Checkbutton(
             health, text="Повторять подбор после двух сбоев", variable=self.watch
         )
-        self.watch_box.grid(row=2, column=0, columnspan=2, sticky="w", pady=6)
-        self.interval_box = field(health, 3, "Интервал, с", self.interval, INTERVALS)
+        self.watch_box.grid(row=3, column=0, columnspan=2, sticky="w", pady=4)
+        self.interval_box = field(health, 4, "Интервал, с", self.interval, INTERVALS)
         note(
             health,
-            4,
-            "Проверка обращается к сайту через TCP 443. Выбирается метод с наименьшим временем до первого байта. Смена метода кратко прерывает работу движка.",
+            5,
+            "Укажите домен из правил и TCP 443. Для запуска выберите «Автоподбор по HTTPS» на вкладке «Правила». Сначала учитывается доступность сайтов, затем задержка.",
         )
 
         preview = NeonFrame(self, surface=HERO)
@@ -189,6 +201,8 @@ class FluruxPanel(ttk.Frame):
             self.watch,
             self.method,
             self.interval,
+            self.include_services,
+            self.workers,
             self.tcp,
             self.udp,
             self.tcp_limit,
@@ -215,6 +229,8 @@ class FluruxPanel(ttk.Frame):
             watch=self.watch.get(),
             target=self.target.get().strip(),
             interval=self.interval.get(),
+            include_services=self.include_services.get(),
+            workers=next(key for key, label in WORKERS.items() if label == self.workers.get()),
         )
 
     def preset(self, name: str) -> None:
@@ -240,6 +256,8 @@ class FluruxPanel(ttk.Frame):
             (self.udp_budget, p.voice or udp),
             (self.method_box, p.web),
             (self.watch_box, p.web),
+            (self.services_box, p.youtube or p.discord),
+            (self.workers_box, p.include_services and (p.youtube or p.discord)),
             (self.interval_box, p.watch),
         ):
             widget.state(["!disabled" if enabled else "disabled"])

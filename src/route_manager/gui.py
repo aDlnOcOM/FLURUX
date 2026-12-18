@@ -1127,6 +1127,11 @@ class App:
                         event.ready and self.session is not None and not self.session.stop.is_set()
                     )
                 self._refresh_controls()
+            elif event.kind == "selection":
+                prefix = "Подбор завершён" if event.ready else "Частично"
+                summary = f"{prefix} · {event.message}"
+                self.zapret.notice.set(summary)
+                self._log(event.engine, summary)
             elif event.kind == "log":
                 self._log(event.engine, event.message)
                 if event.engine == "zapret":

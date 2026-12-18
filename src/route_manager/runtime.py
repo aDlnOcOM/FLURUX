@@ -144,12 +144,16 @@ class Session:
                     ),
                 )
 
+            def outcome(message: str, complete: bool) -> None:
+                self.emit("zapret", "selection", message, ready=complete)
+
             run_adaptive(
                 config,
                 self.stop,
                 lambda message: self.emit("zapret", "log", message),
                 changing,
                 ready,
+                outcome,
             )
             return
         with (

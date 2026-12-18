@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from route_manager.config import Settings, TorConfig, load_settings, save_settings, zapret_options  # noqa: E402
 from route_manager.exits import ExitIP  # noqa: E402
-from route_manager.flurux_policy import MODE, Policy  # noqa: E402
+from route_manager.flurux_policy import MODE, WORKERS, Policy  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402
 from route_manager.simple_mode import PROFILES, ROUTES, SERVICES, SimpleOptions  # noqa: E402
@@ -36,6 +37,10 @@ class TemplateTests(TestCase):
                     policy = Policy.read(draft.flurux_options)
                     self.assertEqual(policy.youtube, service != "discord")
                     self.assertEqual(policy.discord, service != "youtube")
+                    self.assertTrue(policy.include_services)
+                    self.assertEqual(
+                        len(policy.check_hosts((), (), "443")), 2 if service == "both" else 1
+                    )
                     self.assertEqual(policy.voice, service != "youtube")
                     self.assertEqual(policy.method == "auto", profile == "Автоподбор")
                     self.assertTrue(policy.watch)
@@ -138,10 +143,17 @@ class SimpleDesktopTests(TestCase):
         self._open()
         self.assertFalse(self.app.dumb_mode.get())
         self.app.mode_switch.focus_force()
-        self.root.update()
+        deadline = time.monotonic() + 2
+        while self.root.focus_get() != self.app.mode_switch and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertEqual(self.root.focus_get(), self.app.mode_switch)
         self.app.mode_switch.event_generate("<KeyPress-space>")
         self.app.mode_switch.event_generate("<KeyRelease-space>")
-        self.root.update()
+        deadline = time.monotonic() + 2
+        while not self.panel.winfo_ismapped() and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.01)
         self.assertTrue(self.panel.winfo_ismapped())
         self.assertEqual(load_settings(self.app.settings_path).dumb_mode, "on")
 
@@ -155,6 +167,27 @@ class SimpleDesktopTests(TestCase):
             self.root.update()
             self.assertEqual(self.app.dumb_mode.get(), expected)
             self.assertEqual(self.panel.winfo_ismapped(), expected)
+
+    def test_advanced_parallel_settings_and_persistence(self) -> None:
+        self.app.show_full_tab("flurux")
+        view = self.app.flurux
+        view.pages.select(2)
+        self.root.update()
+        self.assertTrue(view.workers_box.instate(["disabled"]))
+        view.services_box.invoke()
+        self.assertTrue(view.workers_box.instate(["!disabled"]))
+        view.workers.set(WORKERS["2"])
+        self.root.update()
+        page = view.workers_box.master
+        for widget in page.winfo_children():
+            self.assertLessEqual(widget.winfo_y() + widget.winfo_height(), page.winfo_height() + 1)
+        view.save()
+        saved = Policy.read(load_settings(self.app.settings_path).flurux_options)
+        self.assertTrue(saved.include_services)
+        self.assertEqual(saved.workers, "2")
+        self._close()
+        self._open()
+        self.assertEqual(self.app.flurux.policy(), saved)
 
     def test_home_shortcuts_persist_without_changing_advanced_profile(self) -> None:
         app, p = self.app, self.panel
@@ -223,6 +256,13 @@ class SimpleDesktopTests(TestCase):
         app._poll()
         self.root.update()
         self.assertTrue(p.test_discord.winfo_ismapped())
+        app.events.put(Update("zapret", "selection", "Discord 1/3", False))
+        app._poll()
+        self.assertEqual(p.state_text.get(), "Частично")
+        self.assertEqual(p.message.get(), "Discord 1/3")
+        app.events.put(Update("zapret", "selection", "Discord 3/3", True))
+        app._poll()
+        self.assertEqual(p.state_text.get(), "Подключено")
         self.assertFalse(p.test_youtube.winfo_ismapped())
         self.assertFalse(p.quick.winfo_ismapped())
         p.services.set(SERVICES["youtube"])
