@@ -7,6 +7,7 @@ import tempfile
 import threading
 from contextlib import nullcontext
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -226,9 +227,7 @@ class RecoveryTests(TestCase):
         self.sample.side_effect = [reply for pair in rows for reply in pair]
         with (
             patch.object(stop, "wait", side_effect=[False] * len(rows) + [True]),
-            patch(
-                RUNTIME + "monotonic", side_effect=([0] * 10 if manual else range(0, 100000, 1000))
-            ),
+            patch(RUNTIME + "monotonic", side_effect=count(0, 0 if manual else 1000)),
         ):
             return _watch(
                 replace(self.cfg, adaptive=replace(self.p, watch=True)),
@@ -252,6 +251,84 @@ class RecoveryTests(TestCase):
             self.assertEqual(pace.delay, 900)
             self.watch([(OK, OK)], pace)
             self.assertEqual(pace.delay, 60)
+
+    def test_two_networks_on_one_adapter_never_share_failures_or_a_saved_method(self) -> None:
+        self.memory.save(self.key, "split")
+        pace = WatchPace(60)
+        identities = [b"adapter-network", b"second-network"] * 120
+
+        def resolve(*_: object) -> Sites:
+            self.network.return_value = identities.pop(0)
+            return Sites(self.sites.addresses, "both", 1, {})
+
+        with patch(RUNTIME + "resolve_sites", side_effect=resolve):
+            self.assertIsNone(self.watch([(OK, ERROR)] * len(identities), pace))
+            self.assertFalse(identities)
+            self.assertEqual(self.sample.call_count, 480)
+            self.bench.running.assert_not_called()
+            self.sample.side_effect = None
+            identities.append(b"second-network")
+            self.connect()
+        self.assertEqual(self.bench.running.call_count, 6)
+        second = Sites(self.sites.addresses, "both", 1, {})
+        self.assertIn(self.memory.read(second.memory_key(self.cfg)), METHODS)
+        self.assertEqual(self.memory.read(self.key), "")
+
+    def test_recovery_cannot_trade_one_site_for_another_or_leave_failure_unresolved(self) -> None:
+        sites = self.watch([(OK, ERROR)] * 2, WatchPace(60))
+        assert sites
+        self.assertEqual(sites.working, {YT})
+        self.assertEqual(sites.affected, {CHAT})
+        for row in ([ERROR, OK], [OK, ERROR]):
+            with self.subTest(row=row):
+                self.sample.side_effect = row * 7
+                self.assertIsNone(
+                    choose(self.bench, self.cfg, sites, threading.Event(), self.log, "split")
+                )
+        self.sample.side_effect = [OK, OK] * 7
+        self.assertIsNotNone(
+            choose(self.bench, self.cfg, sites, threading.Event(), self.log, "split")
+        )
+
+    def test_shortlist_keeps_slower_recovery_and_verifies_it_again(self) -> None:
+        custom = "example.org"
+        sites = Sites({**self.sites.addresses, custom: "192.0.2.6"}, "both", 1, {})
+        sites.working = frozenset({YT})
+        sites.affected = frozenset({CHAT})
+        fast = [OK, ERROR, OK]
+        slow = [Reply(200, 120), OK, ERROR]
+        self.sample.side_effect = fast * 2 + slow * 3 + fast * 2
+        winner = choose(self.bench, self.cfg, sites, threading.Event(), self.log, "split")
+        assert winner
+        self.assertEqual(winner.method, "overlap")
+        self.assertEqual(winner.confirmed(), {YT, CHAT})
+        self.assertEqual(self.sample.call_count, 21)
+
+    def test_late_rate_limit_cannot_discard_healthy_site_to_justify_switch(self) -> None:
+        sites = self.watch([(OK, ERROR)] * 2, WatchPace(60))
+        assert sites
+        self.sample.reset_mock()
+        self.sample.side_effect = [OK, OK] * 3 + [Reply(429, None), OK] + [OK] * 3
+        self.assertIsNone(choose(self.bench, self.cfg, sites, threading.Event(), self.log, "split"))
+        self.assertEqual([c.args[0] for c in self.sample.call_args_list].count(YT), 4)
+        self.assertEqual(self.sample.call_count, 8)
+        self.assertEqual(self.bench.running.call_count, 4)
+
+    def test_recovery_can_restore_one_of_several_failed_sites(self) -> None:
+        sites = self.watch([(ERROR, ERROR)] * 2, WatchPace(60))
+        assert sites
+        self.assertEqual(sites.affected, {YT, CHAT})
+        self.sample.side_effect = [Reply(429, None), OK] + [OK] * 6
+        winner = choose(self.bench, self.cfg, sites, threading.Event(), self.log, "split")
+        assert winner
+        self.assertEqual(winner.confirmed(), {CHAT})
+
+    def test_initial_verification_requires_a_site_confirmed_during_selection(self) -> None:
+        self.sample.side_effect = [OK, ERROR] * 7 + [ERROR, OK]
+        with self.assertRaisesRegex(OSError, "подтверждённых сайтов"):
+            self.connect()
+        self.outcome.assert_not_called()
+        self.assertFalse(self.memory.path.exists())
 
     def test_legitimate_http_and_certificate_failures_do_not_change_method(self) -> None:
         for error in (Reply(302, 10), Reply(403, 15), Reply(500, 5), Reply(0, None, "curl 60")):

@@ -81,6 +81,8 @@ class Sites:
     unavailable: dict[str, str]
     interfaces: dict[str, int] = field(init=False, repr=False)
     networks: dict[int, bytes] = field(init=False, repr=False)
+    working: frozenset[str] = field(default_factory=frozenset, init=False)
+    affected: frozenset[str] = field(default_factory=frozenset, init=False)
 
     def __post_init__(self) -> None:
         self.interfaces = {host: route_interface(ip) for host, ip in self.addresses.items()}
@@ -96,6 +98,12 @@ class Sites:
         if self.unavailable:
             return ""
         return selection_key(cfg, {host: self.route(host)[1:] for host in self.addresses})
+
+    def improves(self, confirmed: set[str]) -> bool:
+        """Preserve healthy sites and recover at least one repeated failure during monitoring."""
+        return self.working <= confirmed and (
+            not self.affected or not self.affected.isdisjoint(confirmed)
+        )
 
     def _check_routes(self) -> None:
         if any(
@@ -208,6 +216,11 @@ def choose(
                     trial.rounds.append(sites.measure(stop))
                     alive()
                     cancelled(stop)
+                    if sites.affected and not sites.improves(
+                        sites.addresses.keys() - sites.unavailable.keys()
+                    ):
+                        log("Сайт ограничил запросы. Прерываем подбор и возвращаем прежний метод.")
+                        return None
                 log("Автоподбор · " + trial.summary())
         # A 429 invalidates this site for all methods, even those measured before the limit.
         for trial in trials:
@@ -215,7 +228,13 @@ def choose(
                 for host, reason in sites.unavailable.items():
                     row[host] = Reply(0, None, reason)
         trials = [trial for trial in trials if trial.confirmed()]
+        # Prefer a useful recovery in the shortlist. One missed probe may still be transient.
         trials.sort(key=lambda item: item.rank(previous), reverse=True)
+        if sites.affected:
+            if phase == 1:
+                trials.sort(key=lambda item: sites.improves(item.confirmed()), reverse=True)
+            else:
+                trials = [trial for trial in trials if sites.improves(trial.confirmed())]
         trials = trials[:2]
         if not trials:
             break
@@ -224,7 +243,7 @@ def choose(
     if trials:
         return trials[0]
     if previous:
-        log("Нет устойчивых ответов HTTPS. Возвращаем прежний метод.")
+        log("Не удалось улучшить доступность сайтов. Возвращаем прежний метод.")
         return None
     raise OSError("Нет устойчивых ответов HTTPS 2xx. Проверьте сайт или выберите метод вручную.")
 
@@ -291,6 +310,8 @@ def _watch(
             pace.pause()
             if repeated and _can_compare(current, answers, repeated):
                 cancelled(stop)
+                current.working = frozenset(host for host, reply in answers.items() if reply.ok)
+                current.affected = frozenset(repeated)
                 return current
             reason = (
                 "Доступ в интернет не подтверждён."
@@ -410,22 +431,23 @@ def run_adaptive(
                         continue
                     alive()
                     passed = {host for host, reply in answers.items() if reply.ok}
-                    if not passed and method == "auto":
+                    confirmed = trial.confirmed()
+                    if method == "auto" and confirmed.isdisjoint(passed):
                         raise OSError(
-                            "После запуска выбранного метода сайты не ответили. Повторите подбор."
+                            "После запуска ни один из подтверждённых сайтов не ответил. Повторите подбор."
                         )
-                    if method not in ("auto", selected) and not trial.confirmed() <= passed:
+                    if method not in ("auto", selected) and not confirmed <= passed:
                         log(
                             "Проверка после запуска не подтвердила результат. Возвращаем прежний метод."
                         )
                         rollback = True
                         continue
-                    complete = len(passed) == len(answers) == len(trial.confirmed())
+                    complete = passed == confirmed == answers.keys()
                     cancelled(stop)
                     if complete and memory and p.remember and p.method == "auto":
                         memory.save(sites.memory_key(cfg), selected)
                     report = trial.summary()
-                    for host in sorted(trial.confirmed() - passed):
+                    for host in sorted(confirmed - passed):
                         report += f" · {site_name(host)} сейчас — {answers[host].description}"
                 elif sites:
                     report = "Сохранён прежний метод. Доступность сайтов не подтверждена."
