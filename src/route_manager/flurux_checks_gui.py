@@ -2,6 +2,7 @@
 
 import threading
 import tkinter as tk
+from datetime import datetime
 from queue import SimpleQueue
 from tkinter import ttk
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from route_manager.accessibility import named
 from route_manager.config import Settings
 from route_manager.diagnostics import DEFAULT_UDP
 from route_manager.flurux_checks import FAMILIES, Checks, Reading, service_checks
+from route_manager.flurux_comparison import Comparison, compare, comparison_summary
 from route_manager.flurux_policy import MODE, Policy
 from route_manager.theme import ACCENT, DANGER, HERO, PANEL, NeonFrame
 
@@ -25,8 +27,12 @@ class ServicePanel(ttk.Frame):
         self.app = app
         self.busy = False
         self.cfg: Settings | None = None
-        self.queue: SimpleQueue[Reading | None] = SimpleQueue()
+        self.queue: SimpleQueue[Reading | bool] = SimpleQueue()
         self.rows: list[Reading] = []
+        self.reference: tuple[Reading, ...] = ()
+        self.reference_time = ""
+        self.finished = ""
+        self.differences: list[Comparison] = []
         self.media = tk.StringVar()
         self.udp = tk.StringVar(value=DEFAULT_UDP)
         self.family = tk.StringVar()
@@ -97,21 +103,25 @@ class ServicePanel(ttk.Frame):
 
         bar = ttk.Frame(self)
         bar.grid(row=2, column=0, sticky="ew", pady=5)
-        ttk.Label(bar, textvariable=self.summary, style="Meta.TLabel").pack(side="left")
+        bar.columnconfigure(0, weight=1)
+        ttk.Label(bar, textvariable=self.summary, style="Meta.TLabel", width=1).grid(
+            row=0, column=0, sticky="ew"
+        )
+        self.pin = ttk.Button(bar, text="Закрепить A", command=self._pin, state="disabled")
+        self.pin.grid(row=0, column=1)
+        self.toggle = ttk.Button(bar, text="Сравнить A/B", command=self._toggle, state="disabled")
+        self.toggle.grid(row=0, column=2, padx=5)
         self.copy = ttk.Button(bar, text="Копировать отчёт", command=self._copy, state="disabled")
-        self.copy.pack(side="right")
+        self.copy.grid(row=0, column=3)
         results = ttk.Frame(self)
         results.grid(row=3, column=0, sticky="nsew")
         results.columnconfigure(0, weight=1)
         results.rowconfigure(0, weight=1)
-        columns = ("Проверка", "Сеть", "Результат", "Измерение")
         self.table = named(
-            ttk.Treeview(results, columns=columns, show="headings", selectmode="browse", height=4),
+            ttk.Treeview(results, show="headings", selectmode="browse", height=4),
             "Результаты проверки сервисов",
         )
-        for key, width in zip(columns, (224, 78, 158, 156), strict=True):
-            self.table.heading(key, text=key, anchor="w")
-            self.table.column(key, width=width, minwidth=60)
+        self._columns()
         self.table.tag_configure("Сбой", foreground=DANGER)
         self.table.tag_configure("Частично", foreground=ACCENT)
         self.table.grid(row=0, column=0, sticky="nsew")
@@ -176,6 +186,8 @@ class ServicePanel(ttk.Frame):
         self.detail.set(
             "Будут проверены выбранные сайты активного профиля. Для голоса измеряются потери и задержка UDP. Проверить сам звонок можно в Discord."
         )
+        if self.reference:
+            self._show_reference()
         app.simple.pack_forget()
         app.help.tabs.pack_forget()
         self.pack(fill="both", expand=True)
@@ -209,7 +221,115 @@ class ServicePanel(ttk.Frame):
     def _reset(self) -> None:
         self.table.delete(*self.table.get_children())
         self.rows.clear()
+        self.finished = ""
+        self.differences.clear()
+        self._columns()
+        self.pin.state(["disabled"])
+        self.toggle.state(["disabled"])
+        self.toggle.configure(text="Сравнить A/B")
         self.copy.state(["disabled"])
+
+    def _columns(self) -> None:
+        titles: tuple[str, ...]
+        widths: tuple[int, ...]
+        if self.differences:
+            titles = (
+                "Проверка",
+                "IP",
+                f"A · {self.reference_time}",
+                f"B · {self.finished}",
+                "B − A",
+            )
+            widths = (188, 66, 124, 124, 136)
+        else:
+            titles = ("Проверка", "Сеть", "Результат", "Измерение")
+            widths = (224, 78, 158, 156)
+        self.table.configure(columns=tuple(str(i) for i in range(len(titles))))
+        for i, (title, width) in enumerate(zip(titles, widths, strict=True)):
+            self.table.heading(str(i), text=title, anchor="w")
+            self.table.column(str(i), width=width, minwidth=55)
+
+    def _counts(self) -> str:
+        ok = sum(r.status == "Успешно" for r in self.rows)
+        skipped = sum(r.status in ("Пропущено", "Не измерено") for r in self.rows)
+        if len(self.rows) == skipped:
+            return f"Без измерения {skipped}"
+        return f"Успешно {ok} из {len(self.rows) - skipped}  ·  Без измерения {skipped}"
+
+    def _pin(self) -> None:
+        if self.busy:
+            return
+        if self.reference:
+            self.reference = ()
+            self.reference_time = ""
+            self.pin.configure(text="Закрепить A")
+            self.go.configure(text="Проверить")
+            self.toggle.state(["disabled"])
+            if self.differences:
+                self._toggle()
+            self.pin.state(
+                [
+                    "!disabled"
+                    if self.finished and any(r.comparable for r in self.rows)
+                    else "disabled"
+                ]
+            )
+            if self.finished:
+                self.summary.set(self._counts())
+            self.detail.set("Замер A сброшен. Можно закрепить новый результат.")
+        elif self.finished and any(r.comparable for r in self.rows):
+            self.reference = tuple(self.rows)
+            self.reference_time = self.finished
+            self._show_reference()
+
+    def _show_reference(self) -> None:
+        self.rows = list(self.reference)
+        self.finished = self.reference_time
+        self.pin.configure(text="Сбросить A")
+        self.pin.state(["!disabled"])
+        self.copy.state(["!disabled"])
+        self.go.configure(text="Проверить B")
+        self._render(select_first=False)
+        self.summary.set(f"A · {self.reference_time} · закреплён")
+        self.detail.set(
+            "Смените сеть или повторите замер здесь. Нажмите «Проверить B» с теми же целями. "
+            "Замер A останется в памяти до сброса или выхода из FLURUX."
+        )
+
+    def _render(self, *, select_first: bool = True) -> None:
+        self.table.delete(*self.table.get_children())
+        self._columns()
+        if self.differences:
+            for i, pair in enumerate(self.differences):
+                self.table.insert("", "end", iid=str(i), values=pair.columns)
+        else:
+            for i, row in enumerate(self.rows):
+                self._insert(i, row)
+        if self.table.get_children():
+            self.table.focus("0")
+            if select_first:
+                self.table.selection_set("0")
+                self._select()
+
+    def _insert(self, idx: int, row: Reading) -> None:
+        self.table.insert(
+            "",
+            "end",
+            iid=str(idx),
+            values=(row.name, row.family, row.status, row.value),
+            tags=(row.status,),
+        )
+
+    def _toggle(self) -> None:
+        if self.differences:
+            self.differences.clear()
+            self.toggle.configure(text="Сравнить A/B")
+            self.summary.set(self._counts())
+        elif self.reference and self.finished:
+            self.differences = compare(self.reference, self.rows)
+            self.toggle.configure(text="Результаты B")
+            self.summary.set(comparison_summary(self.differences))
+        self._render()
 
     def _fields(self) -> None:
         for k, box in self.boxes.items():
@@ -275,9 +395,11 @@ class ServicePanel(ttk.Frame):
         threading.Thread(target=self._work, args=(self.cfg, opts, diag.cancel), daemon=True).start()
 
     def _work(self, cfg: Settings, opts: Checks, stop: threading.Event) -> None:
+        complete = False
         try:
             for result in service_checks(cfg, opts, stop):
                 self.queue.put(result)
+            complete = True
         except InterruptedError:
             pass
         except (OSError, ValueError):
@@ -285,7 +407,7 @@ class ServicePanel(ttk.Frame):
                 Reading("Параметры", "—", "Сбой", "—", "Проверьте домен и настройки профиля.")
             )
         finally:
-            self.queue.put(None)
+            self.queue.put(complete)
 
     def poll(self) -> None:
         """Publish results on the Tk thread and release controls on every exit path."""
@@ -296,46 +418,55 @@ class ServicePanel(ttk.Frame):
             diag.cancel.set()
         while not self.queue.empty():
             row = self.queue.get_nowait()
-            if row is None:
+            if isinstance(row, bool):
                 self.busy = diag.busy = diag.uses_active = self.app.advanced.diagnosing = False
                 self._fields()
                 self.app._refresh_controls()
                 if self.rows:
                     self.copy.state(["!disabled"])
+                if self.reference:
+                    self.pin.state(["!disabled"])
                 if diag.cancel.is_set():
                     self.summary.set("Остановлено · результаты неполные")
+                elif not row:
+                    self.summary.set("Проверка не завершена")
+                elif self.rows:
+                    self.finished = datetime.now().strftime("%H:%M:%S")
+                    if self.reference:
+                        self.toggle.state(["!disabled"])
+                        self._toggle()
+                    elif any(r.comparable for r in self.rows):
+                        self.pin.state(["!disabled"])
                 if not self.rows:
                     self.summary.set("Остановлено" if diag.cancel.is_set() else "Нет измерений")
                     self.detail.set("Измерений нет. Проверьте соединение и выбранные задачи.")
                 return
             if diag.cancel.is_set():
                 continue
-            idx = str(len(self.rows))
+            idx = len(self.rows)
             self.rows.append(row)
-            self.table.insert(
-                "",
-                "end",
-                iid=idx,
-                values=(row.name, row.family, row.status, row.value),
-                tags=(row.status,),
-            )
+            self._insert(idx, row)
             if not self.table.selection():
-                self.table.selection_set(idx)
+                self.table.selection_set(str(idx))
+                self.table.focus(str(idx))
                 self._select()
-            ok = sum(r.status == "Успешно" for r in self.rows)
-            skipped = sum(r.status in ("Пропущено", "Не измерено") for r in self.rows)
-            self.summary.set(
-                f"Успешно {ok} из {len(self.rows) - skipped}  ·  Без измерения {skipped}"
-                if len(self.rows) > skipped
-                else f"Без измерения {skipped}"
-            )
+            self.summary.set(self._counts())
 
     def _select(self, event: object = None) -> None:
         selected = self.table.selection()
         if selected:
-            self.detail.set(self.rows[int(selected[0])].detail)
+            idx = int(selected[0])
+            self.detail.set(
+                self.differences[idx].detail if self.differences else self.rows[idx].detail
+            )
 
     def _copy(self) -> None:
         lines = ["FLURUX · " + self.summary.get()]
-        lines.extend(" · ".join((r.name, r.family, r.status, r.value, r.detail)) for r in self.rows)
+        if self.differences:
+            lines.append(f"A · {self.reference_time}   B · {self.finished}   Изменение B − A")
+            lines.extend(" | ".join((*pair.columns, pair.detail)) for pair in self.differences)
+        else:
+            lines.extend(
+                " · ".join((r.name, r.family, r.status, r.value, r.detail)) for r in self.rows
+            )
         self.app._copy("\n".join(lines))

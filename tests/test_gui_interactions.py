@@ -264,6 +264,89 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(app.diagnostics.busy)
             self.assertFalse(app.session.stop.is_set())
 
+    def test_comparison_survives_reconnect_and_cancel_but_resets_on_request(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_checks import Measurement, Reading
+        from route_manager.flurux_policy import MODE
+        from route_manager.runtime import Session
+
+        app = self.app
+        self.root.geometry("800x590")
+        app.show_full_tab("flurux")
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        app.expected_engines = {"zapret"}
+        app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+        panel = app.services
+        a = Reading(
+            "Сайт · YouTube",
+            "IPv4",
+            "Успешно",
+            "80 мс",
+            "HTTP/2",
+            measurement=Measurement(b"target", b"first", ms=80),
+        )
+        b = Reading(
+            "Сайт · YouTube",
+            "IPv4",
+            "Успешно",
+            "45 мс",
+            "HTTP/2",
+            measurement=Measurement(b"target", b"second", ms=45),
+        )
+        with patch(
+            "route_manager.flurux_checks_gui.service_checks", side_effect=[[a], [a], [b]]
+        ) as run:
+            panel.open()
+            self.assertTrue(panel.pin.instate(["disabled"]))
+            panel.go.invoke()
+            self.pump(lambda: not panel.busy)
+            panel.pin.invoke()
+            self.root.update()
+            self.assertIn("Проверить B", panel.detail.get())
+            self.assertEqual(panel.reference, (a,))
+            panel.back()
+            app.mode_switch.invoke()
+            app.session = Session(app.data, app.entry, app.events)
+            app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+            app._refresh_controls()
+            app.simple.service_button.invoke()
+            self.root.update()
+            run.assert_called_once()
+            self.assertEqual(panel.go.cget("text"), "Проверить B")
+            panel.go.invoke()
+            panel.abort.invoke()
+            self.pump(lambda: not panel.busy)
+            self.assertTrue(panel.toggle.instate(["disabled"]))
+            self.assertEqual(panel.reference, (a,))
+            panel.go.invoke()
+            self.pump(lambda: not panel.busy)
+            self.assertEqual(panel.differences[0].change, "−35 мс")
+            self.assertIn("A 1/1 → B 1/1", panel.summary.get())
+            self.assertEqual(len(panel.table["columns"]), 5)
+            for button in (panel.pin, panel.toggle, panel.copy):
+                self.assertTrue(button.winfo_ismapped())
+                self.assertLessEqual(
+                    button.winfo_x() + button.winfo_width(), button.master.winfo_width()
+                )
+            with patch.object(app, "_copy") as copy:
+                panel.copy.invoke()
+                report = copy.call_args.args[0]
+                self.assertIn("−35 мс", report)
+                self.assertNotIn("target", report)
+                self.assertNotIn("second", report)
+            panel.toggle.invoke()
+            self.assertFalse(panel.differences)
+            self.assertEqual(len(panel.table["columns"]), 4)
+            panel.toggle.invoke()
+            panel.pin.invoke()
+            self.assertFalse(panel.differences)
+            self.assertFalse(panel.reference)
+            self.assertTrue(panel.toggle.instate(["disabled"]))
+            self.assertEqual(panel.rows, [b])
+            self.assertEqual(run.call_count, 3)
+
     def test_service_screen_cancels_on_method_change_or_navigation(self) -> None:
         from route_manager.config import Settings
         from route_manager.flurux_checks import Checks, Reading
