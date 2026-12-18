@@ -1,0 +1,311 @@
+"""On-demand, profile-scoped service checks with no persisted network targets."""
+
+import socket
+import subprocess
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from time import monotonic
+from urllib.parse import urlsplit
+
+from route_manager.config import Settings, validated_url
+from route_manager.diagnostics import (
+    DEFAULT_UDP,
+    Targets,
+    cancelled,
+    http3_available,
+    http_sample,
+    stun,
+)
+from route_manager.flurux_policy import MODE, VOICE_PORTS, Policy
+from route_manager.probe_scope import DnsCache, covered_addresses, stun_addresses
+from route_manager.task_checks import TaskChecks
+from route_manager.zapret_lists import domain_name
+
+SEGMENT_TYPES = ("audio/", "video/", "application/octet-stream", "application/mp4")
+FAMILIES = {"both": "Авто", "split": "Сравнить IPv4 и IPv6", "ipv4": "IPv4", "ipv6": "IPv6"}
+CURL_ERRORS = {
+    "curl 6": "DNS · имя не разрешено",
+    "curl 7": "Соединение не установлено",
+    "curl 18": "Неполная передача",
+    "curl 28": "Истекло время ожидания",
+    "curl 35": "Ошибка согласования TLS",
+    "curl 56": "Ошибка при получении данных",
+    "curl 60": "Сертификат не прошёл проверку",
+    "curl 63": "Ответ превышает 1 МиБ",
+    "curl 95": "Ошибка HTTP/3",
+    "curl 96": "Ошибка соединения QUIC",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Checks:
+    """One manual run. Segment links are held in memory only for this request."""
+
+    web: bool = True
+    video: bool = False
+    voice: bool = False
+    quic: bool = False
+    media: str = field(default="", repr=False)
+    udp: str = DEFAULT_UDP
+    family: str = "both"
+
+    def validate(self, cfg: Settings) -> Policy:
+        """Check all user inputs before starting any network activity."""
+        if cfg.mode not in ("zapret", "both") or cfg.flow_profile != MODE:
+            raise ValueError("Сначала запустите Zapret-FLURUX.")
+        p = Policy.read(cfg.flurux_options)
+        if not any((self.web, self.quic, self.video, self.voice)):
+            raise ValueError("Выберите хотя бы одну проверку.")
+        if (
+            ((self.web or self.video or self.quic) and not p.web)
+            or (self.voice and not p.voice)
+            or (self.quic and not p.quic)
+        ):
+            raise ValueError("Эта проверка выключена в активном профиле.")
+        if self.family not in FAMILIES or cfg.ip_family not in ("both", self.family):
+            raise ValueError("Выберите семейство IP из активного профиля.")
+        if (self.web or self.quic) and not _websites(p):
+            raise ValueError("В профиле не задан сайт для проверки.")
+        if self.voice:
+            if not Targets.parse("example.org", "", self.udp).udp_host:
+                raise ValueError("Укажите сервер STUN.")
+        if self.video and self.media.strip():
+            try:
+                links = self.segments()
+                if not 2 <= len(links) <= 6 or len(set(links)) != len(links):
+                    raise ValueError
+            except ValueError:
+                raise ValueError(
+                    "Укажите от 2 до 6 разных HTTPS-ссылок на сегменты через пробел."
+                ) from None
+        return p
+
+    def segments(self) -> list[str]:
+        """Normalize and bound explicit media URLs without retaining fragments."""
+        result = []
+        for value in self.media.split():
+            url = validated_url(value)
+            if not value.lower().startswith("https://") or "#" in value or len(value) > 8192:
+                raise ValueError("Нужна прямая HTTPS-ссылка.")
+            result.append(url)
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """Evidence for a single service, without the URL, IP or credentials."""
+
+    name: str
+    family: str
+    status: str
+    value: str
+    detail: str
+    limited: bool = False
+
+
+def _websites(p: Policy) -> dict[str, str]:
+    targets: dict[str, str] = {}
+    if p.youtube:
+        targets["www.youtube.com"] = "YouTube"
+    if p.discord:
+        targets["discord.com"] = "Discord"
+    if p.custom and p.target.strip():
+        try:
+            targets.setdefault(domain_name(p.target.strip()), "Свой сайт")
+        except ValueError:
+            if not targets:
+                raise ValueError("Укажите домен для проверки в профиле Zapret-FLURUX.") from None
+    return targets
+
+
+def _protocol(address: str) -> str:
+    return "IPv6" if ":" in address else "IPv4"
+
+
+def _page(
+    name: str,
+    url: str,
+    cfg: Settings,
+    stop: threading.Event,
+    cache: DnsCache,
+    *,
+    quic: bool = False,
+    image: bool = False,
+    media: bool = False,
+) -> Reading:
+    family = FAMILIES[cfg.ip_family]
+    if quic and not http3_available():
+        return Reading(name, family, "Не измерено", "—", "Системный curl без поддержки HTTP/3.")
+    reason, addresses = covered_addresses(url, cfg, quic=quic, stop=stop, cache=cache)
+    if reason or not addresses:
+        return Reading(name, family, "Пропущено", "—", reason or "Нет подходящего адреса.")
+    types: tuple[str, ...] = SEGMENT_TYPES if media else ("image/",) if image else ()
+    if not types and urlsplit(url).hostname in ("www.youtube.com", "discord.com"):
+        types = ("text/html", "application/xhtml+xml")
+    note = ""
+    for address in addresses[:2]:
+        cancelled(stop)
+        family = _protocol(address)
+        code, first, speed, protocol = http_sample(
+            url,
+            None,
+            stop,
+            address=address,
+            family=cfg.ip_family,
+            follow=False,
+            quic=quic,
+            video=media,
+            content_types=types,
+            require_body=True,
+            timeout=6,
+            minimum_bytes=65536 if media else 0,
+        )
+        cancelled(stop)
+        if code or media or image or protocol not in ("curl 7", "curl 28", "curl 56", "curl 96"):
+            break
+        if address != addresses[0] or len(addresses) < 2:
+            break
+        note = f"Первый адрес · {CURL_ERRORS[protocol]}. Второй адрес · "
+    if not code:
+        return Reading(name, family, "Сбой", "—", note + CURL_ERRORS.get(protocol, protocol))
+    if not 200 <= code < 300:
+        hint = (
+            "Перенаправление не открывалось."
+            if 300 <= code < 400
+            else "Проверьте срок действия ссылки."
+            if media and code in (401, 403, 404, 410)
+            else "Сервер ограничил число запросов."
+            if code == 429
+            else "Сервер отклонил запрос."
+        )
+        return Reading(name, family, "Сбой", f"HTTP {code}", note + hint, limited=code == 429)
+    if quic and protocol not in ("HTTP/3", "HTTP/3.0"):
+        return Reading(name, family, "Сбой", "—", note + "Согласование HTTP/3 не подтверждено.")
+    elapsed = f"{first:.0f} мс" if first is not None else "—"
+    value = f"{speed:.1f} Мбит/с" if speed is not None else elapsed
+    detail = f"{protocol} · код {code} · первый байт {elapsed}."
+    if media:
+        detail += " Получено не менее 64 КиБ медиаданных."
+    elif image:
+        detail += " Получено изображение. Воспроизведение видео проверяется отдельно."
+    return Reading(name, family, "Успешно", value, note + detail)
+
+
+def voice_port(port: int) -> bool:
+    """Tell whether STUN is inside the configured voice filter of the pinned engine."""
+    for interval in VOICE_PORTS.split(","):
+        lo, hi = interval.split("-")
+        if int(lo) <= port <= int(hi):
+            return True
+    return False
+
+
+def _voice(options: Checks, cfg: Settings, stop: threading.Event) -> Reading:
+    target = Targets.parse("example.org", "", options.udp)
+    reason, addresses = stun_addresses(target.udp_host, target.udp_port, cfg, stop)
+    name = "Голос · STUN"
+    if reason or not addresses:
+        return Reading(
+            name, FAMILIES[cfg.ip_family], "Пропущено", "—", reason or "Нет подходящего адреса."
+        )
+    cancelled(stop)
+    delay, jitter, loss = stun(replace(target, udp_host=addresses[0]), stop, family=cfg.ip_family)
+    scope = (
+        "Порт голосового правила."
+        if voice_port(target.udp_port)
+        else "Контроль UDP вне голосовых портов."
+    )
+    status = "Сбой" if delay is None else "Частично" if loss else "Успешно"
+    value = f"{delay:.0f} мс" if delay is not None else "Нет ответа"
+    spread = f"{jitter:.0f} мс" if jitter is not None else "нет данных"
+    detail = f"{scope} Потери {loss:.0f}%, джиттер {spread}. Звонок проверяется в Discord."
+    return Reading(name, _protocol(addresses[0]), status, value, detail)
+
+
+def _measure(
+    name: str,
+    url: str,
+    cfg: Settings,
+    opts: Checks,
+    stop: threading.Event,
+    cache: DnsCache,
+    **flags: bool,
+) -> Reading:
+    cancelled(stop)
+    try:
+        return _page(name, url, cfg, stop, cache, **flags) if url else _voice(opts, cfg, stop)
+    except InterruptedError:
+        raise
+    except socket.gaierror:
+        return Reading(
+            name,
+            FAMILIES[cfg.ip_family],
+            "Не измерено",
+            "DNS",
+            "Нет адреса для выбранного IP или ошибка DNS.",
+        )
+    except TimeoutError:
+        detail = "Истекло время ожидания DNS или сетевого запроса."
+    except (OSError, ValueError, subprocess.SubprocessError):
+        detail = "Проверьте адрес и доступность сети."
+    return Reading(name, FAMILIES[cfg.ip_family], "Сбой", "—", detail)
+
+
+def service_checks(cfg: Settings, options: Checks, stop: threading.Event) -> Iterator[Reading]:
+    """Yield independent observations for this active profile without changing routes."""
+    policy = options.validate(cfg)
+    hosts = _websites(policy) if options.web or options.quic else {}
+    families = ("ipv4", "ipv6") if options.family == "split" else (options.family,)
+    deadline = monotonic() + 60
+    cache: DnsCache = {}
+    limited: set[str] = set()
+    for family in families:
+        cancelled(stop)
+        snapshot = replace(cfg, ip_family=family)
+        tasks: list[tuple[str, str, dict[str, bool]]] = []
+        for host, name in hosts.items():
+            url = f"https://{host}/"
+            if options.web:
+                tasks.append((f"Сайт · {name}", url, {}))
+            if options.quic:
+                tasks.append((f"HTTP/3 · {name}", url, {"quic": True}))
+        if options.voice:
+            tasks.append(("Голос · STUN", "", {}))
+        if options.video and policy.youtube:
+            tasks.append(("Видео · превью", TaskChecks().image, {"image": True}))
+        if options.video:
+            links = options.segments()
+            for i, url in enumerate(links, 1):
+                tasks.append((f"Видео · сегмент {i}/{len(links)}", url, {"media": True}))
+        for name, url, flags in tasks:
+            cancelled(stop)
+            if monotonic() >= deadline:
+                yield Reading(
+                    name, FAMILIES[family], "Пропущено", "—", "Исчерпан минутный бюджет проверок."
+                )
+                continue
+            host = urlsplit(url).hostname or ""
+            if host in limited:
+                yield Reading(
+                    name,
+                    FAMILIES[family],
+                    "Пропущено",
+                    "—",
+                    "Сервер уже ответил HTTP 429. Повторите позже.",
+                )
+                continue
+            result = _measure(name, url, snapshot, options, stop, cache, **flags)
+            cancelled(stop)
+            if result.limited:
+                limited.add(host)
+            yield result
+        if options.video and not options.media.strip():
+            cancelled(stop)
+            yield Reading(
+                "Видео · сегменты",
+                FAMILIES[family],
+                "Не измерено",
+                "—",
+                "Для проверки передачи видео укажите от 2 до 6 ссылок на сегменты.",
+            )

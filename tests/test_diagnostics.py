@@ -114,6 +114,17 @@ class MeasurementTests(unittest.TestCase):
                 self.assertGreater(speed or 0, 0)
                 self.assertTrue(proto.startswith("HTTP/"))
                 self.assertIsNone(http_sample(base + "/tiny", None, stop, video=True)[2])
+                for path, expected in (("/tiny", 0), ("/file", 200)):
+                    code, *_ = http_sample(
+                        base + path,
+                        None,
+                        stop,
+                        video=True,
+                        content_types=("application/octet-stream",),
+                        minimum_bytes=65536,
+                        require_body=True,
+                    )
+                    self.assertEqual(code, expected)
                 self.assertEqual(http_sample(base + "/error", None, stop)[0], 503)
             finally:
                 server.shutdown()

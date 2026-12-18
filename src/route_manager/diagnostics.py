@@ -2,6 +2,7 @@
 
 import ctypes as ct
 import ipaddress
+import json
 import secrets
 import socket
 import statistics
@@ -131,11 +132,14 @@ def cancelled(stop: threading.Event) -> None:
         raise InterruptedError("Проверка отменена.")
 
 
-def output(args: list[str], stop: threading.Event, timeout: float) -> tuple[int, str]:
+def output(
+    args: list[str], stop: threading.Event, timeout: float, *, config: bytes | None = None
+) -> tuple[int, str]:
     """Run one bounded probe and reap its process on cancellation or timeout."""
     cancelled(stop)
     with subprocess.Popen(
         args,
+        stdin=subprocess.PIPE if config is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
@@ -147,10 +151,10 @@ def output(args: list[str], stop: threading.Event, timeout: float) -> tuple[int,
                 if monotonic() > limit:
                     raise TimeoutError("Время ожидания истекло.")
                 try:
-                    data, _ = child.communicate(timeout=0.15)
+                    data, _ = child.communicate(input=config, timeout=0.15)
                     return child.returncode, data.decode("utf-8", "replace").strip()
                 except subprocess.TimeoutExpired:
-                    pass
+                    config = None  # communicate must receive input only once.
         finally:
             if child.poll() is None:
                 child.kill()
@@ -180,6 +184,7 @@ def http_sample(
     content_types: tuple[str, ...] = (),
     timeout: int = 12,
     require_body: bool = False,
+    minimum_bytes: int = 0,
 ) -> tuple[int, float | None, float | None, str]:
     """Request a page or bounded video sample, recording negotiated HTTP version and timing."""
     args = [
@@ -223,7 +228,14 @@ def http_sample(
         args.extend(("--location", "--max-redirs", "3"))
     if quic:
         args.append("--http3-only")
-    code, data = output([*args, "--", url], stop, timeout + 3)
+    if video:
+        # Signed media links can contain tokens. Supply one quoted URL via stdin.
+        quoted = json.dumps(validated_url(url), ensure_ascii=False)
+        code, data = output(
+            [*args, "--config", "-"], stop, timeout + 3, config=f"url = {quoted}\n".encode()
+        )
+    else:
+        code, data = output([*args, "--", url], stop, timeout + 3)
     parts = data.split("|", 5)
     if len(parts) != 6:
         return 0, None, None, f"curl {code}"
@@ -232,7 +244,20 @@ def http_sample(
         return 0, None, None, f"curl {code}"
     if require_body and 200 <= int(status) < 300 and not int(size):
         return 0, None, None, "Пустой ответ HTTPS"
-    if content_types and (not int(size) or not mime.lower().startswith(content_types)):
+    if minimum_bytes and 200 <= int(status) < 300 and int(size) < minimum_bytes:
+        return 0, float(ttfb) * 1000, None, f"Получено меньше {minimum_bytes // 1024} КиБ"
+    media_type = mime.partition(";")[0].strip().lower()
+    if (
+        content_types
+        and 200 <= int(status) < 300
+        and (
+            not int(size)
+            or not any(
+                media_type.startswith(t) if t.endswith("/") else media_type == t
+                for t in content_types
+            )
+        )
+    ):
         return 0, float(ttfb) * 1000, None, "Неожиданный тип ответа или пустой файл"
     mbps = (
         float(speed) * 8 / 1e6
