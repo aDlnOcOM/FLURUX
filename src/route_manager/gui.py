@@ -33,6 +33,7 @@ from route_manager.config import (
 from route_manager.countries import REGIONS
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
+from route_manager.flurux_checks_gui import ServicePanel
 from route_manager.flurux_gui import FluruxPanel
 from route_manager.flurux_policy import LABEL as FLURUX_LABEL
 from route_manager.flurux_runtime import check_service
@@ -233,10 +234,16 @@ class App:
             tabs.select(self.advanced.page)  # type: ignore[no-untyped-call]
         self.diagnostics = DiagnosticsPanel(tabs, self)
         self.help = HelpPanel(tabs)
+        self.services = ServicePanel(outer, self)
         self.simple = SimplePanel(outer, self, saved)
         self._show_mode()
 
         def context_help(event: object = None) -> str:
+            if self.services.winfo_manager():
+                self.services.detail.set(
+                    "В таблице выберите строку для пояснения. Время сайта — до первого байта, UDP — до ответа STUN. Esc возвращает к подключению и отменяет проверку."
+                )
+                return "break"
             if self.dumb_mode.get():
                 self.simple.show_settings()
                 return "break"
@@ -261,6 +268,11 @@ class App:
             return "break"
 
         root.bind("<F1>", context_help)
+        root.bind(
+            "<Escape>",
+            lambda e: self.services.back() if self.services.winfo_manager() else None,
+            add="+",
+        )
         ttk.Button(
             self.advanced.footer,
             text="Справка · F1",
@@ -287,6 +299,8 @@ class App:
             self._log("app", str(exc))
 
     def _show_mode(self) -> None:
+        if self.services.winfo_manager():
+            self.services.hide()
         if self.dumb_mode.get():
             self.help.tabs.pack_forget()
             self.simple.pack(fill="both", expand=True)
@@ -1018,6 +1032,7 @@ class App:
     def _refresh_controls(self) -> None:
         self.zapret.controls()
         self.flurux.controls()
+        self.services.refresh()
         self.advanced.refresh_exit()
         self.exit_button.state(
             [
@@ -1101,6 +1116,8 @@ class App:
                     else:
                         messagebox.showerror("Загрузка Tor", event.message, parent=self.root)
             elif event.kind == "status":
+                if self.services.busy and event.engine == "zapret" and not event.ready:
+                    self.diagnostics.cancel.set()
                 if event.ready:
                     self.ready_engines.add(event.engine)
                 else:
@@ -1157,6 +1174,7 @@ class App:
                 self._refresh_controls()
             self.simple.event(event)
         self.diagnostics.poll()
+        self.services.poll()
         if self.dumb_mode.get() and self.simple.advanced_busy != self.advanced.busy:
             self.simple.refresh()
         if not self.closing and not self.pending and self.restart_zapret is not None:

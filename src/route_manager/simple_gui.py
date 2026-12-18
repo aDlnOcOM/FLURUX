@@ -216,11 +216,12 @@ class SimplePanel(ttk.Notebook):
         tests = ttk.Frame(self.session_panel, style="Card.TFrame")
         tests.pack(anchor="w", pady=(10, 0))
         self.test_youtube = ttk.Button(
-            tests, text="Проверить YouTube", command=lambda: self.probe("youtube")
+            tests, text="Сайт YouTube", command=lambda: self.probe("youtube")
         )
         self.test_discord = ttk.Button(
-            tests, text="Проверить Discord", command=lambda: self.probe("discord")
+            tests, text="Сайт Discord", command=lambda: self.probe("discord")
         )
+        self.service_button = ttk.Button(tests, text="Диагностика", command=self.app.services.open)
         status = named(
             ttk.Label(
                 page,
@@ -624,6 +625,7 @@ class SimplePanel(ttk.Notebook):
         for button, enabled in (
             (self.test_youtube, policy and policy.youtube),
             (self.test_discord, policy and policy.discord),
+            (self.service_button, policy is not None),
         ):
             if enabled:
                 button.pack(side="left", padx=(0, 5))

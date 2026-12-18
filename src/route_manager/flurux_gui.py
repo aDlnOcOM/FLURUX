@@ -184,6 +184,10 @@ class FluruxPanel(ttk.Frame):
         ttk.Button(footer, text="Сохранить", command=self.save).pack(side="left")
         self.compare_button = ttk.Button(footer, text="Сравнить методы", command=self.compare)
         self.compare_button.pack(side="left", padx=5)
+        self.service_button = ttk.Button(
+            footer, text="Диагностика", command=lambda: self.app.services.open()
+        )
+        self.service_button.pack(side="left")
         ttk.Button(
             footer,
             text="Журнал ↗",
@@ -355,4 +359,9 @@ class FluruxPanel(ttk.Frame):
         self.base.configure(state=self.panel.chat.base_menu.cget("state"))
         self.compare_button.configure(
             state="disabled" if active or locked or not installed else "normal"
+        )
+        self.service_button.configure(
+            state="normal"
+            if not locked and not self.app.check_running and self.app.services.available()
+            else "disabled"
         )

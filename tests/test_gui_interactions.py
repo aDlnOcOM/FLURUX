@@ -118,6 +118,111 @@ class DesktopTests(unittest.TestCase):
         self.click_top_tab(LABEL)
         self.click_top_tab("Справка")
 
+    def test_service_screen_uses_active_settings_and_copies_only_results(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_checks import Reading
+        from route_manager.flurux_policy import MODE, Policy
+        from route_manager.runtime import Session
+
+        self.root.geometry("800x590")
+        app = self.app
+        app.show_full_tab("flurux")
+        self.assertTrue(app.flurux.service_button.instate(["disabled"]))
+        app.session = Session(app.data, app.entry, app.events)
+        active = Settings(
+            mode="both", flow_profile=MODE, flurux_options=Policy(voice=False).encode()
+        )
+        app.running_settings = active
+        app.pending = {"zapret", "tor"}
+        app.ready_engines = {"zapret", "tor"}
+        app.expected_engines = {"zapret", "tor"}
+        app._refresh_controls()
+        panel = app.services
+        with patch(
+            "route_manager.flurux_checks_gui.service_checks",
+            return_value=[
+                Reading("Сайт · YouTube", "IPv4", "Успешно", "40 мс", "HTTP/2"),
+                Reading("HTTP/3 · YouTube", "IPv4", "Не измерено", "—", "Нет HTTP/3"),
+            ],
+        ) as run:
+            app.flurux.service_button.invoke()
+            self.root.update()
+            self.assertTrue(panel.winfo_ismapped())
+            self.assertTrue(panel.server.instate(["disabled"]))
+            run.assert_not_called()
+            panel.media.set("https://a.googlevideo.com/1?secret=value")
+            panel.go.invoke()
+            run.assert_not_called()
+            self.assertNotIn("secret", panel.detail.get())
+            panel.media.set(panel.media.get() + " https://a.googlevideo.com/2")
+            panel.go.invoke()
+            self.assertTrue(app.diagnostics.busy)
+            self.pump(lambda: not panel.busy)
+            run.assert_called_once()
+            self.assertIs(run.call_args.args[0], active)
+            self.assertEqual(panel.media.get(), "")
+            self.assertIn("1 из 1", panel.summary.get())
+            self.assertEqual(len(panel.table.get_children()), 2)
+            panel.table.selection_set("1")
+            self.pump(lambda: panel.detail.get() == "Нет HTTP/3")
+            for child in panel.winfo_children():
+                self.assertLessEqual(
+                    child.winfo_y() + child.winfo_height(), panel.winfo_height() + 1
+                )
+                self.assertLessEqual(child.winfo_x() + child.winfo_width(), panel.winfo_width() + 1)
+            with patch.object(app, "_copy") as copy:
+                panel.copy.invoke()
+                report = copy.call_args.args[0]
+                self.assertIn("Нет HTTP/3", report)
+                self.assertNotIn("secret", report)
+            panel.back()
+            self.root.update()
+            self.assertEqual(app.help.tabs.select(), str(app.user_tabs["flurux"]))
+            self.assertFalse(app.diagnostics.busy)
+            self.assertFalse(app.session.stop.is_set())
+
+    def test_service_screen_cancels_on_method_change_or_navigation(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_checks import Checks, Reading
+        from route_manager.flurux_policy import MODE
+        from route_manager.runtime import Session, Update
+
+        app = self.app
+        app.mode_switch.invoke()
+        app.session = Session(app.data, app.entry, app.events)
+        app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+        app.pending = {"zapret"}
+        app.expected_engines = {"zapret"}
+        panel = app.services
+        for back in (False, True):
+            started = threading.Event()
+
+            def slow(cfg: Settings, opts: Checks, stop: threading.Event) -> list[Reading]:
+                started.set()
+                stop.wait(3)
+                return [Reading("Устаревший результат", "IPv4", "Успешно", "1 мс", "")]
+
+            app.ready_engines = {"zapret"}
+            app._refresh_controls()
+            with patch("route_manager.flurux_checks_gui.service_checks", side_effect=slow):
+                app.simple.service_button.invoke()
+                panel.go.invoke()
+                self.pump(started.is_set)
+                if back:
+                    panel.back()
+                else:
+                    app.events.put(Update("zapret", "status", "Подбор TLS"))
+                self.pump(lambda: not panel.busy)
+                self.assertTrue(app.diagnostics.cancel.is_set())
+                self.assertFalse(app.diagnostics.busy)
+                self.assertFalse(panel.rows)
+                self.assertFalse(app.session.stop.is_set())
+                if not back:
+                    self.assertTrue(panel.go.instate(["disabled"]))
+                    panel.back()
+                self.root.update()
+                self.assertTrue(app.simple.winfo_ismapped())
+
     def test_exit_country_selection_persists_and_updates_a_running_session(self) -> None:
         from route_manager.config import MODES
         from route_manager.runtime import Session
