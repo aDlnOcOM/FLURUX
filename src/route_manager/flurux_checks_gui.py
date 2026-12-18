@@ -2,6 +2,7 @@
 
 import threading
 import tkinter as tk
+from dataclasses import replace
 from datetime import datetime
 from queue import SimpleQueue
 from tkinter import ttk
@@ -30,6 +31,8 @@ class ServicePanel(ttk.Frame):
         self.queue: SimpleQueue[Reading | bool] = SimpleQueue()
         self.rows: list[Reading] = []
         self.reference: tuple[Reading, ...] = ()
+        self.reference_options: Checks | None = None
+        self.last_options: Checks | None = None
         self.reference_time = ""
         self.finished = ""
         self.differences: list[Comparison] = []
@@ -172,15 +175,16 @@ class ServicePanel(ttk.Frame):
         p = Policy.read(self.cfg.flurux_options)
         self.preview = p.youtube
         self.enabled = {"web": p.web, "quic": p.quic and p.web, "video": p.web, "voice": p.voice}
+        pinned = self.reference_options
         for key, flag in self.flags.items():
-            flag.set(self.enabled[key] and (key != "video" or p.youtube))
+            checked = getattr(pinned, key) if pinned else (key != "video" or p.youtube)
+            flag.set(self.enabled[key] and checked)
+        family = self.cfg.ip_family
         self.pick.configure(
-            values=tuple(FAMILIES.values())
-            if self.cfg.ip_family == "both"
-            else (FAMILIES[self.cfg.ip_family],)
+            values=tuple(FAMILIES.values()) if family == "both" else (FAMILIES[family],)
         )
-        self.family.set(FAMILIES[self.cfg.ip_family])
-        self.udp.set(DEFAULT_UDP)
+        self.family.set(FAMILIES[pinned.family if pinned and family == "both" else family])
+        self.udp.set(pinned.udp if pinned and self.flags["voice"].get() else DEFAULT_UDP)
         self._reset()
         self.summary.set("Выберите проверки для активного подключения.")
         self.detail.set(
@@ -207,6 +211,7 @@ class ServicePanel(ttk.Frame):
         if self.busy:
             self.app.diagnostics.cancel.set()
         self.media.set("")
+        self.udp.set("")
         self.cfg = None
         self.pack_forget()
 
@@ -221,6 +226,7 @@ class ServicePanel(ttk.Frame):
     def _reset(self) -> None:
         self.table.delete(*self.table.get_children())
         self.rows.clear()
+        self.last_options = None
         self.finished = ""
         self.differences.clear()
         self._columns()
@@ -261,6 +267,7 @@ class ServicePanel(ttk.Frame):
             return
         if self.reference:
             self.reference = ()
+            self.reference_options = None
             self.reference_time = ""
             self.pin.configure(text="Закрепить A")
             self.go.configure(text="Проверить")
@@ -279,11 +286,13 @@ class ServicePanel(ttk.Frame):
             self.detail.set("Замер A сброшен. Можно закрепить новый результат.")
         elif self.finished and any(r.comparable for r in self.rows):
             self.reference = tuple(self.rows)
+            self.reference_options = self.last_options
             self.reference_time = self.finished
             self._show_reference()
 
     def _show_reference(self) -> None:
         self.rows = list(self.reference)
+        self.last_options = self.reference_options
         self.finished = self.reference_time
         self.pin.configure(text="Сбросить A")
         self.pin.state(["!disabled"])
@@ -291,10 +300,19 @@ class ServicePanel(ttk.Frame):
         self.go.configure(text="Проверить B")
         self._render(select_first=False)
         self.summary.set(f"A · {self.reference_time} · закреплён")
-        self.detail.set(
-            "Смените сеть или повторите замер здесь. Нажмите «Проверить B» с теми же целями. "
-            "Замер A останется в памяти до сброса или выхода из FLURUX."
-        )
+        if not any(flag.get() for flag in self.flags.values()):
+            self.detail.set(
+                "Для проверок из A нужен другой профиль. Выберите задачи или сбросьте A."
+            )
+        elif self.flags["voice"].get() and not self.udp.get():
+            self.detail.set(
+                "Введите прежний адрес и порт STUN. Для сравнения нужны одинаковые цели."
+            )
+        else:
+            self.detail.set(
+                "Смените сеть или повторите замер здесь. Нажмите «Проверить B» с теми же целями. "
+                "Замер A останется в памяти до сброса или выхода из FLURUX."
+            )
 
     def _render(self, *, select_first: bool = True) -> None:
         self.table.delete(*self.table.get_children())
@@ -384,6 +402,12 @@ class ServicePanel(ttk.Frame):
             return
         self.media.set("")
         self._reset()
+        # Keep the choices made at start, never temporary URLs or a custom STUN address.
+        self.last_options = replace(
+            opts,
+            media="",
+            udp=DEFAULT_UDP if not opts.voice or opts.udp.strip() == DEFAULT_UDP else "",
+        )
         diag.cancel.clear()
         diag.busy = diag.uses_active = self.busy = True
         diag.active_advanced = False

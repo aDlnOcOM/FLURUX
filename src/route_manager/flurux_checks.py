@@ -170,6 +170,27 @@ def _protocol(address: str) -> str:
     return "IPv6" if ":" in address else "IPv4"
 
 
+def _transport_failure(
+    name: str,
+    target: str,
+    address: str,
+    route: tuple[int, bytes],
+    stop: threading.Event,
+    error: ConnectionError | TimeoutError | subprocess.TimeoutExpired,
+) -> Reading:
+    """Retain failures after target selection, except across a route change or cancellation."""
+    cancelled(stop)
+    family = _protocol(address)
+    if _route(address) != route:
+        return _changed(name, family)
+    reason = (
+        "Соединение прервано или отклонено."
+        if isinstance(error, ConnectionError)
+        else "Истекло время ожидания ответа."
+    )
+    return Reading(name, family, "Сбой", "—", reason, measurement=_evidence(target, route))
+
+
 def _page(
     name: str,
     url: str,
@@ -195,20 +216,23 @@ def _page(
         cancelled(stop)
         family = _protocol(address)
         route = _route(address)
-        code, first, speed, protocol = http_sample(
-            url,
-            None,
-            stop,
-            address=address,
-            family=cfg.ip_family,
-            follow=False,
-            quic=quic,
-            video=media,
-            content_types=types,
-            require_body=True,
-            timeout=6,
-            minimum_bytes=65536 if media else 0,
-        )
+        try:
+            code, first, speed, protocol = http_sample(
+                url,
+                None,
+                stop,
+                address=address,
+                family=cfg.ip_family,
+                follow=False,
+                quic=quic,
+                video=media,
+                content_types=types,
+                require_body=True,
+                timeout=6,
+                minimum_bytes=65536 if media else 0,
+            )
+        except (ConnectionError, TimeoutError, subprocess.TimeoutExpired) as exc:
+            return _transport_failure(name, url, address, route, stop, exc)
         cancelled(stop)
         if _route(address) != route:
             return _changed(name, family, code == 429)
@@ -291,11 +315,17 @@ def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCa
         )
     cancelled(stop)
     route = _route(addresses[0])
-    delay, jitter, loss = stun(replace(target, udp_host=addresses[0]), stop, family=cfg.ip_family)
+    endpoint = f"stun://[{target.udp_host}]:{target.udp_port}"
+    try:
+        delay, jitter, loss = stun(
+            replace(target, udp_host=addresses[0]), stop, family=cfg.ip_family
+        )
+    except (ConnectionError, TimeoutError) as exc:
+        return _transport_failure(name, endpoint, addresses[0], route, stop, exc)
     cancelled(stop)
     if _route(addresses[0]) != route:
         return _changed(name, _protocol(addresses[0]))
-    evidence = _evidence(f"stun://[{target.udp_host}]:{target.udp_port}", route)
+    evidence = _evidence(endpoint, route)
     scope = (
         "Порт голосового правила."
         if voice_port(target.udp_port)

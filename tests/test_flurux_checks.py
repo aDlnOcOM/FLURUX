@@ -222,6 +222,33 @@ class ServiceTests(TestCase):
         self.assertNotIn(V4, repr(baseline))
         self.assertEqual(self.output.call_count, 6)
 
+    def test_network_errors_on_known_targets_count_in_the_comparison(self) -> None:
+        cfg = settings(Policy(discord=False))
+        opts = Checks(voice=True)
+        self.output.side_effect = [TimeoutError("sensitive details"), self.output.return_value]
+        self.stun.side_effect = [ConnectionResetError("sensitive details"), (32, 2, 0)]
+        baseline = tuple(self.read(opts, cfg))
+        self.assertEqual([r.family for r in baseline], ["IPv4", "IPv4"])
+        self.assertNotIn("sensitive details", repr(baseline))
+        pairs = compare(baseline, self.read(opts, cfg))
+        self.assertEqual([r.change for r in pairs], ["Есть ответ", "Есть ответ"])
+        self.assertIn("A 0/2 → B 2/2", comparison_summary(pairs))
+
+    def test_interrupted_route_or_cancel_does_not_count_as_a_transport_failure(self) -> None:
+        self.stun.side_effect = ConnectionRefusedError()
+        with patch("route_manager.flurux_checks.route_network", side_effect=[b"a", b"b"]):
+            (row,) = self.read(Checks(web=False, voice=True))
+        self.assertFalse(row.comparable)
+        self.assertEqual(row.status, "Пропущено")
+
+        def cancel(*args: object, **kwargs: object) -> None:
+            self.stop.set()
+            raise TimeoutError
+
+        self.output.side_effect = cancel
+        with self.assertRaises(InterruptedError):
+            self.read(Checks())
+
     def test_comparison_excludes_limits_and_unsupported_and_shows_recovery(self) -> None:
         self.h3.return_value = False
         self.output.side_effect = [
