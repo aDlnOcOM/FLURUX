@@ -10,13 +10,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import uuid
 import zipfile
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6.0"
+with (ROOT / "pyproject.toml").open("rb") as project:
+    VERSION = tomllib.load(project)["project"]["version"]
 RUNTIME_SHA256 = "93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5"
 SOURCE = ROOT / "packaging"
 
@@ -175,6 +177,7 @@ def compile_gui(
             "/guard:cf",
             "/DUNICODE",
             "/D_UNICODE",
+            f"/DFLURUX_VERSION_PARTS={VERSION.replace('.', ',')}",
             *([f"/DFLURUX_MAX_FOLDER={max_folder}"] if max_folder is not None else []),
             str(source),
             str(res),

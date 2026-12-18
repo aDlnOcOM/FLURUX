@@ -5,6 +5,7 @@ import hashlib
 import msilib
 import re
 import tempfile
+import tomllib
 import uuid
 from msilib import schema, sequence
 from pathlib import Path
@@ -23,7 +24,8 @@ def build(
     """Build a per-machine MSI with isolated code and no third-party engines."""
     if not msilib.AMD64:
         raise ValueError("Use 64-bit Python 3.12.")
-    version = "0.6.0" if desktop else "0.3.0"
+    with (ROOT / "pyproject.toml").open("rb") as project:
+        version = tomllib.load(project)["project"]["version"] if desktop else "0.3.0"
     output = output.resolve()
     db = msilib.init_database(
         str(output),

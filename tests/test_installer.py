@@ -2,6 +2,7 @@
 
 import importlib.util
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -74,4 +75,10 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='ALLUSERS'", 1), {("1",)}
+            )
+            with (ROOT / "pyproject.toml").open("rb") as project:
+                version = tomllib.load(project)["project"]["version"]
+            self.assertEqual(
+                rows("SELECT Value FROM Property WHERE Property='ProductVersion'", 1),
+                {(version,)},
             )

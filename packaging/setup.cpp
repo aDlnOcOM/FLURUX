@@ -114,10 +114,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         const bool installed=query==ERROR_SUCCESS;
         SetupChoice choice{registered_folder(),version};
         if(installed){
-            unsigned major=0,minor=0,patch=0;
-            choice.newer=swscanf_s(version,L"%u.%u.%u",&major,&minor,&patch)!=3 ||
-                         major>0 || minor>6 || (minor==6 && patch>0);
-            choice.older=!choice.newer && choice.version!=L"0.6.0";
+            constexpr std::array<unsigned,3> current{FLURUX_VERSION_PARTS};
+            std::array<unsigned,3> found{};
+            choice.newer=swscanf_s(version,L"%u.%u.%u",&found[0],&found[1],&found[2])!=3 ||
+                         found>current;
+            choice.older=!choice.newer && found<current;
         }
         auto action=DialogBoxParamW(GetModuleHandleW(nullptr),
             MAKEINTRESOURCEW(installed?IDD_MAINTAIN:IDD_INSTALL),nullptr,setup_dialog,
@@ -134,7 +135,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                 return rc;
             }
             if(rc==ERROR_INSTALL_USEREXIT)return rc;
-            if(choice.version!=L"0.6.0" || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
+            if(choice.older || choice.newer || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
                 auto message=L"Не удалось удалить FLURUX. Код Windows Installer: "+std::to_wstring(rc);
                 MessageBoxW(nullptr,message.c_str(),L"FLURUX",MB_ICONERROR);return rc;
             }
