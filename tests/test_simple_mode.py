@@ -106,6 +106,15 @@ class SimpleDesktopTests(TestCase):
         self.root.destroy()
         self.assertFalse(self.errors)
 
+    def _focus(self, widget: tk.Widget) -> None:
+        """Wait for Windows to deliver focus before sending a synthetic keystroke."""
+        widget.focus_force()
+        deadline = time.monotonic() + 2
+        while self.root.focus_get() != widget and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertEqual(self.root.focus_get(), widget)
+
     def test_default_switch_keyboard_geometry_and_restore(self) -> None:
         app = self.app
         panel = self.panel
@@ -117,8 +126,7 @@ class SimpleDesktopTests(TestCase):
         self.assertLessEqual(
             switch.winfo_rootx() + switch.winfo_width(), app.chrome.controls[0].winfo_rootx()
         )
-        panel.action.focus_force()
-        self.root.update()
+        self._focus(panel.action)
         self.root.event_generate("<F1>")
         self.root.update()
         self.assertEqual(panel.select(), str(panel.settings))
@@ -142,12 +150,7 @@ class SimpleDesktopTests(TestCase):
         self._close()
         self._open()
         self.assertFalse(self.app.dumb_mode.get())
-        self.app.mode_switch.focus_force()
-        deadline = time.monotonic() + 2
-        while self.root.focus_get() != self.app.mode_switch and time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(0.01)
-        self.assertEqual(self.root.focus_get(), self.app.mode_switch)
+        self._focus(self.app.mode_switch)
         self.app.mode_switch.event_generate("<KeyPress-space>")
         self.app.mode_switch.event_generate("<KeyRelease-space>")
         deadline = time.monotonic() + 2
