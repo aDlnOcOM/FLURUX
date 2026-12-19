@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "setup_ids.h"
 
-IDD_INSTALL DIALOGEX 0, 0, 302, 112
+IDD_INSTALL DIALOGEX 0, 0, 302, 127
 STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION FLURUX_INSTALL_TITLE
 FONT 9, "Segoe UI"
@@ -9,10 +9,11 @@ BEGIN
     LTEXT "&Папка установки", -1, 12, 10, 272, 12
     EDITTEXT IDC_FOLDER, 12, 25, 221, 16, ES_AUTOHSCROLL | WS_TABSTOP
     PUSHBUTTON "&Обзор…", IDC_BROWSE, 237, 25, 53, 16
-    LTEXT "Ярлыки FLURUX появятся в меню «Пуск» и на рабочем столе.", -1, 12, 52, 277, 24
-    PUSHBUTTON "По у&молчанию", IDC_DEFAULT_FOLDER, 12, 86, 90, 17
-    DEFPUSHBUTTON "&Установить", IDOK, 146, 86, 76, 17
-    PUSHBUTTON "Отмена", IDCANCEL, 227, 86, 63, 17
+    LTEXT "Выберите новую или пустую папку на локальном диске. Проверьте итоговый путь после выбора через «Обзор».", -1, 12, 48, 277, 26
+    LTEXT "Ярлыки появятся в меню «Пуск» и на рабочем столе.", -1, 12, 78, 277, 18
+    PUSHBUTTON "По у&молчанию", IDC_DEFAULT_FOLDER, 12, 101, 90, 17
+    DEFPUSHBUTTON "&Установить", IDOK, 146, 101, 76, 17
+    PUSHBUTTON "Отмена", IDCANCEL, 227, 101, 63, 17
 END
 
 IDD_MAINTAIN DIALOGEX 0, 0, 315, 138

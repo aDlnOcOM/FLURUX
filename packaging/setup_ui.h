@@ -13,6 +13,38 @@ struct SetupChoice {
 
 #include "install_folder.h"
 
+// Explorer's "Copy as path" encloses the complete path in a single pair of quotes.
+// Keep every character inside the quotes for the normal folder checks.
+static fs::path entered_folder(std::wstring value) {
+    if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
+        value = value.substr(1, value.size() - 2);
+    fs::path folder(value);
+    if (folder.has_relative_path() && folder.filename().empty()) folder = folder.parent_path();
+    return folder;
+}
+
+static std::wstring installer_error(UINT rc, bool update, bool remove) {
+    std::wstring text = remove ? L"Не удалось удалить FLURUX." :
+        update ? L"Не удалось обновить FLURUX." : L"Windows не завершила установку FLURUX.";
+    text += L"\nКод Windows Installer — " + std::to_wstring(rc) + L".\n\n";
+    switch (rc) {
+    case ERROR_INSTALL_ALREADY_RUNNING:
+        return text + L"Дождитесь завершения другой установки или обновления Windows и повторите попытку.";
+    case ERROR_DISK_FULL:
+        return text + L"Освободите место на системном диске и на диске установки, затем повторите попытку.";
+    case ERROR_INSTALL_SOURCE_ABSENT:
+        return text + L"Windows не нашла исходный пакет. Откройте EXE-установщик той же версии и выберите «Восстановить».";
+    case ERROR_INSTALL_PACKAGE_REJECTED:
+        return text + L"Действие ограничено правилами Windows. Обратитесь к администратору компьютера.";
+    case ERROR_INSTALL_FAILURE:
+        if (update && !remove)
+            return text + L"Закройте FLURUX. Запустите EXE вручную, выберите «Обновить и восстановить» "
+                L"и подтвердите запрос Windows, если он появится. Удалять старую версию заранее не нужно.";
+        break;
+    }
+    return text + L"Закройте FLURUX и повторите попытку. Если ошибка повторяется, сохраните код для обращения за помощью.";
+}
+
 static fs::path registered_folder() {
     wchar_t text[32768]{};
     DWORD length = ARRAYSIZE(text);
@@ -85,8 +117,7 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
             if (choice->version.empty()) {
                 wchar_t text[32768]{};
                 GetDlgItemTextW(window, IDC_FOLDER, text, ARRAYSIZE(text));
-                fs::path folder(text);
-                if (folder.has_relative_path() && folder.filename().empty()) folder = folder.parent_path();
+                const auto folder = entered_folder(text);
                 std::wstring hint;
                 if (!valid_folder(folder, hint)) {
                     MessageBoxW(window, hint.c_str(),

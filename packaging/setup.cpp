@@ -182,7 +182,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             }
             if(rc==ERROR_INSTALL_USEREXIT)return rc;
             if(choice.older || choice.newer || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
-                auto message=L"Не удалось удалить FLURUX. Код Windows Installer: "+std::to_wstring(rc);
+                auto message=installer_error(rc, false, true);
                 MessageBoxW(nullptr,message.c_str(),L"FLURUX",MB_ICONERROR);return rc;
             }
         }
@@ -219,10 +219,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         else if(rc==ERROR_SUCCESS_REBOOT_REQUIRED){
             MessageBoxW(nullptr,L"Операция завершена. Перезагрузите Windows.",L"FLURUX",MB_OK);
         }else if(rc!=ERROR_INSTALL_USEREXIT){
-            auto msg=L"Windows Installer не завершил операцию. Код "+std::to_wstring(rc)+
-                L". Закройте FLURUX и повторите попытку.";
-            if (installed && !remove && rc==ERROR_INSTALL_FAILURE)
-                msg+=L"\nОткройте EXE-установщик вручную и подтвердите запрос Windows, если он появится.";
+            auto msg=installer_error(rc, choice.older, remove);
             MessageBoxW(nullptr,msg.c_str(),L"FLURUX",MB_ICONERROR);
         }
         return rc;

@@ -1,0 +1,80 @@
+// cl /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE setup_dialog.cpp user32.lib shell32.lib msi.lib ole32.lib uuid.lib gdi32.lib
+// Read-only. Pass the built installer to inspect its dialog resources without installing.
+#define WIN32_LEAN_AND_MEAN
+#define FLURUX_MAX_FOLDER 140
+#include <windows.h>
+#include <shlobj.h>
+#include <msi.h>
+#include <filesystem>
+#include <string>
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+static const wchar_t* product = L"{00000000-0000-0000-0000-000000000000}";
+#include "../../packaging/setup_ui.h"
+
+static bool fits(HWND label) {
+    wchar_t text[1024]{};
+    if (!GetWindowTextW(label, text, ARRAYSIZE(text))) return false;
+    RECT bounds{};
+    GetClientRect(label, &bounds);
+    RECT need = bounds;
+    auto dc = GetDC(label);
+    auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)));
+    DrawTextW(dc, text, -1, &need, DT_CALCRECT | DT_WORDBREAK);
+    SelectObject(dc, old);
+    ReleaseDC(label, dc);
+    return need.bottom <= bounds.bottom && need.right <= bounds.right;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 2) return 1;
+    const auto file = fs::absolute(argv[1]);
+    auto exe = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!exe) return 2;
+    const auto target = file.parent_path() / L"Пример папки FLURUX";
+    std::wstring hint;
+    const auto quoted = entered_folder(L"\"" + target.native() + L"\\\"");
+    if (quoted != target || !valid_folder(quoted, hint) || !hint.empty()) return 3;
+    for (const auto& text : {file.native(), file.parent_path().native(), L"\"" + target.native(),
+            target.native() + L"\"", L"\"\"" + target.native() + L"\"\"", std::wstring(L"relative"),
+            std::wstring(L"\"C:\\CON\""), L"C:\\" + std::wstring(146, L'A')}) {
+        if (valid_folder(entered_folder(text), hint) || hint.empty()) return 4;
+    }
+    for (UINT rc : {1603u, 1618u, 1612u, 1625u, 112u, 9999u}) {
+        const auto update = installer_error(rc, true, false);
+        if (update.find(std::to_wstring(rc)) == std::wstring::npos) return 5;
+        if (rc == 1603 && update.find(L"Обновить и восстановить") == std::wstring::npos) return 6;
+        if (installer_error(rc, false, true).find(L"Обновить и восстановить") != std::wstring::npos) return 7;
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        SetupChoice choice{target, mode ? L"0.8.0" : L"", mode == 2, mode == 3,
+            L"Количество недоступных или отличающихся от этой сборки файлов — 1059.\n"
+            L"Восстановление заменит файлы программы и заново создаст оба ярлыка. Личные профили сохранятся."};
+        HWND dlg = CreateDialogParamW(exe, MAKEINTRESOURCEW(mode ? IDD_MAINTAIN : IDD_INSTALL),
+            nullptr, setup_dialog, reinterpret_cast<LPARAM>(&choice));
+        if (!dlg || IsWindowEnabled(GetDlgItem(dlg, IDOK)) != (mode != 3)) return 8;
+        wchar_t text[512]{};
+        GetDlgItemTextW(dlg, IDOK, text, ARRAYSIZE(text));
+        if (std::wstring(text) != (mode == 0 ? L"&Установить" :
+                mode == 2 ? L"&Обновить и восстановить" : L"&Восстановить")) return 9;
+        if (mode) {
+            if (!fits(GetDlgItem(dlg, IDC_DETAIL))) return 10;
+        } else {
+            for (auto item = GetWindow(dlg, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT)) {
+                GetClassNameW(item, text, ARRAYSIZE(text));
+                if (!_wcsicmp(text, L"Static") && !fits(item)) return 11;
+            }
+            SetDlgItemTextW(dlg, IDC_FOLDER, L"changed");
+            SendMessageW(dlg, WM_COMMAND, IDC_DEFAULT_FOLDER, 0);
+        }
+        GetDlgItemTextW(dlg, IDC_FOLDER, text, ARRAYSIZE(text));
+        if (target != text) return 12;
+        DestroyWindow(dlg);
+    }
+    FreeLibrary(exe);
+    std::puts("Setup: paths, error hints, 4 dialog states and text bounds OK.");
+    return 0;
+}
