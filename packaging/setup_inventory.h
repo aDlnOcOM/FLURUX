@@ -68,7 +68,14 @@ inline bool ordinary_tree(const fs::path& folder, std::set<fs::path>& checked) {
 }
 
 // Resource 202 is written by security/build_msi.py before the temporary release pins disappear.
-inline Result inspect(HMODULE module, const fs::path& application, const fs::path& system) {
+inline bool absent(const fs::path& path) {
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+    const DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+inline Result inspect(HMODULE module, const fs::path& application, const fs::path& system,
+                      bool removed = false) {
     const auto src = FindResourceW(module, MAKEINTRESOURCEW(202), RT_RCDATA);
     const auto loaded = src ? LoadResource(module, src) : nullptr;
     const auto bytes = loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr;
@@ -102,8 +109,8 @@ inline Result inspect(HMODULE module, const fs::path& application, const fs::pat
         for (const auto& part : relative)
             if (part == L".." || part == L".") throw std::runtime_error("name");
         const auto path = (*relative.begin() == L"Security" ? system : application) / relative;
-        if (!ordinary_tree(path.parent_path(), directories) ||
-            !matches(path, algorithm.value, size, digest)) {
+        if (removed ? !absent(path) :
+            (!ordinary_tree(path.parent_path(), directories) || !matches(path, algorithm.value, size, digest))) {
             if (!result.different) result.first = relative;
             ++result.different;
         }

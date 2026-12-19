@@ -20,7 +20,11 @@ extern "C" __declspec(dllexport) UINT __stdcall CheckInstallFolder(MSIHANDLE ses
         if(MsiGetTargetPathW(session,L"INSTALLDIR",buffer,&length)==ERROR_SUCCESS){
             fs::path folder(buffer);
             if(folder.has_relative_path() && folder.filename().empty()) folder=folder.parent_path();
-            if(valid_folder(folder, hint))return ERROR_SUCCESS;
+            wchar_t repair[2]{};
+            DWORD n=ARRAYSIZE(repair);
+            const bool recover=MsiGetPropertyW(session,L"FLURUXRECOVER",repair,&n)==ERROR_SUCCESS &&
+                               n==1 && repair[0]==L'1';
+            if(valid_folder(folder, hint, recover))return ERROR_SUCCESS;
         }
     } catch (...) {}
     PMSIHANDLE message=MsiCreateRecord(0);

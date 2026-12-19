@@ -1,4 +1,32 @@
 #pragma once
+#include "setup_inventory.h"
+
+// Identify an unregistered 0.7.0/0.8.0 desktop only by known release payloads.
+// Neither a folder name nor a shortcut alone authorizes taking over a directory.
+static bool known_flurux_desktop(const fs::path& folder) {
+    std::set<fs::path> dirs;
+    if (!inventory::ordinary_tree(folder, dirs)) return false;
+    inventory::Algorithm alg;
+    if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+        return false;
+    const auto known = [&](const wchar_t* name, ULONGLONG size, const char* hex) {
+        BYTE hash[32]{};
+        auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
+        for (size_t i = 0; i < sizeof(hash); ++i)
+            hash[i] = static_cast<BYTE>(16 * digit(hex[2*i]) + digit(hex[2*i+1]));
+        return inventory::matches(folder / name, alg.value, size, hash);
+    };
+    if (!known(L"run.pyw", 2335, "E11E2D80CFA4B63DB20266359FB218F870025492E155D9ED22C31BA896F49974") ||
+        !(known(L"FLURUX.exe", 174592, "B4DBBB746B2F4C727EF400A7A80893298F87361182C6B62355C0721DEFD9A00E") ||
+          known(L"FLURUX.exe", 174592, "F39E3F264634397710453BDA82D772CC82D8C54E9924C395F0B76D5CFEE6AFD7")))
+        return false;
+    for (const auto& item : fs::recursive_directory_iterator(folder)) {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW(item.path().c_str(), GetFileExInfoStandard, &data) ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    }
+    return true;
+}
 
 static fs::path known_folder(REFKNOWNFOLDERID id) {
     PWSTR raw = nullptr;
@@ -8,7 +36,7 @@ static fs::path known_folder(REFKNOWNFOLDERID id) {
     return folder;
 }
 
-static bool valid_folder(const fs::path& folder, std::wstring& problem) {
+static bool valid_folder(const fs::path& folder, std::wstring& problem, bool recover = false) {
     problem.clear();
     const auto reject = [&problem](const std::wstring& message) {
         problem = message;
@@ -51,6 +79,7 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem) {
     if (!fs::exists(folder, error)) return error ? reject(inaccessible) : true;
     if (fs::is_empty(folder, error)) return true;
     if (error) return reject(inaccessible);
+    if (recover && known_flurux_desktop(folder)) return true;
     if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str()))
         return reject(occupied);
     // Uninstall leaves manually added engines and administrator profiles in place.

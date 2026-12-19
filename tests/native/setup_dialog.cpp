@@ -1,4 +1,4 @@
-// cl /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE setup_dialog.cpp user32.lib shell32.lib msi.lib ole32.lib uuid.lib gdi32.lib
+// cl /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE setup_dialog.cpp user32.lib shell32.lib msi.lib ole32.lib uuid.lib gdi32.lib bcrypt.lib
 // Read-only. Pass the built installer to inspect its dialog resources without installing.
 #define WIN32_LEAN_AND_MEAN
 #define FLURUX_MAX_FOLDER 140
@@ -56,6 +56,7 @@ int wmain(int argc, wchar_t** argv) {
         HWND dlg = CreateDialogParamW(exe, MAKEINTRESOURCEW(mode ? IDD_MAINTAIN : IDD_INSTALL),
             nullptr, setup_dialog, reinterpret_cast<LPARAM>(&choice));
         if (!dlg || IsWindowEnabled(GetDlgItem(dlg, IDOK)) != (mode != 3)) return 8;
+        if (!GetDlgItem(dlg, IDC_REMOVE)) return 13;
         wchar_t text[512]{};
         GetDlgItemTextW(dlg, IDOK, text, ARRAYSIZE(text));
         if (std::wstring(text) != (mode == 0 ? L"&Установить" :

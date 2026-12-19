@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 static const wchar_t* product=L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}";
 #include "setup_ui.h"
 #include "setup_inventory.h"
+#include "maintenance.h"
 
 struct File {
     HANDLE value=INVALID_HANDLE_VALUE;
@@ -122,20 +123,36 @@ static std::wstring maintenance_detail(const SetupChoice& choice) {
     }
 }
 
-static bool verified_install(const fs::path& folder) {
-    std::wstring error;
-    try {
-        const auto result = check_files(folder);
-        if (!result.different) return true;
-        error = L"Количество файлов с ошибками — " + std::to_wstring(result.different) +
-            L".\nПервый из них — " + result.first.native();
-    } catch (...) {
-        error = L"Не удалось проверить файлы приложения.";
+static bool registered() {
+    wchar_t version[64]{};
+    DWORD length = ARRAYSIZE(version);
+    auto rc = MsiGetProductInfoExW(product, nullptr, MSIINSTALLCONTEXT_MACHINE,
+                                     INSTALLPROPERTY_VERSIONSTRING, version, &length);
+    if (rc == ERROR_UNKNOWN_PRODUCT) return false;
+    if (rc != ERROR_SUCCESS) throw std::runtime_error("registration");
+    return true;
+}
+
+static bool installed_locally() {
+    INSTALLSTATE state = INSTALLSTATE_UNKNOWN;
+    return MsiQueryFeatureStateExW(product, nullptr, MSIINSTALLCONTEXT_MACHINE,
+        L"Application", &state) == ERROR_SUCCESS && state == INSTALLSTATE_LOCAL;
+}
+
+static bool leftovers(const fs::path& folder) {
+    const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";
+    if (inventory::inspect(nullptr, folder, system, true).different) return true;
+    for (const auto* id : {&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop}) {
+        if (!inventory::absent(known_folder(*id) / L"FLURUX.lnk")) return true;
     }
-    error += L"\n\nАвтоматический запуск отменён. Закройте FLURUX и нажмите «Восстановить» "
-        L"в установщике этой сборки.";
-    MessageBoxW(nullptr, error.c_str(), L"Проверка FLURUX", MB_ICONERROR);
     return false;
+}
+
+static bool matches_install(const fs::path& folder) {
+    std::error_code error;
+    return registered() && installed_locally() &&
+        fs::equivalent(registered_folder(), folder, error) && !error &&
+        !check_files(folder).different && shortcuts_ready(folder);
 }
 
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
@@ -173,17 +190,12 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(action!=IDOK && action!=IDC_REMOVE)return ERROR_INSTALL_USEREXIT;
         const bool remove=action==IDC_REMOVE;
         MsiSetInternalUI(INSTALLUILEVEL_BASIC,nullptr);
-        if(remove){
-            UINT rc=MsiConfigureProductExW(product,INSTALLLEVEL_DEFAULT,INSTALLSTATE_ABSENT,L"REBOOT=ReallySuppress");
-            if(rc==ERROR_SUCCESS || rc==ERROR_SUCCESS_REBOOT_REQUIRED){
-                refresh_shortcuts(true);
-                MessageBoxW(nullptr,rc==ERROR_SUCCESS?L"FLURUX удалён.":L"Для завершения удаления перезагрузите Windows.",L"FLURUX",MB_OK);
-                return rc;
-            }
-            if(rc==ERROR_INSTALL_USEREXIT)return rc;
-            if(choice.older || choice.newer || (rc!=ERROR_INSTALL_SOURCE_ABSENT && rc!=ERROR_BAD_CONFIGURATION)){
-                auto message=installer_error(rc, false, true);
-                MessageBoxW(nullptr,message.c_str(),L"FLURUX",MB_ICONERROR);return rc;
+        if (remove && !installed && !known_flurux_desktop(choice.folder)) {
+            const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";
+            if (_wcsicmp(choice.folder.c_str(), system.c_str()) || !leftovers(system)) {
+                MessageBoxW(nullptr, L"В этой папке не найдено остатков установки FLURUX. "
+                    L"Проверьте путь к прежней версии.", L"FLURUX", MB_OK | MB_ICONINFORMATION);
+                return ERROR_UNKNOWN_PRODUCT;
             }
         }
         Staging temp;
@@ -199,27 +211,29 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                               FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
         if(lock.value==INVALID_HANDLE_VALUE)throw std::runtime_error("lock");
         package.verify(lock.value);
-        std::wstring options=L"REBOOT=ReallySuppress";
-        if(remove) options+=L" REMOVE=ALL";
-        else {
-            options+=L" INSTALLDIR=\""+choice.folder.native()+L"\"";
-            if(installed) options+=L" REINSTALL=ALL REINSTALLMODE=vamus";
-        }
-        auto rc=MsiInstallProductW(temp.msi.c_str(),options.c_str());
-        if(rc==ERROR_SUCCESS){
+        const maintenance::Request request{product, temp.msi, choice.folder, installed,
+                                           remove, !choice.newer};
+        auto present = [&]() { return leftovers(choice.folder); };
+        auto verified = [&]() { return matches_install(choice.folder); };
+        auto rc = maintenance::apply(request, registered, present, verified);
+        if (rc == ERROR_SUCCESS) {
             refresh_shortcuts(remove);
-            if(remove)MessageBoxW(nullptr,L"FLURUX удалён.",L"FLURUX",MB_OK);
-            else {
-                const auto installedFolder=registered_folder();
-                if(!verified_install(installedFolder)) return ERROR_INVALID_DATA;
-                if(!shortcuts_ready(installedFolder))MessageBoxW(nullptr,L"Проверьте ярлыки в меню «Пуск» и на рабочем столе. Если ярлык отсутствует, откройте этот установщик и нажмите «Восстановить».",L"Ярлыки FLURUX",MB_ICONINFORMATION);
-                open_app(installedFolder);
-            }
+            if (remove ? (registered() || present()) : !verified()) rc = ERROR_INVALID_DATA;
         }
-        else if(rc==ERROR_SUCCESS_REBOOT_REQUIRED){
-            MessageBoxW(nullptr,L"Операция завершена. Перезагрузите Windows.",L"FLURUX",MB_OK);
-        }else if(rc!=ERROR_INSTALL_USEREXIT){
-            auto msg=installer_error(rc, choice.older, remove);
+        if (rc == ERROR_SUCCESS) {
+            if (remove) MessageBoxW(nullptr,
+                L"FLURUX и ярлыки удалены. Настройки, профили и отдельно загруженные движки сохранены.",
+                L"FLURUX", MB_OK | MB_ICONINFORMATION);
+            else open_app(choice.folder);
+        } else if (rc == ERROR_SUCCESS_REBOOT_REQUIRED || rc == ERROR_INSTALL_SUSPEND) {
+            MessageBoxW(nullptr,L"Перезагрузите Windows и повторно откройте установщик для проверки.",
+                        L"FLURUX",MB_OK | MB_ICONINFORMATION);
+        } else if (rc != ERROR_INSTALL_USEREXIT) {
+            auto msg = installer_error(rc, choice.older, remove);
+            if (rc == ERROR_INVALID_DATA || rc == ERROR_BAD_CONFIGURATION)
+                msg = L"Windows не подтвердила состав файлов, ярлыки или регистрацию FLURUX. "
+                    L"Закройте приложение и запустите этот установщик повторно. "
+                    L"Если Windows потеряла запись, укажите прежнюю папку программы.";
             MessageBoxW(nullptr,msg.c_str(),L"FLURUX",MB_ICONERROR);
         }
         return rc;

@@ -100,6 +100,13 @@ class InstallerTests(unittest.TestCase):
                 {("ARPINSTALLLOCATION", "[INSTALLDIR]")},
             )
             self.assertEqual(rows("SELECT Property FROM AppSearch", 1), {("INSTALLDIR",)})
+            self.assertIn(
+                ("V070.MD|v0.7.0.md", "3"), rows("SELECT FileName,InstallMode FROM RemoveFile", 2)
+            )
+            self.assertEqual(
+                rows("SELECT Value FROM Property WHERE Property='SecureCustomProperties'", 1),
+                {("INSTALLDIR;FLURUXRECOVER",)},
+            )
             self.assertEqual(
                 rows("SELECT ComponentId FROM Component WHERE KeyPath='FLURUX.exe'", 1),
                 {("{33120448-451B-5A7A-8A5E-E610FEAC65FD}",)},

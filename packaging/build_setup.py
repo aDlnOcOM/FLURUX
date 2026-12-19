@@ -154,6 +154,7 @@ def compile_gui(
     if (package is None) != (inventory is None):
         raise ValueError("The desktop package and its file inventory must be supplied together.")
     rc = target.with_suffix(".rc")
+    hotfix = " · Hotfix 1" if VERSION == "0.8.0" else ""
     rc.write_text(
         '#include <windows.h>\n1 ICON "'
         + rc_path(ico)
@@ -161,8 +162,8 @@ def compile_gui(
         + ('201 RCDATA "' + rc_path(package) + '"\n' if package else "")
         + ('202 RCDATA "' + rc_path(inventory) + '"\n' if inventory else "")
         + (
-            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64)"\n'
-            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64)"\n'
+            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64){hotfix}"\n'
+            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64){hotfix}"\n'
             + '#include "'
             + rc_path(SOURCE / "setup_dialog.rc")
             + '"\n'
@@ -271,6 +272,7 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
                 "/HIGHENTROPYVA",
                 "/NXCOMPAT",
                 "msi.lib",
+                "bcrypt.lib",
                 "shell32.lib",
                 "ole32.lib",
                 "uuid.lib",

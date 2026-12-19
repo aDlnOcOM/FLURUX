@@ -79,7 +79,7 @@ def build(
         dirs[Path("Security")] = msilib.Directory(
             db, cab, system, ".", "security_dir", "Security", 0
         )
-        msilib.add_data(db, "Property", [("SecureCustomProperties", "INSTALLDIR")])
+        msilib.add_data(db, "Property", [("SecureCustomProperties", "INSTALLDIR;FLURUXRECOVER")])
         # MSI maintenance can also run from Windows Settings without our bootstrapper.
         msilib.add_data(
             db, "CompLocator", [("ExistingFlurux", "{33120448-451B-5A7A-8A5E-E610FEAC65FD}", 0)]
@@ -187,6 +187,13 @@ def build(
                 "{" + str(uuid.uuid5(PROJECT_ID, "file/" + relative.as_posix())) + "}",
             )
             file_id = folder.add_file(relative.name, str(source_file.resolve()))
+            if relative == Path("releases/v0.8.0.md"):
+                # A broken legacy uninstall can leave the previous release note behind.
+                msilib.add_data(
+                    db,
+                    "RemoveFile",
+                    [("PreviousReleaseNote", component, "V070.MD|v0.7.0.md", folder.logical, 3)],
+                )
             if relative == Path("FLURUX.exe"):
                 for shortcut, directory in (
                     ("MenuFLURUX", "ProgramMenuFolder"),

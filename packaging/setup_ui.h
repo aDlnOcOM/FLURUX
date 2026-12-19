@@ -108,27 +108,35 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
             }
             return TRUE;
         case IDC_REMOVE:
-            if (MessageBoxW(window, L"Удалить FLURUX и оба ярлыка? Настройки и профили останутся на диске. Если включена блокировка сети, сначала снимите её в разделе «Каскады».",
-                L"Удаление FLURUX", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES)
-                EndDialog(window, IDC_REMOVE);
-            return TRUE;
         case IDOK:
-            if (choice->newer) return TRUE;
+            if (choice->newer && LOWORD(wparam) == IDOK) return TRUE;
             if (choice->version.empty()) {
                 wchar_t text[32768]{};
                 GetDlgItemTextW(window, IDC_FOLDER, text, ARRAYSIZE(text));
                 const auto folder = entered_folder(text);
                 std::wstring hint;
-                if (!valid_folder(folder, hint)) {
+                if (!valid_folder(folder, hint, true)) {
                     MessageBoxW(window, hint.c_str(),
                         L"Папка установки", MB_OK | MB_ICONINFORMATION);
                     SetFocus(GetDlgItem(window, IDC_FOLDER));
                     SendDlgItemMessageW(window, IDC_FOLDER, EM_SETSEL, 0, -1);
                     return TRUE;
                 }
+                if (LOWORD(wparam) == IDOK && known_flurux_desktop(folder) &&
+                    MessageBoxW(window, L"В этой папке осталась предыдущая версия FLURUX. "
+                        L"Заменить файлы программы и восстановить регистрацию в Windows?",
+                        L"Восстановление FLURUX", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+                    return TRUE;
                 choice->folder = folder;
             }
-            EndDialog(window, IDOK);
+            if (LOWORD(wparam) == IDC_REMOVE) {
+                const auto prompt = L"Удалить FLURUX и оба ярлыка?\n" + choice->folder.native() +
+                    L"\n\nНастройки, профили и отдельно загруженные движки сохранятся. "
+                    L"Если включена блокировка сети, сначала снимите её в разделе «Каскады».";
+                if (MessageBoxW(window, prompt.c_str(), L"Удаление FLURUX",
+                                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return TRUE;
+            }
+            EndDialog(window, LOWORD(wparam));
             return TRUE;
         }
     } catch (...) {
