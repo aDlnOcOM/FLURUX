@@ -291,6 +291,10 @@ def executable(value: str, name: str) -> Path:
     """Resolve a selected binary and reject missing or incorrect files."""
     exe = Path(value).expanduser().resolve()
     if exe.name.lower() != name or not exe.is_file():
+        if name == "tor.exe":
+            raise ValueError(
+                "Не найден tor.exe. В настройках Tor выберите «Восстановить» или укажите файл."
+            )
         raise ValueError(f"В настройках выберите файл {name} из официальной сборки.")
     return exe
 

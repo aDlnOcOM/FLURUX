@@ -3,13 +3,17 @@
 import hashlib
 import http.client
 import shutil
+import stat
 import tarfile
 import tempfile
 import threading
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
+
+from route_manager.release_pins import TOR_FILES
 
 VERSION = "16.0.1"
 SHA256 = "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b"
@@ -19,15 +23,39 @@ URLS = (
     f"https://dist.torproject.org/torbrowser/{VERSION}/{FILE}",
     f"https://archive.torproject.org/tor-package-archive/torbrowser/{VERSION}/{FILE}",
 )
-FILES = frozenset(
-    (
-        "tor/tor.exe",
-        "tor/pluggable_transports/lyrebird.exe",
-        "tor/pluggable_transports/pt_config.json",
-        "data/geoip",
-        "data/geoip6",
-    )
-)
+HASHES = {
+    "tor/tor.exe": TOR_FILES["tor.exe"],
+    "tor/pluggable_transports/lyrebird.exe": TOR_FILES["lyrebird.exe"],
+    "tor/pluggable_transports/pt_config.json": "3f11d303c30191b3b1d382b9badd882d87fd87550d061f7d25a1b31226fc9b75",
+    "data/geoip": "5f0ebc505ad5a5b219f9c053ce6228c837669364349a1a70c236192dd99a1c3d",
+    "data/geoip6": "d6bc775efb8f970afacbb702ea0c80dbf9e2add32232afcfe3f376a972503b56",
+}
+FILES = frozenset(HASHES)
+
+
+def bundle_issues(root: Path) -> list[str]:
+    """Check all five managed files without following redirected directories."""
+    issues = []
+    for name, expected in HASHES.items():
+        path = root
+        try:
+            for part in ("", *Path(name).parts):
+                path = path / part
+                info = path.lstat()
+                if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ValueError("ссылка в пути")
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+                raise ValueError("неверный тип или размер")
+            with path.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                    raise ValueError("изменён")
+        except FileNotFoundError:
+            issues.append(f"{name} — отсутствует")
+        except OSError:
+            issues.append(f"{name} — нет доступа")
+        except ValueError as exc:
+            issues.append(f"{name} — {exc}")
+    return issues
 
 
 def installed_tor(data: Path) -> Path:
@@ -38,8 +66,15 @@ def installed_tor(data: Path) -> Path:
 def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], None]) -> Path:
     """Download an authenticated archive and atomically publish its required files."""
     exe = installed_tor(data)
-    if exe.is_file():
-        return exe
+    target_root = exe.parents[1]
+    if target_root.exists():
+        if (
+            target_root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not target_root.is_dir()
+        ):
+            raise ValueError("Проверьте папку Tor. Выберите обычную папку без ссылок.")
+        if not bundle_issues(target_root):
+            return exe
     with tempfile.TemporaryDirectory(prefix="tor-download-", dir=data) as temp:
         scratch = Path(temp)
         archive = scratch / "bundle.tar.gz"
@@ -95,11 +130,21 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                 with source, target.open("xb") as out:
                     shutil.copyfileobj(source, out)
                 found.add(item.name)
-        if found != FILES:
-            raise ValueError("Архив Tor содержит неполный комплект.")
+        if found != FILES or bundle_issues(stage):
+            raise ValueError("Файлы Tor не прошли проверку.")
+        if stop.is_set():
+            raise InterruptedError("Загрузка отменена.")
+        # Only the managed folder can be exchanged. Preserve its entire prior
+        # content outside the temporary download so unrelated files survive.
+        backup = data / ("tor-backup-" + uuid.uuid4().hex)
+        if target_root.exists():
+            if target_root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("Обнаружена ссылка на папку Tor.")
+            target_root.rename(backup)
         try:
-            stage.rename(exe.parents[1])
-        except FileExistsError:
-            if not exe.is_file():
-                raise
+            stage.rename(target_root)
+        except OSError:
+            if backup.exists() and not target_root.exists():
+                backup.rename(target_root)
+            raise
     return exe

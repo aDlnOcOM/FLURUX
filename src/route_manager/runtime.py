@@ -11,6 +11,7 @@ from queue import SimpleQueue
 from time import monotonic
 
 from route_manager.config import (
+    TRANSPORTS,
     TorConfig,
     ZapretConfig,
     torrc,
@@ -32,7 +33,71 @@ from route_manager.windows import (
 )
 from route_manager.zapret_lists import shared_lists
 
-BOOTSTRAP = re.compile(r"\bBootstrapped (\d+)%")
+BOOTSTRAP = re.compile(r"\bBootstrapped (\d{1,3})%(?:\s+\(([a-z0-9_]+)\))?")
+TOR_PHASES = {
+    "starting": "Запуск",
+    "conn_pt": "Связь с транспортом",
+    "conn_done_pt": "Транспорт готов",
+    "conn_proxy": "Связь с прокси",
+    "conn_done_proxy": "Прокси доступен",
+    "conn": "Связь с узлом",
+    "conn_done": "Узел доступен",
+    "handshake": "Согласование с узлом",
+    "handshake_done": "Связь установлена",
+    "onehop_create": "Связь с каталогом",
+    "requesting_status": "Запрос списка узлов",
+    "loading_status": "Загрузка списка узлов",
+    "loading_keys": "Загрузка ключей",
+    "requesting_descriptors": "Запрос данных узлов",
+    "loading_descriptors": "Загрузка данных узлов",
+    "enough_dirinfo": "Каталог готов",
+    "ap_conn": "Связь с новым узлом",
+    "ap_conn_done": "Новый узел доступен",
+    "ap_handshake": "Согласование связи",
+    "circuit_create": "Создание цепочки",
+    "done": "Цепочка готова",
+}
+
+
+@dataclass
+class TorProgress:
+    """Track forward progress separately from repeated Tor log messages."""
+
+    changed: float
+    percent: int = -1
+    phase: str = "Запуск"
+    reported: int = 0
+
+    def advance(self, line: str, now: float) -> bool:
+        """Return True only when a valid new milestone is reached."""
+        match = BOOTSTRAP.search(line)
+        if not match or not self.percent < int(match[1]) <= 100:
+            return False
+        self.percent = int(match[1])
+        self.phase = TOR_PHASES.get(match[2], "Подключение")
+        self.changed, self.reported = now, 0
+        return True
+
+    def label(self) -> str:
+        """Show a percentage without assuming a fixed mapping of phases."""
+        return f"{max(0, self.percent)} % · {self.phase}"
+
+    def delay(self, now: float, transport: str) -> str:
+        """Warn after 30 seconds and end an unresponsive attempt after 90."""
+        age = int(now - self.changed)
+        if self.percent == 100 or age < 30:
+            return ""
+        if age >= 90:
+            raise TimeoutError(
+                f"Tor · {TRANSPORTS[transport]} · {self.label()}. Нет изменений 90 с. "
+                "Проверьте сеть и выбранный транспорт в настройках Tor."
+            )
+        if age // 5 == self.reported:
+            return ""
+        self.reported = age // 5
+        return f"{self.label()} · ожидание {age} с"
+
+
 URL_LOG = re.compile(r"https?://[^\s\]<>]+", re.IGNORECASE)
 
 
@@ -258,8 +323,10 @@ class Session:
                     self.emit("tor", "exit", message)
                     self.emit("tor", "status", "Подключён · 100%", ready=True)
 
-            self.emit("tor", "status", "Подключение · 0%")
+            self.emit("tor", "status", "0 % · Запуск")
+            self.emit("tor", "log", f"Транспорт · {TRANSPORTS[config.transport]}")
             with managed_process(args, cwd, log_file) as process:
+                progress = TorProgress(monotonic())
                 while not self.stop.wait(0.15):
                     if cascade and self.zapret_finished.is_set():
                         raise OSError("zapret2 завершился. Каскад Tor остановлен.")
@@ -270,19 +337,19 @@ class Session:
                     code = process.poll()
                     for line in tail.read(final=code is not None):
                         self.emit("tor", "log", URL_LOG.sub("[URL скрыт]", line))
-                        match = BOOTSTRAP.search(line)
-                        if match and code is None:
-                            progress = int(match[1])
-                            if progress == 100:
+                        if code is None and progress.advance(line, monotonic()):
+                            if progress.percent == 100:
                                 if exits and not exits.current:
                                     choose(exits.region)
                                 if self.cover_engine == "tor":
                                     self.cover.start(config.port)
                                 self.emit("tor", "status", "Подключён · 100%", ready=True)
                             else:
-                                self.emit("tor", "status", f"Подключение · {progress}%")
+                                self.emit("tor", "status", progress.label())
                     if code is not None:
                         raise OSError(f"Tor завершился с кодом {code}. Подробности в журнале.")
+                    if warning := progress.delay(monotonic(), config.transport):
+                        self.emit("tor", "status", warning)
 
 
 def probe_args(url: str, port: int | None, *, tor_check: bool = False) -> list[str]:
