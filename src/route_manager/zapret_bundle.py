@@ -35,23 +35,60 @@ def verify_installed(*, pinned: bool = False) -> None:
         raise ValueError(f"Проверка файлов не пройдена. Выберите «{action}».")
 
 
+class MaintenanceError(OSError):
+    """Expose the failed step and the original Windows error to the UI."""
+
+    def __init__(self, code: int, stage: str, *, base: bool = False) -> None:
+        notes = {
+            32: "Остановите активный Zapret перед обновлением.",
+            23: "Проверка архива или файлов не пройдена. Повторите загрузку.",
+            5: "Проверьте права папки FLURUX и её родительских папок.",
+            1338: "Проверьте защиту файлов. Выберите «Восстановить» в установщике FLURUX.",
+            1610: "Windows Installer не подтвердил путь к FLURUX. Восстановите установку.",
+            31: "Не удалось проверить выпуск или записать файлы. Повторите попытку.",
+            740: (
+                "Нужны права администратора. Откройте FLURUX-Components.exe из папки FLURUX. "
+                "Установите базу 2.0.0 и повторите подключение."
+                if base
+                else "Нужны права администратора. Подтвердите запрос Windows при повторе. "
+                "Если запрос недоступен, обратитесь к администратору."
+            ),
+            1223: "Вы отменили операцию в окне Windows.",
+            1460: "Истекло время проверки файлов. Повторите установку.",
+        }
+        self.stage = stage
+        super().__init__(f"{stage} · Windows {code}. {notes.get(code, 'Операция прервана.')}")
+        self.winerror = code
+
+
 def _maintenance(nonce: str) -> None:
-    launcher = installed_desktop() / "FLURUX.exe"
-    protected_path(launcher)
-    handle = elevated_process(launcher, ["/flowseal", nonce], launcher.parent)
+    launcher = installed_desktop() / "FLURUX-Components.exe"
+    base = nonce.startswith("chat-") and nonce != "chat-remove"
+    try:
+        protected_path(launcher)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            "Помощник FLURUX-Components.exe отсутствует. Восстановите FLURUX через установщик."
+        ) from exc
+    try:
+        handle = elevated_process(launcher, ["/flowseal", nonce], launcher.parent)
+    except OSError as exc:
+        code = getattr(exc, "winerror", None)
+        if not code:
+            raise
+        raise MaintenanceError(code, "Запуск помощника", base=base) from exc
     try:
         wait_handle(handle, 0xFFFFFFFF)
         code = process_exit_code(handle)
         if code:
-            notes = {
-                32: "Остановите активный Zapret перед обновлением.",
-                23: "Архив не прошёл проверку подлинности или совместимости.",
-                5: "Проверьте права папки FLURUX и её родительских папок. Для установки компонентов используйте защищённую папку Program Files.",
-                1338: "Не удалось подтвердить защиту файлов FLURUX. Выберите «Восстановить» в установщике приложения.",
-                1610: "Windows Installer не подтвердил путь к FLURUX. Откройте установленную копию через «Пуск» или восстановите её в установщике.",
-                31: "Не удалось проверить выпуск или записать файлы. Повторите попытку.",
+            stages = {
+                1: "Проверка прав помощника",
+                2: "Запуск среды FLURUX",
             }
-            raise OSError(notes.get(code, f"Установка прервана. Код Windows {code}."))
+            stage = stages.get(code >> 16, "Обслуживание компонентов")
+            if code >> 16 in stages:
+                code &= 0xFFFF
+            raise MaintenanceError(code, stage, base=base)
     finally:
         close_handle(handle)
 
@@ -64,6 +101,7 @@ def install(
     pinned_chat: bool = False,
 ) -> None:
     """Authenticate the ZIP before requesting Windows approval to activate it."""
+    progress("Проверяем архив Flowseal…")
     with source.open("rb") as f:
         if source.stat().st_size > feed.MAX_ARCHIVE:
             raise ValueError("ZIP превышает 32 МиБ.")

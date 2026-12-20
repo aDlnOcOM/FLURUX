@@ -813,8 +813,7 @@ class ZapretPanel(ttk.Frame):
         def worker() -> None:
             try:
                 if action == "install-chat":
-                    release = feed.Release("2.0.0", feed.BASE_HASH, 1795254)
-                    pinned = source or feed.download(self.cache, release, self.cancel, progress)
+                    pinned = source or feed.download(self.cache, feed.PINNED, self.cancel, progress)
                     bundle.install(pinned, self.cancel, progress, pinned_chat=True)
                 elif action == "install":
                     local = source or feed.cached(self.cache)
@@ -837,6 +836,9 @@ class ZapretPanel(ttk.Frame):
                     bundle.rollback()
                 else:
                     bundle.remove()
+                if action in ("install", "install-chat"):
+                    progress("Проверяем установленные файлы…")
+                    bundle.verify_installed(pinned=action == "install-chat")
                 event = Update(
                     "zapret",
                     "component-ok",
@@ -861,6 +863,7 @@ class ZapretPanel(ttk.Frame):
                 note = (
                     "Операция отменена в окне Windows."
                     if getattr(exc, "winerror", None) == 1223
+                    and not isinstance(exc, bundle.MaintenanceError)
                     else str(exc)
                 )
                 event = Update("zapret", "component-error", note)

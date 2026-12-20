@@ -119,6 +119,7 @@ class GameChatTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(packages, "_write_stage", side_effect=stage),
+            patch.object(packages, "_verify_stage"),
         ):
             parent = Path(tmp)
             base = parent / "flowseal-2.0.0"

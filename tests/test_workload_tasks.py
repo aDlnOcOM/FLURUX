@@ -159,8 +159,10 @@ class WorkloadTests(unittest.TestCase):
             patch.object(packages, "_write_stage", side_effect=stage),
         ):
             root = Path(tmp) / "flowseal"
-            for tag in ("2.0.0", "2.0.1", "2.0.1"):
-                packages.activate(root, {"version.txt": tag.encode()}, tag)
+            with patch.object(packages, "_verify_stage") as verified:
+                for tag in ("2.0.0", "2.0.1", "2.0.1"):
+                    packages.activate(root, {"version.txt": tag.encode()}, tag)
+                self.assertEqual(verified.call_count, 3)
             backup = root.with_name("flowseal.backup")
             self.assertEqual(packages.installed_version(backup), "2.0.0")
             with (
@@ -174,7 +176,14 @@ class WorkloadTests(unittest.TestCase):
                 verify.return_value.returncode = 0
                 packages.restore_package(root)
                 self.assertEqual(packages.installed_version(root), "2.0.0")
-                self.assertEqual(verify.call_args.args[0][1:], ["verify-flow", backup])
+                self.assertEqual(
+                    [call.args[0][1:] for call in verify.call_args_list],
+                    [
+                        ["verify-flow", backup],
+                        ["verify-flow", backup],
+                        ["verify-flow", root.with_name("flowseal.stage")],
+                    ],
+                )
 
     def test_gui_select_save_checkpoint_and_help(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):

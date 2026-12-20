@@ -3,6 +3,7 @@
 import contextlib
 import ctypes as ct
 import hashlib
+import http.client
 import io
 import mmap
 import msvcrt
@@ -258,6 +259,16 @@ def _write_stage(stage: Path, members: dict[str, bytes]) -> None:
         kernel.LocalFree(descriptor)
 
 
+def _verify_stage(stage: Path, *, pinned: bool) -> None:
+    check = subprocess.run(
+        [guard_path(), "verify-base200" if pinned else "verify-flow", stage],
+        timeout=45,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if check.returncode:
+        raise ValueError("Копия пакета не прошла проверку. Предыдущая версия сохранена.")
+
+
 def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool = False) -> None:
     """Stage all files and restore the prior installation on a failed swap under the lease."""
     stage = root.with_name(root.name + ".stage")
@@ -274,6 +285,7 @@ def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool 
         raise ValueError("Установлена более новая версия Flowseal.")
     try:
         _write_stage(stage, members)
+        _verify_stage(stage, pinned=root.name == "flowseal-2.0.0")
         if root.exists():
             root.rename(previous)
         try:
@@ -313,34 +325,40 @@ def restore_package(root: Path) -> None:
     activate(root, members, tag, rollback=True)
 
 
+def _received_archive(nonce: str) -> bytes:
+    with mmap.mmap(
+        -1,
+        feed.MAX_ARCHIVE + 4,
+        tagname="Local\\FLURUX-flow-" + nonce,
+        access=mmap.ACCESS_READ,
+    ) as packet:
+        size = struct.unpack("<I", packet.read(4))[0]
+        if not 0 < size <= feed.MAX_ARCHIVE:
+            raise ValueError("Неверный размер пакета.")
+        return packet.read(size)
+
+
 def maintenance(nonce: str) -> int:
     """Consume an untrusted bounded transfer after isolated MSI launcher validation."""
+    interactive = nonce == "chat-prepare"
     pinned = nonce.startswith("chat-")
     root = folder()
     if pinned:
         nonce = nonce.removeprefix("chat-")
-        if nonce != "remove" and not NONCE.fullmatch(nonce):
+        if not interactive and nonce != "remove" and not NONCE.fullmatch(nonce):
             return 87
         root = root.with_name("flowseal-2.0.0")
     try:
         protected_path(root.parent)
-        if nonce not in ("remove", "rollback") and not NONCE.fullmatch(nonce):
+        if not interactive and nonce not in ("remove", "rollback") and not NONCE.fullmatch(nonce):
             return 87
         if nonce not in ("remove", "rollback"):
-            # Snapshot the bytes before hashing. No archive path crosses the elevation boundary.
-            with mmap.mmap(
-                -1,
-                feed.MAX_ARCHIVE + 4,
-                tagname="Local\\FLURUX-flow-" + nonce,
-                access=mmap.ACCESS_READ,
-            ) as packet:
-                size = struct.unpack("<I", packet.read(4))[0]
-                if not 0 < size <= feed.MAX_ARCHIVE:
-                    return 13
-                raw = packet.read(size)
-                if pinned and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
-                    return 23
-                tag, members = contents(raw)
+            # No archive path crosses the elevation boundary. Standalone repair
+            # receives no untrusted inputs, not even a URL or a file name.
+            raw = feed.pinned_archive() if interactive else _received_archive(nonce)
+            if pinned and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
+                return 23
+            tag, members = contents(raw)
         with _lease(root.parent):
             for path in (
                 root,
@@ -368,5 +386,9 @@ def maintenance(nonce: str) -> int:
         return 0
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile):
         return 23
+    except subprocess.TimeoutExpired:
+        return 1460
+    except http.client.HTTPException:
+        return 31
     except OSError as exc:
         return getattr(exc, "winerror", None) or 31

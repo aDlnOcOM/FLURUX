@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import tomllib
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
@@ -145,6 +146,7 @@ def compile_gui(
     *,
     max_folder: int | None = None,
     inventory: Path | None = None,
+    components: bool = False,
 ) -> None:
     """Compile a statically linked native Windows GUI binary with release resources."""
 
@@ -154,7 +156,7 @@ def compile_gui(
     if (package is None) != (inventory is None):
         raise ValueError("The desktop package and its file inventory must be supplied together.")
     rc = target.with_suffix(".rc")
-    hotfix = " · Hotfix 1" if VERSION == "0.8.0" else ""
+    description = "Components" if components else "Setup" if package else "Desktop"
     rc.write_text(
         '#include <windows.h>\n1 ICON "'
         + rc_path(ico)
@@ -162,8 +164,8 @@ def compile_gui(
         + ('201 RCDATA "' + rc_path(package) + '"\n' if package else "")
         + ('202 RCDATA "' + rc_path(inventory) + '"\n' if inventory else "")
         + (
-            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64){hotfix}"\n'
-            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64){hotfix}"\n'
+            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64)"\n'
+            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64)"\n'
             + '#include "'
             + rc_path(SOURCE / "setup_dialog.rc")
             + '"\n'
@@ -171,7 +173,7 @@ def compile_gui(
             else ""
         )
         + f'1 VERSIONINFO\n FILEVERSION {VERSION.replace(".", ",")},0\n PRODUCTVERSION {VERSION.replace(".", ",")},0\n FILEOS VOS_NT_WINDOWS32\n FILETYPE VFT_APP\n BEGIN\n BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN\n'
-        + f'VALUE "FileDescription", "FLURUX {"Setup" if package else "Desktop"}\\0"\nVALUE "ProductName", "FLURUX\\0"\nVALUE "FileVersion", "{VERSION}\\0"\nVALUE "ProductVersion", "{VERSION}\\0"\n'
+        + f'VALUE "FileDescription", "FLURUX {description}\\0"\nVALUE "ProductName", "FLURUX\\0"\nVALUE "FileVersion", "{VERSION}\\0"\nVALUE "ProductVersion", "{VERSION}\\0"\n'
         + 'END END\nBLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0409, 1200 END\nEND\n',
         encoding="utf-8",
     )
@@ -190,6 +192,7 @@ def compile_gui(
             "/guard:cf",
             "/DUNICODE",
             "/D_UNICODE",
+            *(["/DFLURUX_COMPONENTS"] if components else []),
             f"/DFLURUX_VERSION_PARTS={VERSION.replace('.', ',')}",
             *([f"/DFLURUX_MAX_FOLDER={max_folder}"] if max_folder is not None else []),
             str(source),
@@ -198,6 +201,8 @@ def compile_gui(
             "/Fe" + str(target),
             "/link",
             "/SUBSYSTEM:WINDOWS",
+            "/MANIFEST:EMBED",
+            *(["/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"] if components else []),
             "/DYNAMICBASE",
             "/HIGHENTROPYVA",
             "/NXCOMPAT",
@@ -215,6 +220,19 @@ def compile_gui(
         check=True,
     )
 
+    manifest = target.with_suffix(".manifest.xml")
+    subprocess.run(
+        ["mt.exe", "-nologo", f"-inputresource:{target};#1", f"-out:{manifest}"], check=True
+    )
+    levels = ET.parse(manifest).findall(".//{*}requestedExecutionLevel")
+    expected = "requireAdministrator" if components else "asInvoker"
+    if (
+        len(levels) != 1
+        or levels[0].get("level") != expected
+        or levels[0].get("uiAccess") != "false"
+    ):
+        raise ValueError(f"{target.name} has an unexpected Windows execution level")
+
 
 def build_setup(guard: Path, runtime: Path, output: Path) -> None:
     """Build launcher, runtime MSI and single-file Setup without adding Python packages."""
@@ -226,7 +244,10 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         icon(ico)
         app = temp / "FLURUX.exe"
         compile_gui(SOURCE / "launcher.cpp", app, ico)
+        helper = temp / "FLURUX-Components.exe"
+        compile_gui(SOURCE / "launcher.cpp", helper, ico, components=True)
         files = runtime_files(temp, runtime)
+        files[Path(helper.name)] = helper
         motion = temp / "RouteMotion.dll"
         subprocess.run([sys.executable, SOURCE / "build_motion.py", motion], check=True)
         files[Path("src/route_manager/assets/RouteMotion.dll")] = motion

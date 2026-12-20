@@ -76,6 +76,9 @@ class Release:
         return f"{REPO}/releases/download/{self.tag}/{asset_name(self.tag)}"
 
 
+PINNED = Release(BASELINE, BASE_HASH, 1795254)
+
+
 class _Redirect(HTTPRedirectHandler):
     def redirect_request(
         self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
@@ -135,10 +138,10 @@ def _machine_tls() -> ssl.SSLContext:
     return context
 
 
-def _open(url: str) -> BinaryIO:
+def _open(url: str, *, machine: bool = False) -> BinaryIO:
     opener = (
         build_opener(_Redirect(), ProxyHandler({}), HTTPSHandler(context=_machine_tls()))
-        if url.startswith(API + "tags/")
+        if machine or url.startswith(API + "tags/")
         else build_opener(_Redirect())
     )
     return cast(
@@ -156,6 +159,15 @@ def _open(url: str) -> BinaryIO:
             timeout=15,
         ),
     )
+
+
+def pinned_archive() -> bytes:
+    """Fetch the built-in base in memory for an explicit administrator repair."""
+    with _open(PINNED.url, machine=True) as stream:
+        raw = stream.read(PINNED.size + 1)
+    if len(raw) != PINNED.size or hashlib.sha256(raw).hexdigest() != PINNED.digest:
+        raise ValueError("Архив базы 2.0.0 не прошёл проверку.")
+    return raw
 
 
 def release(tag: str | None = None) -> Release:

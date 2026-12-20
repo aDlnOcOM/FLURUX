@@ -129,7 +129,10 @@ class ZapretTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "flowseal"
             sid = current_sid()
-            with patch.object(packages, "PACKAGE_ACL", f"O:{sid}D:P(A;OICI;FA;;;{sid})"):
+            with (
+                patch.object(packages, "PACKAGE_ACL", f"O:{sid}D:P(A;OICI;FA;;;{sid})"),
+                patch.object(packages, "_verify_stage"),
+            ):
                 packages.activate(root, {"version.txt": b"2.0.2"}, "2.0.2")
             root.rename(root.with_name("flowseal.previous"))
             with self.assertRaisesRegex(ValueError, "новая"):
