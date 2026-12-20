@@ -16,3 +16,8 @@ src/route_manager/assets/RouteMotion.dll
 *.key
 *.log
 release-assets/
+/core/target/
+/desktop/**/bin/
+/desktop/**/obj/
+/desktop/.vs/
+/artifacts/

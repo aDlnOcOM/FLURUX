@@ -1,0 +1,1 @@
+{"protocol":{"major":1,"minor":0},"kind":"request","request_id":"1462ebf2-9120-4572-98f1-0ff810657c46","method":"Tests.Start","params":{"scenario":"success","path":"invalid"}}

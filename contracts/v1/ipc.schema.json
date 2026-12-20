@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FLURUX local protocol 1.0 (M1)",
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/snapshot"}
+  ],
+  "$defs": {
+    "version": {"const": {"major": 1, "minor": 0}},
+    "id": {"type": "string", "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"},
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "kind", "request_id", "method", "params"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/version"},
+        "kind": {"const": "request"},
+        "request_id": {"$ref": "#/$defs/id"},
+        "method": {"type": "string"},
+        "params": {"type": "object"}
+      },
+      "oneOf": [
+        {"properties": {
+          "method": {"enum": ["System.Hello", "System.GetState", "Core.Shutdown"]},
+          "params": {"const": {}}
+        }},
+        {"properties": {
+          "method": {"const": "Tests.Start"},
+          "params": {
+            "required": ["scenario"], "additionalProperties": false,
+            "properties": {"scenario": {"enum": ["success", "failure"]}}
+          }
+        }},
+        {"properties": {
+          "method": {"const": "Operations.Cancel"},
+          "params": {
+            "required": ["operation_id"], "additionalProperties": false,
+            "properties": {"operation_id": {"$ref": "#/$defs/id"}}
+          }
+        }}
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "kind", "request_id", "event", "sequence", "state_revision", "operation_id", "status", "step", "exit_code", "reason_id"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/version"},
+        "kind": {"enum": ["response", "event", "error"]},
+        "request_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "event": {"enum": [null, "State.Changed"]},
+        "sequence": {"type": "integer", "minimum": 0},
+        "state_revision": {"type": "integer", "minimum": 0},
+        "operation_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "status": {"enum": ["idle", "running", "cancelled", "succeeded", "failed", "timeout"]},
+        "step": {"type": "integer", "minimum": 0, "maximum": 4},
+        "exit_code": {"type": ["integer", "null"]},
+        "reason_id": {"enum": [null, "id_conflict", "session_limit", "busy", "spawn_failed", "stale_operation", "version", "handshake_required"]}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "response"}, "request_id": {"type": "string"}, "event": {"type": "null"}, "reason_id": {"type": "null"}}},
+        {"properties": {"kind": {"const": "error"}, "request_id": {"type": "string"}, "event": {"type": "null"}, "reason_id": {"type": "string"}}},
+        {"properties": {"kind": {"const": "event"}, "request_id": {"type": "null"}, "event": {"const": "State.Changed"}, "reason_id": {"type": "null"}}}
+      ],
+      "if": {"properties": {"status": {"const": "idle"}}},
+      "then": {"properties": {"operation_id": {"type": "null"}}},
+      "else": {"properties": {"operation_id": {"type": "string"}}}
+    }
+  }
+}
