@@ -199,6 +199,7 @@ def build(
                     [
                         ("PreviousReleaseNote", component, "V070.MD|v0.7.0.md", folder.logical, 3),
                         ("Release080", component, "V080.MD|v0.8.0.md", folder.logical, 3),
+                        ("Release081", component, "V081.MD|v0.8.1.md", folder.logical, 3),
                     ],
                 )
             if relative == Path("FLURUX.exe"):
