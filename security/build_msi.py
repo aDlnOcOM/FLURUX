@@ -161,6 +161,10 @@ def build(
             encoding="utf-8",
         )
         package_files[source.relative_to(ROOT)] = pins
+        if desktop:
+            report = Path(tmp) / "FLURUX-files.bin"
+            write_inventory(report, package_files)
+            package_files[Path(report.name)] = report
         if inventory is not None:
             write_inventory(inventory, package_files)
         for relative, source_file in package_files.items():
@@ -187,12 +191,15 @@ def build(
                 "{" + str(uuid.uuid5(PROJECT_ID, "file/" + relative.as_posix())) + "}",
             )
             file_id = folder.add_file(relative.name, str(source_file.resolve()))
-            if relative == Path("releases/v0.8.0.md"):
+            if relative == Path(f"releases/v{version}.md"):
                 # A broken legacy uninstall can leave the previous release note behind.
                 msilib.add_data(
                     db,
                     "RemoveFile",
-                    [("PreviousReleaseNote", component, "V070.MD|v0.7.0.md", folder.logical, 3)],
+                    [
+                        ("PreviousReleaseNote", component, "V070.MD|v0.7.0.md", folder.logical, 3),
+                        ("Release080", component, "V080.MD|v0.8.0.md", folder.logical, 3),
+                    ],
                 )
             if relative == Path("FLURUX.exe"):
                 for shortcut, directory in (

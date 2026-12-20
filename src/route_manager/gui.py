@@ -11,7 +11,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import flowseal
+from route_manager import flowseal, readiness
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
@@ -32,6 +32,7 @@ from route_manager.config import (
     zapret_options,
 )
 from route_manager.countries import REGIONS
+from route_manager.desktop_instance import WindowRequests, desktop_window
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.flurux_checks_gui import ServicePanel
@@ -136,13 +137,18 @@ class App:
         self.noise_profiles = saved.noise_profiles
         self.download_stop = threading.Event()
         self.downloading = False
+        self.repair_only = False
         self.session: Session | None = None
         self.pending: set[str] = set()
         self.tor_ready = False
         self.tor_port: int | None = None
         self.check_running = False
+        self.inspecting = False
+        self.inspection_label = tk.StringVar(value="Проверить компоненты")
         self.check_stop = threading.Event()
         self.closing = False
+        self.confirming_close = False
+        self.window_requests: WindowRequests | None = None
         self.restart_zapret: Settings | None = None
         self.running_settings: Settings | None = None
         self.log_count = 0
@@ -173,7 +179,9 @@ class App:
 
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FLURUX.Desktop")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "FLURUX.SystemVPN" if admin else "FLURUX.Desktop"
+        )
         root.title("FLURUX · Системный VPN" if admin else "FLURUX")
         app_icon = entry.parent / "FLURUX.ico"
         if app_icon.is_file():
@@ -618,6 +626,9 @@ class App:
             zapret, text="Помощник настройки", command=lambda: self.guide.open()
         )
         self.guide_button.pack(anchor="w", pady=(5, 0))
+        ttk.Button(zapret, textvariable=self.inspection_label, command=self.inspect_route).pack(
+            anchor="w", pady=(5, 0)
+        )
         ttk.Label(
             zapret, textvariable=self.settings_feedback, style="CardMuted.TLabel", wraplength=260
         ).pack(anchor="w")
@@ -671,9 +682,67 @@ class App:
         ttk.Button(row, text="Обзор", command=lambda: self.choose_file(variable, name)).pack(
             side="left", padx=(5, 0)
         )
-        ttk.Button(parent, text="Официальная сборка", command=lambda: webbrowser.open(link)).pack(
-            anchor="w", pady=(5, 0)
+        actions = ttk.Frame(parent, style="Card.TFrame")
+        actions.pack(anchor="w", pady=(5, 0))
+        ttk.Button(actions, text="Папка Tor", command=self._tor_folder).pack(side="left")
+        ttk.Button(actions, text="Восстановить", command=lambda: self._get_tor(repair=True)).pack(
+            side="left", padx=4
         )
+        ttk.Button(actions, text="Сайт Tor", command=lambda: webbrowser.open(link)).pack(
+            side="left"
+        )
+
+    def inspect_route(self) -> None:
+        """Inspect the current mode without saving drafts or requesting elevation."""
+        if self.admin or self.closing or self.inspecting:
+            return
+        if (
+            self.pending
+            or self.downloading
+            or self.simple.request
+            or self.zapret.busy
+            or self.advanced.busy
+            or self.diagnostics.busy
+        ):
+            messagebox.showinfo(
+                "Проверка компонентов", "Сначала завершите текущую операцию.", parent=self.root
+            )
+            return
+        try:
+            if self.dumb_mode.get():
+                options = self.simple.options()
+                region = self.simple._region() if options.route != "zapret" else self.exit_country
+                draft = options.template(
+                    load_settings(self.settings_path), region, self.tor.get().strip()
+                )
+            else:
+                draft = self._settings_snapshot()
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Проверка компонентов", str(exc), parent=self.root)
+            return
+        self.inspecting = True
+        self.inspection_label.set("Идёт проверка…")
+
+        def inspect() -> None:
+            try:
+                result = readiness.report(self.entry.parent, self.data, draft)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                result = f"Не удалось завершить проверку. {exc}"
+            self.events.put(Update("app", "inspection", result))
+
+        threading.Thread(target=inspect, daemon=True).start()
+
+    def _tor_folder(self) -> None:
+        exe = Path(self.tor.get().strip()) if self.tor.get().strip() else installed_tor(self.data)
+        if not exe.is_absolute() or exe.name.lower() != "tor.exe" or not exe.parent.is_dir():
+            self.settings_feedback.set(
+                "Папка Tor не найдена. Выберите файл или нажмите «Восстановить»."
+            )
+            return
+        try:
+            os.startfile(exe.parent)
+        except OSError as exc:
+            self.settings_feedback.set(str(exc))
 
     @staticmethod
     def _choice(parent: ttk.Frame, value: tk.StringVar, values: Mapping[str, str]) -> ttk.Combobox:
@@ -959,14 +1028,35 @@ class App:
         else:
             self.start(draft)
 
-    def _get_tor(self) -> bool:
+    def _get_tor(self, *, repair: bool = False) -> bool:
+        if (
+            self.admin
+            or self.closing
+            or self.downloading
+            or self.pending
+            or self.diagnostics.busy
+            or self.advanced.busy
+            or self.zapret.busy
+            or self.backup.run
+        ):
+            if repair:
+                self.settings_feedback.set("Сначала завершите активную операцию.")
+            return False
+        if repair and self.simple.request:
+            return False
         if not messagebox.askokcancel(
-            "Первое подключение через Tor",
-            "Скачать Tor (23 МБ) с сайта Tor Project и подключиться? FLURUX проверит файл и сохранит его для следующих запусков.",
+            "Восстановление Tor" if repair else "Первое подключение через Tor",
+            "Проверить и выбрать комплект FLURUX? При необходимости приложение скачает 23 МБ. "
+            "Прежняя папка останется в резервной копии. Файлы из выбранной вручную папки не изменятся."
+            if repair
+            else "Скачать Tor (23 МБ) с сайта Tor Project и подключиться? FLURUX проверит файл и сохранит его для следующих запусков.",
             parent=self.root,
         ):
             return False
         self.downloading = True
+        self.repair_only = repair
+        if repair:
+            self.settings_feedback.set("Проверяем файлы Tor…")
         self.download_stop.clear()
         self.status["tor"].configure(text="Загрузка Tor…")
         self._refresh_controls()
@@ -986,7 +1076,9 @@ class App:
         threading.Thread(target=download, daemon=True).start()
         return True
 
-    def start(self, prepared: Settings | None = None, *, simple: bool = False) -> None:
+    def start(
+        self, prepared: Settings | None = None, *, simple: bool = False, temporary: bool = False
+    ) -> None:
         """Validate and launch the chosen session."""
         if (
             self.admin
@@ -1012,7 +1104,7 @@ class App:
             tor = prepare_tor(settings) if settings.mode != "zapret" else None
             bridge_domains = webtunnel_domains(tor) if cascade and tor else ()
             zapret = prepare_zapret(settings, bridge_domains) if settings.mode != "tor" else None
-            if not simple:
+            if not simple and not temporary:
                 save_settings(self.settings_path, settings)
         except (OSError, ValueError) as exc:
             if simple:
@@ -1020,7 +1112,7 @@ class App:
                 self._log("app", str(exc))
                 self._refresh_controls()
                 return
-            if prepared is not None or self.mode.get() == MODES["zapret"]:
+            if not temporary and (prepared is not None or self.mode.get() == MODES["zapret"]):
                 self.show_zapret()
                 if not self.zapret.present:
                     self.zapret.show_setup_for_profile()
@@ -1028,7 +1120,7 @@ class App:
             else:
                 messagebox.showerror("Проверьте настройки", str(exc), parent=self.root)
             return
-        self.return_mode = self.mode.get() if simple else None
+        self.return_mode = self.mode.get() if simple or temporary else None
         self.mode.set(MODES[settings.mode])
         self._mode_changed()
         if settings.mode == "zapret":
@@ -1199,8 +1291,26 @@ class App:
                 state="normal" if self.tor_ready and not self.check_running else "disabled"
             )
 
+    def _activate_window(self, tab: str) -> None:
+        if self.closing:
+            return
+        dialog = self.root.grab_current()
+        if self.root.state() in ("iconic", "withdrawn"):
+            self.root.deiconify()
+        if dialog is not None:
+            dialog.winfo_toplevel().lift()
+            return
+        if tab and not self.admin:
+            self.show_full_tab(tab)
+        self.root.lift()
+        self.root.focus_force()
+
     def _poll(self) -> None:
         self.chrome.dispatch()
+        if self.window_requests and not self.closing:
+            tab = self.window_requests.poll()
+            if tab is not None:
+                self._activate_window(tab)
         for _ in range(80):
             try:
                 event = self.events.get_nowait()
@@ -1208,6 +1318,12 @@ class App:
                 break
             if event.kind.startswith("component-"):
                 self.zapret.update_job(event)
+            elif event.kind == "inspection":
+                self.inspecting = False
+                self.inspection_label.set("Проверить компоненты")
+                if not self.closing:
+                    messagebox.showinfo("Проверка компонентов", event.message, parent=self.root)
+                continue
             elif event.kind == "performance" and event.measurement is not None:
                 self.flurux.engine.record(event.measurement)
                 self._log(event.engine, event.message)
@@ -1215,18 +1331,32 @@ class App:
             elif event.kind == "progress":
                 if not self.download_stop.is_set():
                     self.status["tor"].configure(text=event.message)
+                    if self.repair_only:
+                        self.settings_feedback.set(event.message)
             elif event.kind in ("downloaded", "download-error"):
+                repair, self.repair_only = self.repair_only, False
                 self.downloading = False
+                if repair:
+                    self.settings_feedback.set("Восстановление отменено.")
                 self._refresh_controls()
                 self.status["tor"].configure(text="Остановлен")
                 if not self.closing and not self.download_stop.is_set():
                     if event.kind == "downloaded":
                         self.tor.set(event.message)
-                        if self.simple.request:
+                        if repair:
+                            try:
+                                saved = load_settings(self.settings_path)
+                                save_settings(self.settings_path, replace(saved, tor=event.message))
+                                self.settings_feedback.set("Комплект Tor проверен. Путь сохранён.")
+                            except (OSError, ValueError) as exc:
+                                self.settings_feedback.set(f"Не удалось сохранить путь. {exc}")
+                        elif self.simple.request:
                             self.simple.request = replace(self.simple.request, tor=event.message)
                             self.simple.advance()
                         else:
                             self.start()
+                    elif repair:
+                        self.settings_feedback.set(event.message)
                     elif self.simple.request:
                         self.simple.cancel()
                     else:
@@ -1269,6 +1399,10 @@ class App:
                 self._log(event.engine, event.message)
                 if event.engine == "zapret":
                     self.zapret.notice.set(event.message)
+                elif event.engine == "tor" and str(self.status["tor"].cget("text")).startswith(
+                    "Ошибка"
+                ):
+                    self.probe_result.set(event.message)
             elif event.kind == "done":
                 if self.diagnostics.uses_active:
                     self.diagnostics.cancel.set()
@@ -1341,8 +1475,21 @@ class App:
 
     def close(self) -> None:
         """Stop managed processes before closing the window."""
-        if self.closing:
+        if self.closing or self.confirming_close:
             return
+        if self.admin and self.advanced.busy and not self.advanced.stop_event.is_set():
+            self.confirming_close = True
+            try:
+                if not messagebox.askyesno(
+                    "FLURUX · Системный VPN",
+                    "Закрытие окна остановит текущую операцию и разорвёт активное соединение. "
+                    "Остановить и закрыть системный VPN?",
+                    default="no",
+                    parent=self.root,
+                ):
+                    return
+            finally:
+                self.confirming_close = False
         self.closing = True
         self.motion.playing = False
         self.motion.stop()
@@ -1358,6 +1505,12 @@ class App:
 
 def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> None:
     """Run the desktop application on the main thread."""
+    with desktop_window(admin=admin, tab=tab) as requests:
+        if requests is not None:
+            _run_window(data, entry, admin, tab, requests)
+
+
+def _run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowRequests) -> None:
     root = tk.Tk()
     while True:
         try:
@@ -1376,6 +1529,7 @@ def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> No
             if not recover_settings(root, exc.path):
                 root.destroy()
                 return
+    app.window_requests = requests
     app.show_full_tab(tab)
     if not admin and tab not in app.user_tabs:
         app.guide.open(automatic=True)

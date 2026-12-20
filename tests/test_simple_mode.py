@@ -403,6 +403,29 @@ class SimpleDesktopTests(TestCase):
             self.assertTrue(start.call_args.kwargs["simple"])
             self.assertIsNone(p.request)
 
+    def test_component_failure_requires_an_explicit_retry(self) -> None:
+        app = self.app
+        p = self.panel
+        p.route.set(ROUTES["zapret"])
+        with (
+            patch("route_manager.simple_gui.packages.chat_ready", return_value=False),
+            patch.object(app.zapret, "operate") as install,
+            patch.object(app, "start") as start,
+        ):
+            p.action.invoke()
+            p.event(Update("zapret", "component-progress", "Проверяем архив…"))
+            self.assertEqual(p.summary.get(), "Проверяем архив…")
+            p.event(Update("zapret", "component-error", "Запуск помощника · Windows 740"))
+            p.event(Update("zapret", "component-ok", "Запоздалый ответ"))
+            self.assertIsNone(p.request)
+            self.assertEqual(p.action.cget("text"), "Повторить")
+            self.assertIn("740", p.message.get())
+            install.assert_called_once()
+            start.assert_not_called()
+            p.action.invoke()
+            self.assertEqual(install.call_count, 2)
+            app.stop()
+
     def test_cancel_waiting_for_base_cannot_reconnect(self) -> None:
         p = self.panel
         app = self.app

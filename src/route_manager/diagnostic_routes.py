@@ -3,7 +3,6 @@
 import copy
 import ipaddress
 import re
-import secrets
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -38,12 +37,14 @@ from route_manager.diagnostics import (
     stun,
 )
 from route_manager.dns_catalog import PROTOCOLS, Resolver
+from route_manager.dns_probe import dns_sample
 from route_manager.probe_scope import covered_address as _test_address
 from route_manager.profiles import STRATEGIES, Obj, port, validate
 from route_manager.routes import binary, mesh_peers, profile_session
 from route_manager.runtime import Session, Update
 from route_manager.task_checks import TaskChecks, workload_results
 from route_manager.task_policy import TASK_LABEL, TASK_MODE
+from route_manager.windows import route_interface
 from route_manager.zapret_presets import FAMILIES, METHODS, PRESETS, QUIC_METHODS
 
 
@@ -245,15 +246,18 @@ def basic_session(
     pending = {k for k, enabled in (("tor", tor), ("zapret", zap)) if enabled}
     ready: set[str] = set()
     error = ""
+    tor_stage = ""
 
     def read(wait: float) -> None:
-        nonlocal error
+        nonlocal error, tor_stage
         try:
             event = q.get(timeout=wait)
         except Empty:
             return
         if event.kind == "status" and event.ready:
             ready.add(event.engine)
+        elif event.engine == "tor" and event.kind == "status":
+            tor_stage = event.message
         elif event.kind == "log":
             error = event.message
         elif event.kind == "done":
@@ -274,37 +278,14 @@ def basic_session(
             read(0.1)
             alive()
             if monotonic() > limit:
+                if tor_stage:
+                    raise TimeoutError(f"Tor не готов за 65 с. Последний этап · {tor_stage}.")
                 raise TimeoutError("Движок не сообщил о готовности.")
         yield alive
     finally:
         session.stop.set()
         while pending:
             read(0.15)
-
-
-def dns_sample(local: int, hostname: str) -> float:
-    """Validate a real A response from the local encrypted-DNS forwarding profile."""
-    tx = secrets.token_bytes(2)
-    question = (
-        b"".join(bytes([len(part)]) + part for part in hostname.encode("idna").split(b"."))
-        + b"\0\0\1\0\1"
-    )
-    message = tx + b"\1\0\0\1\0\0\0\0\0\0" + question
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(4)
-        sock.connect(("127.0.0.1", local))
-        start = monotonic()
-        sock.send(message)
-        reply = sock.recv(4096)
-    if (
-        len(reply) < 12
-        or reply[:2] != tx
-        or not reply[2] & 128
-        or reply[3] & 15
-        or int.from_bytes(reply[6:8], "big") == 0
-    ):
-        raise OSError("DNS-ответ не содержит успешного результата.")
-    return (monotonic() - start) * 1000
 
 
 def _profile_test(case: Case, p: Obj, t: Targets, stop: threading.Event) -> Result:
@@ -589,9 +570,41 @@ def run_case(
             if case.active or case.saved_lists
             else _temporary_settings(case.base, targets)
         )
-        web_reason, web_ip = (
-            _test_address(targets.web, cfg) if cfg.mode in ("zapret", "both") else ("", "")
-        )
+        if cfg.mode == "zapret" and cfg.ip_family == "ipv6" and not cfg.flow_profile:
+            try:
+                web_reason, web_ip = _test_address(targets.web, cfg, pin=True, stop=stop)
+            except InterruptedError:
+                raise
+            except TimeoutError:
+                return [
+                    Result(
+                        case.name,
+                        status="Тайм-аут DNS",
+                        detail="Истекло время запроса адреса IPv6.",
+                    )
+                ]
+            except socket.gaierror as exc:
+                if exc.errno in (socket.EAI_NONAME, 11001, 11004):
+                    return [
+                        Result(
+                            case.name,
+                            status="Нет адреса IPv6",
+                            detail="DNS не вернул адрес IPv6 для сайта. Проверка не запускалась.",
+                        )
+                    ]
+                return [Result(case.name, status="Ошибка DNS", detail=str(exc))]
+            if web_ip and not route_interface(web_ip):
+                return [
+                    Result(
+                        case.name,
+                        status="Нет маршрута",
+                        detail="Windows не нашла маршрут к выбранному адресу IPv6. Проверка не запускалась.",
+                    )
+                ]
+        else:
+            web_reason, web_ip = (
+                _test_address(targets.web, cfg) if cfg.mode in ("zapret", "both") else ("", "")
+            )
         video_reason, video_ip = "", ""
         if targets.video and cfg.mode in ("zapret", "both") and not web_reason:
             try:
@@ -653,16 +666,22 @@ def run_case(
                         row.detail += " · Видеофайл вне фильтра. " + video_reason
                     rows.append(row)
             if cfg.mode != "zapret":
-                rows.append(
-                    measure(
-                        case.name + (" · SOCKS" if cfg.mode == "both" else ""),
-                        "Tor SOCKS5",
-                        targets,
-                        stop,
-                        socks=int(cfg.socks_port),
-                        udp=False,
-                    )
+                tor_result = measure(
+                    case.name + (" · SOCKS" if cfg.mode == "both" else ""),
+                    "Tor SOCKS5",
+                    targets,
+                    stop,
+                    socks=int(cfg.socks_port),
+                    udp=False,
                 )
+                tor_result.detail += (
+                    f" · {TRANSPORTS[cfg.transport]}. ICMP и игровой UDP через Tor не измеряются."
+                )
+                if not case.active:
+                    tor_result.detail += " Тест не проверяет страну выхода."
+                if tor_result.status == "Доступен":
+                    tor_result.status = "WEB доступен"
+                rows.append(tor_result)
             return rows
 
         if case.active:

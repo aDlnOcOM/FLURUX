@@ -72,6 +72,8 @@ class InstallerTests(unittest.TestCase):
             guard_digest = hashlib.sha256(guard.read_bytes()).digest()
             for name in ("FLURUX.exe", "Security/FluruxGuard.exe"):
                 self.assertEqual(entries[name], (guard.stat().st_size, guard_digest))
+            self.assertIn("FLURUX-files.bin", entries)
+            self.assertIn("src/route_manager/readiness.py", entries)
             pins = "src/route_manager/release_pins.py"
             expected = (ROOT / pins).read_text(encoding="utf-8")
             configured = expected.split('GUARD_HASH = "', 1)[1].split('"', 1)[0]

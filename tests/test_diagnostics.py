@@ -240,6 +240,50 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(measure.call_count, 1)
         self.assertEqual(Result("missing").cells()[2:], ("—", "—", "—", "—"))
 
+    def test_ipv6_missing_route_and_dns_errors_do_not_start_a_worker(self) -> None:
+        case = Case("v6", Settings(mode="zapret", domains="example.org", ip_family="ipv6"))
+        args = (
+            case,
+            Targets.parse("https://example.org", "", ""),
+            threading.Event(),
+            Path(),
+            Path(),
+            False,
+        )
+        with (
+            patch("route_manager.diagnostic_routes._test_address") as lookup,
+            patch("route_manager.diagnostic_routes.route_interface", return_value=0),
+            patch("route_manager.diagnostic_routes.basic_session") as start,
+        ):
+            lookup.return_value = ("", "2001:db8::1")
+            self.assertEqual(run_case(*args)[0].status, "Нет маршрута")
+            lookup.side_effect = TimeoutError()
+            self.assertEqual(run_case(*args)[0].status, "Тайм-аут DNS")
+            lookup.side_effect = socket.gaierror(socket.EAI_NONAME, "not found")
+            self.assertEqual(run_case(*args)[0].status, "Нет адреса IPv6")
+            lookup.side_effect = InterruptedError()
+            with self.assertRaises(InterruptedError):
+                run_case(*args)
+            start.assert_not_called()
+
+    def test_tor_measurement_describes_scope(self) -> None:
+        case = Case("Tor", Settings(mode="tor", transport="snowflake"), active=True)
+        with patch(
+            "route_manager.diagnostic_routes.measure",
+            return_value=Result("Tor", "Tor SOCKS5", "Доступен", http=200),
+        ) as measure:
+            result = run_case(
+                case,
+                Targets.parse("https://example.org", "", ""),
+                threading.Event(),
+                Path(),
+                Path(),
+                False,
+            )[0]
+        self.assertEqual(result.status, "WEB доступен")
+        self.assertIn("Snowflake", result.detail)
+        self.assertFalse(measure.call_args.kwargs["udp"])
+
     def test_gui_catalogue_and_export(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):
             root = tk.Tk()

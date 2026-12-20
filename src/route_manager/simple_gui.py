@@ -98,6 +98,7 @@ class SimplePanel(ttk.Notebook):
         options = SimpleOptions.read(saved.simple_options)
         self.request: Settings | None = None
         self.installing = False
+        self.install_error = ""
         self.route = tk.StringVar(value=ROUTES[options.route])
         self.partial = False
         self.active_route = tk.StringVar()
@@ -341,10 +342,15 @@ class SimplePanel(ttk.Notebook):
         ttk.Label(page, text="Параметры подключения", style="Section.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(4, 14)
         )
+        tools = ttk.Frame(page)
+        tools.grid(row=0, column=0, columnspan=2, sticky="e", pady=(0, 8))
+        ttk.Button(
+            tools, textvariable=self.app.inspection_label, command=self.app.inspect_route
+        ).pack(side="left", padx=5)
         self.guide_button = ttk.Button(
-            page, text="Помощник настройки", command=lambda: self.app.guide.open()
+            tools, text="Помощник настройки", command=lambda: self.app.guide.open()
         )
-        self.guide_button.grid(row=0, column=1, sticky="e", pady=(0, 8))
+        self.guide_button.pack(side="left")
         left = self.app._card(page, "Браузер со сменой IP", row=1, column=0, padding=(0, 0, 5, 0))
         self._paragraph(left, "Подключение к сети Tor", "Card.TLabel")
         self._choice(left, self.bridge, tuple(BRIDGES.values()), "Подключение к сети Tor")
@@ -513,6 +519,7 @@ class SimplePanel(ttk.Notebook):
         try:
             options = self.options()
             region = self._region() if options.route != "zapret" else app.exit_country
+            self.install_error = ""
             saved = load_settings(app.settings_path)
             saved = replace(saved, simple_options=options.encode(), exit_country=region)
             save_settings(app.settings_path, saved)
@@ -557,6 +564,7 @@ class SimplePanel(ttk.Notebook):
                 self.refresh()
                 return
             self.installing = True
+            self.message.set("Готовим базу Flowseal 2.0.0…")
             app.zapret.operate("install-chat")
             return
         self.request = None
@@ -589,6 +597,7 @@ class SimplePanel(ttk.Notebook):
                 self.advance()
             elif event.kind == "component-error":
                 self.cancel()
+                self.install_error = event.message
                 self.message.set(event.message)
         elif event.kind == "selection":
             self.partial = not event.ready
@@ -717,9 +726,7 @@ class SimplePanel(ttk.Notebook):
         elif self.request:
             state, detail = (
                 "Подготовка",
-                "Установка компонентов. Подтвердите запрос Windows."
-                if self.installing
-                else "Проверяем компоненты…",
+                self.message.get() if self.installing else "Проверяем компоненты…",
             )
         elif live:
             if ready and self.partial:
@@ -753,6 +760,8 @@ class SimplePanel(ttk.Notebook):
             detail = "Остановите маршрут в разделе «Каскады» полного режима."
         elif app.zapret.busy or app.diagnostics.busy:
             detail = "Дождитесь завершения операции в полном режиме."
+        elif self.install_error and mode != "tor" and self.message.get() == self.install_error:
+            state, detail = "Нет базы", "Установка Flowseal 2.0.0 прервана. См. сообщение внизу."
         elif app.overview.get() == "Ошибка маршрута":
             state, detail = "Нет связи", "Проверьте подключение к интернету или измените параметры."
         self.route_label.configure(
@@ -772,6 +781,8 @@ class SimplePanel(ttk.Notebook):
                 else "Отменить"
             )
             if active
+            else "Повторить"
+            if state == "Нет базы"
             else "Подключиться",
             state="disabled" if stopping or app.closing or (not active and busy) else "normal",
         )

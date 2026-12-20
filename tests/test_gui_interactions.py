@@ -1071,6 +1071,54 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(routes.current["id"], tunnel["id"])
         self.assertEqual(routes.current["tunnel_dns"]["address"], "1.1.1.1")
 
+    def test_adapter_dns_requires_explicit_selection_and_confirmation_each_time(self) -> None:
+        from dataclasses import asdict
+        from uuid import uuid4
+
+        from route_manager.dns_catalog import Resolver
+        from route_manager.dns_windows import Adapter
+
+        panel = self.app.advanced
+        profile = template("dns_catalog")
+        profile["resolver"] = asdict(Resolver("Example", "udp", "192.0.2.2", 53))
+        panel.edit(profile)
+        self.assertIsNone(panel.adapter_choice)
+        panel.admin = True
+        choices = [Adapter(uuid4(), "LAN"), Adapter(uuid4(), "Wi-Fi")]
+        with (
+            patch("route_manager.advanced_gui.adapters", return_value=choices),
+            patch("route_manager.advanced_gui.messagebox.askyesno", return_value=False) as confirm,
+            patch("route_manager.advanced_gui.start_route") as start,
+            patch.object(panel, "store") as save,
+        ):
+            panel.edit(profile)
+            widget = panel.adapter_choice
+            assert widget is not None
+            panel.connect_button.invoke()
+            self.assertIn("Выберите адаптер", panel.status.get())
+            confirm.assert_not_called()
+            widget.current(1)
+            panel.refresh_adapters()
+            self.assertEqual(widget.current(), -1)
+            widget.current(1)
+            panel.connect_button.invoke()
+            confirm.assert_called_once()
+            self.assertIn("Wi-Fi", confirm.call_args.args[1])
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            start.assert_not_called()
+            confirm.return_value = True
+            panel.connect_button.invoke()
+            self.pump(lambda: not panel.busy)
+            start.assert_called_once()
+            self.assertEqual(start.call_args.kwargs["dns_adapter"], choices[1])
+            self.assertEqual(start.call_args.args[0]["local_port"], 53)
+            self.assertEqual(int(panel.collect()["local_port"]), 5353)
+            save.assert_not_called()
+            panel.edit(template("dns_catalog"))
+            panel.connect_button.invoke()
+            self.assertIn("внешний сервер", panel.status.get())
+            start.assert_called_once()
+
     def test_dns_picker_and_profile_noise(self) -> None:
         self.click_top_tab("База DNS")
         dialog = self.app.advanced.dns_panel
@@ -1234,6 +1282,45 @@ class DesktopTests(unittest.TestCase):
             button.invoke()
             exe = self.app.entry.parent / "FLURUX.exe"
             start.assert_called_once_with([str(exe), "/ordinary", "mesh"], cwd=exe.parent)
+
+    def test_tor_test_replay_is_explicit_and_does_not_save_transport(self) -> None:
+        from dataclasses import replace
+
+        from route_manager.diagnostics import Result
+
+        app = self.app
+        panel = app.diagnostics
+        saved = app.transport.get()
+        draft = replace(app._settings_snapshot(), mode="tor", transport="snowflake")
+        panel.tor_cases = {"1": draft}
+        panel._row("1", Result("Tor", "Tor SOCKS5", http=200))
+        panel.table.selection_set("1")
+        with (
+            patch("route_manager.diagnostics_gui.messagebox.askokcancel", return_value=True),
+            patch.object(app, "start") as start,
+        ):
+            panel._try_tor()
+            start.assert_called_once_with(draft, temporary=True)
+            self.assertEqual(app.transport.get(), saved)
+            app.port.set("19999")
+            panel._try_tor()
+            self.assertEqual(start.call_count, 1)
+            self.assertIn("изменились", panel.detail.get())
+
+    def test_vpn_activation_and_cancelled_close_keep_the_session(self) -> None:
+        app = self.app
+        app.admin = True
+        app.advanced.busy = True
+        app.advanced.stop_event.clear()
+        app._activate_window("connection")
+        with patch("route_manager.gui.messagebox.askyesno", return_value=False) as confirm:
+            app.close()
+            confirm.assert_called_once()
+        self.assertFalse(app.closing)
+        self.assertFalse(app.advanced.stop_event.is_set())
+        with patch("route_manager.gui.messagebox.askyesno", return_value=True):
+            app.close()
+        self.assertTrue(app.advanced.stop_event.is_set())
 
     def test_bevel_gaps_and_controls_clear_the_contour(self) -> None:
         def walk(widget: tk.Misc) -> list[tk.Misc]:

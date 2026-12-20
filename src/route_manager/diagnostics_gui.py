@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from route_manager import flurux_policy
 from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
+from route_manager.config import TRANSPORTS, Settings
 from route_manager.diagnostic_routes import Case, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
 from route_manager.runtime import Update
@@ -55,6 +56,7 @@ class DiagnosticsPanel(ttk.Frame):
         self.cancel = threading.Event()
         self.queue: SimpleQueue[tuple[int, list[Result], str]] = SimpleQueue()
         self.results: dict[str, Result] = {}
+        self.tor_cases: dict[str, Settings] = {}
         self.targets: Targets | None = None
         self.stamp = ""
         self.scope = tk.StringVar(value=SCOPES["system"])
@@ -73,6 +75,7 @@ class DiagnosticsPanel(ttk.Frame):
             header, text="Как читать результаты", command=lambda: app.help.show("diagnostics")
         ).pack(side="right")
         ttk.Checkbutton(header, text="Мои списки", variable=self.saved_lists).pack(side="right")
+        self.try_tor = ttk.Button(header, text="Запустить Tor один раз", command=self._try_tor)
         form = ttk.Frame(self)
         form.grid(row=1, column=0, sticky="ew", pady=(5, 4))
         form.columnconfigure((0, 1, 2), weight=1, uniform="targets")
@@ -306,6 +309,12 @@ class DiagnosticsPanel(ttk.Frame):
             widget.state(["disabled"])
         self.table.delete(*self.table.get_children())
         self.results.clear()
+        self.try_tor.pack_forget()
+        self.tor_cases = {
+            str(i): case.base
+            for i, case in enumerate(cases)
+            if case.base and case.base.mode == "tor" and not case.active
+        }
         self._scores()
         for i, case in enumerate(cases):
             self._row(str(i), Result(case.name))
@@ -433,8 +442,53 @@ class DiagnosticsPanel(ttk.Frame):
     def selection(self, event: object = None) -> None:
         """Show the protocol, latency, packet loss and reasons behind the selected row."""
         selected = self.table.selection()
+        self.try_tor.pack_forget()
         if selected and (r := self.results.get(selected[0])):
             self.detail.set(r.describe())
+            if not self.busy and self._selected_tor() is not None:
+                self.try_tor.pack(side="right", padx=5)
+
+    def _selected_tor(self) -> Settings | None:
+        selected = self.table.selection()
+        if not selected or self.busy:
+            return None
+        row = self.results.get(selected[0])
+        if row and row.via == "Tor SOCKS5" and row.http and 200 <= row.http < 300:
+            return self.tor_cases.get(selected[0])
+        return None
+
+    def _try_tor(self) -> None:
+        tested = self._selected_tor()
+        if tested is None:
+            return
+        app = self.app
+        if (
+            app.pending
+            or app.advanced.busy
+            or app.downloading
+            or app.zapret.busy
+            or app.simple.request
+            or app.closing
+        ):
+            self.detail.set("Сначала завершите текущую операцию.")
+            return
+        try:
+            current = app._settings_snapshot()
+        except (OSError, ValueError) as exc:
+            self.detail.set(str(exc))
+            return
+        draft = replace(current, mode="tor", transport=tested.transport)
+        if draft != tested:
+            self.detail.set("Параметры изменились. Повторите проверку.")
+            return
+        if messagebox.askokcancel(
+            "FLURUX · Tor",
+            f"Запустить Tor один раз? Транспорт · {TRANSPORTS[tested.transport]}. "
+            "FLURUX проверит выход. Сохранённый транспорт останется прежним.",
+            parent=self,
+        ):
+            app.show_full_tab("connection")
+            app.start(draft, temporary=True)
 
     def export(self) -> None:
         """Export measured and skipped rows, endpoints, timestamp and interpretation."""
