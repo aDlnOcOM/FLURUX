@@ -1,5 +1,5 @@
 // cl /std:c++17 /utf-8 /EHsc /W4 /DUNICODE /D_UNICODE setup_dialog.cpp user32.lib shell32.lib msi.lib ole32.lib uuid.lib gdi32.lib bcrypt.lib
-// Read-only. Pass the built installer to inspect its dialog resources without installing.
+// Read-only. Optional extra arguments: intact 0.8.1, intact 0.8.2 and mixed-version folders.
 #define WIN32_LEAN_AND_MEAN
 #define FLURUX_MAX_FOLDER 140
 #include <windows.h>
@@ -31,12 +31,22 @@ static bool fits(HWND label) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 && argc != 5) return 1;
     const auto file = fs::absolute(argv[1]);
     auto exe = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!exe) return 2;
     const auto target = file.parent_path() / L"Пример папки FLURUX";
     std::wstring hint;
+    if (argc == 5) {
+        for (int index = 2; index <= 4; ++index) {
+            const auto folder = fs::absolute(argv[index]);
+            const bool intact = index != 4;
+            if (!fs::is_regular_file(folder / L"run.pyw") ||
+                !fs::is_regular_file(folder / L"FLURUX.exe")) return 21;
+            if (known_flurux_desktop(folder) != intact || valid_folder(folder, hint) ||
+                valid_folder(folder, hint, true) != intact) return 22;
+        }
+    }
     const auto quoted = entered_folder(L"\"" + target.native() + L"\\\"");
     if (quoted != target || !valid_folder(quoted, hint) || !hint.empty()) return 3;
     for (const auto& text : {file.native(), file.parent_path().native(), L"\"" + target.native(),
