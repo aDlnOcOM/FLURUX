@@ -16,6 +16,14 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic
 
+from route_manager.dns_catalog import Resolver
+from route_manager.dns_session import (
+    adapter_session,
+    challenge_name,
+    challenge_rule,
+    validate_upstream,
+)
+from route_manager.dns_windows import Adapter
 from route_manager.noise import CoverTraffic, Noise, https_path
 from route_manager.private_files import private_directory, private_session
 from route_manager.profiles import (
@@ -386,7 +394,7 @@ def tor_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def setup(p: Obj, folder: Path, cache: Path) -> tuple[list[str], str]:
+def setup(p: Obj, folder: Path, cache: Path, *, dns_challenge: str = "") -> tuple[list[str], str]:
     """Translate a validated profile to a managed process and local listener description."""
     validate(p)
     check_proxy_credentials(p)
@@ -397,7 +405,7 @@ def setup(p: Obj, folder: Path, cache: Path) -> tuple[list[str], str]:
         if engine == "python"
         else binary(engine, p["engine_path"], p.get("engine_sha256", ""))
     )
-    if p["system_tun"] or kind == "awg":
+    if p["system_tun"] or kind == "awg" or dns_challenge:
         protected_path(Path(sys.executable))
         protected_path(Path(__file__).resolve())
         if not sys.flags.isolated:
@@ -526,6 +534,8 @@ def setup(p: Obj, folder: Path, cache: Path) -> tuple[list[str], str]:
         conf_data = capsule(p)
     else:
         conf_data = client(p)
+    if dns_challenge:
+        conf_data["dns"]["rules"] = [challenge_rule(dns_challenge)]
     file = folder / "route.json"
     file.write_text(json.dumps(conf_data), encoding="utf-8")
     if engine == "python":
@@ -559,17 +569,23 @@ def start_route(
     ready: Callable[[], None] | None = None,
     background: bool = False,
     exits: TorExits | None = None,
+    dns_adapter: Adapter | None = None,
 ) -> None:
     """Supervise one route and tear down its processes on stop."""
-    if (p["system_tun"] or p["kind"] == "awg") and not ctypes.windll.shell32.IsUserAnAdmin():
+    privileged = bool(p["system_tun"] or p["kind"] == "awg" or dns_adapter)
+    if privileged and not ctypes.windll.shell32.IsUserAnAdmin():
         raise ValueError(
             "Для системного VPN запустите установленный Start-Admin.cmd от администратора."
         )
+    if dns_adapter is not None:
+        if p["kind"] != "dns_catalog" or p["system_tun"] or background or exits:
+            raise ValueError("Выберите отдельный профиль из базы DNS.")
+        validate_upstream(Resolver.read(p.get("resolver", {})))
+        p = dict(p, local_port=53)
     cache.mkdir(parents=True, exist_ok=True)
-    with private_session(
-        cache / "sessions-v3", admin=bool(p["system_tun"] or p["kind"] == "awg")
-    ) as folder:
-        args, desc = setup(p, folder, cache)
+    with private_session(cache / "sessions-v3", admin=privileged) as folder:
+        challenge = challenge_name() if dns_adapter is not None else ""
+        args, desc = setup(p, folder, cache, dns_challenge=challenge)
         if exits:
             if engine_name(p["kind"]) != "tor":
                 raise ValueError("Регион Tor требует профиль Tor.")
@@ -615,9 +631,22 @@ def start_route(
                 if p["kind"] in ("relay_udp", "masque_udp")
                 else socket.SOCK_STREAM
             )
-            with socket.socket(socket.AF_INET, proto) as probe:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                probe.bind(("127.0.0.1", port(p["local_port"])))
+            protocols = (
+                (socket.SOCK_STREAM, socket.SOCK_DGRAM)
+                if p["kind"].startswith("dns_")
+                else (proto,)
+            )
+            for protocol in protocols:
+                with socket.socket(socket.AF_INET, protocol) as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    try:
+                        probe.bind(("127.0.0.1", port(p["local_port"])))
+                    except OSError as exc:
+                        if dns_adapter is not None:
+                            raise ValueError(
+                                "Порт 53 занят или недоступен. DNS Windows не изменён."
+                            ) from exc
+                        raise
         with ExitStack() as stack:
             guardian = None
             if p["system_tun"] and p.get("network_lock"):
@@ -644,6 +673,8 @@ def start_route(
             )
             since = monotonic()
             reported = False
+            check_dns: Callable[[], None] | None = None
+            next_check = 0.0
             while not stop.wait(0.18):
                 if guardian and wait_handle(guardian):
                     raise ValueError("Помощник сетевой блокировки остановился. Туннель закрыт.")
@@ -651,6 +682,9 @@ def start_route(
                     raise ValueError(
                         f"Движок {engine_name(p['kind'])} завершился с кодом {proc.returncode}. Проверьте реквизиты и версию."
                     )
+                if check_dns and monotonic() >= next_check:
+                    check_dns()
+                    next_check = monotonic() + 2
                 if exits and reported:
                     region = exits.pending()
                     if region is not None:
@@ -678,7 +712,13 @@ def start_route(
                         if https_path(p["kind"], p["system_tun"]) == "system"
                         else port(p["local_port"])
                     )
-                    if not exits:
+                    if dns_adapter is not None:
+                        # ExitStack restores the adapter before stopping the local resolver.
+                        check_dns = stack.enter_context(
+                            adapter_session(dns_adapter, proc.pid, stop, notify, challenge)
+                        )
+                        next_check = monotonic() + 2
+                    elif not exits:
                         notify(desc + " · процесс запущен")
                     if ready:
                         ready()

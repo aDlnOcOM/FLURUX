@@ -13,6 +13,8 @@ from tkinter import filedialog, messagebox, ttk
 from route_manager.accessibility import named
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_gui import AddressBook, DnsPanel
+from route_manager.dns_session import JOURNAL, recover_dns, validate_upstream
+from route_manager.dns_windows import Adapter, adapters
 from route_manager.exit_gui import edit_exit
 from route_manager.form_view import FormView
 from route_manager.noise import CoverTraffic, Noise, https_path
@@ -90,6 +92,8 @@ class AdvancedPanel:
         self.dns_page = ttk.Frame(tabs)
         tabs.add(self.dns_page, text="База DNS")
         self.dns_panel: DnsPanel | None = None
+        self.adapter_choices: list[Adapter] = []
+        self.adapter_choice: ttk.Combobox | None = None
         self.dns_context: tuple[str, bool, Resolver] | None = None
         self.dns_page.bind("<Map>", self._dns_visible)
         self.page.columnconfigure(0, weight=1)
@@ -134,6 +138,7 @@ class AdvancedPanel:
             )
             button.pack(side="left", padx=2)
             self.action_buttons.append(button)
+        self.connect_button = self.action_buttons[-1]
         self.stop_button = ttk.Button(bar, text="Остановить", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=2)
         unlock = ttk.Button(bar, text="Снять блокировку сети", command=self.unlock)
@@ -149,6 +154,11 @@ class AdvancedPanel:
         )
         self.exit_button = ttk.Button(self.footer, text="Выходной IP…", command=self.choose_exit)
         self.exit_button.grid(row=0, column=3, sticky="e", padx=3)
+        if admin:
+            self.exit_button.grid_remove()
+            restore = ttk.Button(self.footer, text="Вернуть DNS", command=self.restore_dns)
+            restore.grid(row=0, column=3, sticky="e", padx=3)
+            self.action_buttons.append(restore)
         self.mesh_status = tk.StringVar(value="Нажмите «Обновить», чтобы загрузить список узлов.")
         self.mesh_buttons: list[ttk.Button] = []
         self.disabled_fields: list[ttk.Widget] = []
@@ -186,6 +196,8 @@ class AdvancedPanel:
         self.refresh_names()
         self.edit(copy.deepcopy(self.saved[0]) if self.saved else template(self.modes[0]))
         self.root.after(100, self.poll)
+        if admin and (self.cache / JOURNAL).is_file():
+            self.restore_dns()
 
     def refresh_names(self) -> None:
         """Refresh the list of saved profiles."""
@@ -231,9 +243,22 @@ class AdvancedPanel:
         first = FormView(self.editor, "Профиль")
         main = first.body
         pages = [first]
-        ttk.Button(main, text="Настройки шума…", command=self.edit_noise).grid(
-            row=11, column=0, columnspan=3, sticky="w", pady=3
-        )
+        adapter_mode = self.admin and p["kind"] == "dns_catalog"
+        self.adapter_choice = None
+        self.adapter_choices.clear()
+        self.connect_button.configure(text="Включить DNS IPv4" if adapter_mode else "Подключить")
+        if adapter_mode:
+            ttk.Label(main, text="Адаптер IPv4").grid(row=2, column=0, sticky="w")
+            self.adapter_choice = named(ttk.Combobox(main, state="readonly"), "Адаптер IPv4")
+            self.adapter_choice.grid(row=2, column=1, sticky="ew")
+            ttk.Button(main, text="Обновить", command=self.refresh_adapters).grid(
+                row=2, column=2, padx=4
+            )
+            self.refresh_adapters()
+        else:
+            ttk.Button(main, text="Настройки шума…", command=self.edit_noise).grid(
+                row=11, column=0, columnspan=3, sticky="w", pady=3
+            )
         if p["kind"] == "dns_catalog":
             resolver = Resolver.read(p.get("resolver", {}))
             ttk.Button(main, text="База DNS…", command=self.open_dns).grid(
@@ -247,7 +272,7 @@ class AdvancedPanel:
             self.field(main, 13, p, "exit_group", "Группа выходов (для подбора IP)")
         if engine_name(p["kind"]) != "python":
             self.field(main, 1, p, "engine_path", engine_name(p["kind"]) + ".exe", file=True)
-        if p["kind"] not in ("ech", "awg", "mesh_exit", "mesh_relay"):
+        if not adapter_mode and p["kind"] not in ("ech", "awg", "mesh_exit", "mesh_relay"):
             self.field(main, 2, p, "local_port", "Локальный порт")
         if p["nodes"]:
             sync = tk.BooleanVar(value=p.get("sync_on_connect", True))
@@ -326,7 +351,13 @@ class AdvancedPanel:
         if p["kind"] in ("relay_tcp", "relay_udp"):
             self.field(main, 7, p, "access_cidr", "Разрешённая исходная сеть CIDR")
         hints = {
-            "dns_catalog": "Выберите запись из базы DNS. Направьте DNS-запросы приложения на 127.0.0.1 и указанный локальный порт.",
+            "dns_catalog": (
+                "Выберите внешний DNS и один адаптер. FLURUX назначит ему 127.0.0.1 на время сеанса. "
+                "Порт 53 нужен для TCP и UDP. IPv6 и другие адаптеры сохранят свои настройки."
+                if adapter_mode
+                else "Для приложений используйте 127.0.0.1 и указанный порт. Чтобы изменить DNS адаптера, "
+                "сохраните профиль и откройте «Настройки» → «Открыть системный VPN» → «Каскады»."
+            ),
             "nested": "Компьютер устанавливает оба VPN. Внутренний туннель достигает выхода через первый.",
             "forwarded": "Входной сервер пересылает трафик во второй VPN. Для своей пары укажите SSH обоих узлов.",
             "mesh_exit": "Укажите адрес или DNS-имя узла Tailscale. После установки подтвердите выход в консоли tailnet.",
@@ -561,7 +592,12 @@ class AdvancedPanel:
             self.tabs.select(self.page)  # type: ignore[no-untyped-call]
             self.edit(p)
             self.baseline = previous
-            self.status.set("DNS выбран. Сохраните профиль или нажмите «Подключить».")
+            self.status.set(
+                "Выберите адаптер и нажмите «Включить DNS IPv4». Сохранение профиля не меняет DNS."
+                if self.admin
+                else f"DNS выбран для профиля. Нажмите «Подключить». Адрес для приложений · "
+                f"127.0.0.1:{p['local_port']}. DNS Windows не изменится."
+            )
 
         try:
             if tunneled:
@@ -789,6 +825,67 @@ class AdvancedPanel:
         self.status.set("Подключение по SSH…")
         self.task(apply)
 
+    def refresh_adapters(self) -> None:
+        """Clear the old selection even when the new adapter list has the same order."""
+        widget = self.adapter_choice
+        if widget is None:
+            return
+        self.adapter_choices = []
+        widget.set("")
+        widget.configure(values=())
+        try:
+            self.adapter_choices = adapters()
+        except OSError as exc:
+            self.status.set(f"Не удалось получить список адаптеров. {exc}")
+            return
+        widget.configure(values=[item.label for item in self.adapter_choices])
+        if not self.adapter_choices:
+            self.status.set(
+                "Нет активных адаптеров IPv4. Подключитесь к сети и нажмите «Обновить»."
+            )
+
+    def restore_dns(self) -> None:
+        """Retry a pending rollback in the privileged window."""
+        if self.admin and not self.busy and not self.closing and not self.diagnosing:
+            self.status.set("Проверка прежних настроек DNS…")
+            self.task(lambda: self.notify(recover_dns()))
+
+    def _start_dns(self, profile: Obj) -> None:
+        resolver = Resolver.read(profile.get("resolver", {}))
+        validate_upstream(resolver)
+        index = self.adapter_choice.current() if self.adapter_choice is not None else -1
+        if not self.admin or not 0 <= index < len(self.adapter_choices):
+            raise ValueError("Выберите адаптер IPv4.")
+        adapter = self.adapter_choices[index]
+        if not messagebox.askyesno(
+            "FLURUX · DNS адаптера",
+            f"Назначить 127.0.0.1 для DNS IPv4 на «{adapter.label}»?\n\n"
+            f"Сервер · {resolver.name} · {resolver.protocol.upper()} · {resolver.address} "
+            f"(порт {resolver.port}).\n"
+            "FLURUX проверит example.com по UDP и TCP. Затем Windows запросит тестовое имя. "
+            "При остановке программа вернёт прежний DNS. "
+            "Другие адаптеры и IPv6 останутся без изменений.",
+            default="no",
+            parent=self.root,
+        ):
+            self.status.set("Настройки DNS не изменены.")
+            return
+        # No saved profile, imported flag or diagnostic run grants adapter consent.
+        session = template("dns_catalog")
+        session.update(resolver=asdict(resolver), engine_path=profile["engine_path"], local_port=53)
+        self.status.set("Подготовка локального DNS на порту 53…")
+        self.task(
+            lambda: start_route(
+                session,
+                self.stop_event,
+                self.notify,
+                self.cache,
+                dns_adapter=adapter,
+                ready=lambda: self.queue.put(("route-ready", session)),
+            ),
+            stoppable=True,
+        )
+
     def start(self) -> None:
         """Start the selected route or select a mesh exit."""
         if self.busy or self.closing or self.diagnosing:
@@ -796,6 +893,9 @@ class AdvancedPanel:
         try:
             p = self.collect()
             validate(p)
+            if self.admin and p["kind"] == "dns_catalog":
+                self._start_dns(p)
+                return
             self.store(p)
             self.refresh_names()
         except (OSError, ValueError) as err:

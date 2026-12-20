@@ -172,11 +172,11 @@ class DnsPanel(ttk.Frame):
             if self.tunneled
             else "AmneziaDNS доступен внутри вашего VPN. Введите его внутренний IP и имя адаптера Windows."
             if self.vpn
-            else "Системный режим использует резолвер Windows."
+            else "Профиль использует DNS Windows. Настройки адаптера не меняются."
             if proto == "local"
-            else "Для UDP и TCP запросы передаются открыто."
+            else "Запросы UDP и TCP не зашифрованы. Сохранение профиля не меняет DNS Windows."
             if proto in ("udp", "tcp")
-            else "TLS-сертификат проверяется по указанному имени."
+            else "FLURUX проверит имя в сертификате. Сохранение профиля не меняет DNS Windows."
         )
 
     def value(self) -> Resolver:
