@@ -4,6 +4,7 @@ import ctypes as ct
 from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import wintypes as wt
+from pathlib import Path
 
 from route_manager.private_files import current_sid
 from route_manager.windows import close_handle, wait_handle
@@ -56,3 +57,13 @@ def desktop_window(*, admin: bool, tab: str = "") -> Iterator[WindowRequests | N
     finally:
         for handle in handles.values():
             close_handle(handle)
+
+
+def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> None:
+    """Forward a repeat launch before loading Tk and the desktop's route modules."""
+    with desktop_window(admin=admin, tab=tab) as requests:
+        if requests is None:
+            return
+        from route_manager.gui import run_window
+
+        run_window(data, entry, admin, tab, requests)

@@ -66,7 +66,7 @@ def main() -> None:
 
         raise SystemExit(maintenance(sys.argv[2]))
 
-    from route_manager.gui import launch
+    from route_manager.desktop_instance import launch
 
     tab = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--tab" else ""
     launch(root / "data", Path(__file__).resolve(), admin=admin, tab=tab)

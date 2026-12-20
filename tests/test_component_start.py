@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from route_manager import flowseal, flowseal_install, zapret_bundle  # noqa: E402
-from route_manager.desktop_instance import desktop_window  # noqa: E402
+from route_manager.desktop_instance import desktop_window, launch  # noqa: E402
 
 
 class ComponentsTests(unittest.TestCase):
@@ -99,6 +99,16 @@ class ComponentsTests(unittest.TestCase):
 
 
 class DesktopOwnershipTests(unittest.TestCase):
+    def test_repeat_launch_forwards_tab_without_loading_gui(self) -> None:
+        with (
+            patch("route_manager.desktop_instance.current_sid", return_value=uuid.uuid4().hex),
+            desktop_window(admin=False) as owner,
+            patch.dict(sys.modules, {"route_manager.gui": None}),
+        ):
+            assert owner is not None
+            launch(ROOT / "data", ROOT / "run.pyw", tab="settings")
+            self.assertEqual(owner.poll(), "settings")
+
     def test_roles_are_separate_and_only_navigation_is_forwarded(self) -> None:
         with patch("route_manager.desktop_instance.current_sid", return_value=uuid.uuid4().hex):
             with desktop_window(admin=False) as app, desktop_window(admin=True) as vpn:

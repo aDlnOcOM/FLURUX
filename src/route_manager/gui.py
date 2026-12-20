@@ -32,7 +32,7 @@ from route_manager.config import (
     zapret_options,
 )
 from route_manager.countries import REGIONS
-from route_manager.desktop_instance import WindowRequests, desktop_window
+from route_manager.desktop_instance import WindowRequests
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.flurux_checks_gui import ServicePanel
@@ -1503,14 +1503,8 @@ class App:
         self.stop()
 
 
-def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> None:
-    """Run the desktop application on the main thread."""
-    with desktop_window(admin=admin, tab=tab) as requests:
-        if requests is not None:
-            _run_window(data, entry, admin, tab, requests)
-
-
-def _run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowRequests) -> None:
+def run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowRequests) -> None:
+    """Create the main Tk window after claiming the desktop session."""
     root = tk.Tk()
     while True:
         try:
