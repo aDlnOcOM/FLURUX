@@ -103,12 +103,15 @@ static int launch(Request requestType, const std::wstring& tab) {
         L"FLURUX проверит архив перед установкой. Остановите Zapret перед продолжением.",
         L"FLURUX · Компоненты", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION)!=IDYES)
         return ERROR_CANCELLED;
-    const auto python = runtime / L"pythonw.exe";
+    // Only the ordinary desktop uses WPF. Elevated helpers keep the narrow existing entry points.
+    const bool dashboard = requestType == Request::desktop && !privileged;
+    const auto python = dashboard ? root / L"FLURUX.Desktop.exe" : runtime / L"pythonw.exe";
     const auto entry = root / L"run.pyw";
     SetEnvironmentVariableW(L"TCL_LIBRARY", (runtime / L"tcl/tcl8.6").c_str());
     SetEnvironmentVariableW(L"TK_LIBRARY", (runtime / L"tcl/tk8.6").c_str());
     SetEnvironmentVariableW(L"TCLLIBPATH", nullptr);
     std::wstring args = L"\"" + python.wstring() + L"\" -I -B \"" + entry.wstring() + L"\"";
+    if (dashboard) args = L"\"" + python.wstring() + L"\"";
     if(package) args+=L" --flowseal "+tab;
     else if(!tab.empty())args+=L" --tab "+tab;
     std::wstring environment;

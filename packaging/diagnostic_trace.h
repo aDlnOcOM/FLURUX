@@ -6,7 +6,7 @@
 // Shared with route_manager/startup.py. This format cannot hold paths or error text.
 // Only Setup renders it. No entry is ever used to select a file or perform an action.
 namespace diagnostic {
-constexpr wchar_t key[] = L"Software\\FLURUX\\Diagnostics";
+constexpr wchar_t key[] = L"Software\\FLURUX Dev\\Diagnostics";
 constexpr DWORD magic = 0x31584446; // FDX1
 constexpr DWORD lifetime = 7 * 86400;
 constexpr const wchar_t* slots[] = { L"Setup", L"Launcher", L"VpnLauncher", L"Desktop", L"Vpn", L"DesktopFault", L"VpnFault" };

@@ -13,7 +13,7 @@ from pathlib import Path
 from package import BASE, NAMES, OUTPUT, PRODUCT, TITLE, guid, package
 
 
-def check_launcher(exe: Path) -> None:
+def check_launcher(exe: Path, titles: tuple[str, ...] = (TITLE,)) -> None:
     """Open the real setup dialog and cancel it before any MSI operation."""
     ui = ct.WinDLL("user32")
     kernel = ct.WinDLL("kernel32")
@@ -56,12 +56,14 @@ def check_launcher(exe: Path) -> None:
             return True
         title = ct.create_unicode_buffer(128)
         ui.GetWindowTextW(hwnd, title, len(title))
-        if title.value != TITLE:
+        if title.value not in titles:
             return True
         # TaskDialog can nest its buttons in DirectUI controls with no dialog IDs.
         buttons.clear()
         ui.EnumChildWindows(hwnd, read_button, 0)
-        if len(buttons) >= 2 and buttons.intersection({"Установить", "Восстановить"}):
+        if len(buttons) >= 2 and buttons.intersection(
+            {"Установить", "Восстановить", "Обновить и восстановить"}
+        ):
             cancelled = bool(ui.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE
         return not cancelled
 

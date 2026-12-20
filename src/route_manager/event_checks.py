@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
+from route_manager import FOLDER
 from route_manager.component_status import Stage
 from route_manager.event_log import CHANNELS, MAX_XML_BYTES, read_events
 from route_manager.security import installed_desktop, program_files
@@ -127,7 +128,7 @@ class Target:
         if item.stage == Stage.DOWNLOAD:
             return cls(_paths(Path(sys.executable)), _paths(data / "flowseal-updates"))
         if item.stage in (Stage.CHECK_STAGE, Stage.VERIFY):
-            return cls(_paths(program_files() / "FLURUX" / "Security" / "FluruxGuard.exe"))
+            return cls(_paths(program_files() / FOLDER / "Security" / "FluruxGuard.exe"))
         desktop = installed_desktop()
         if item.stage == Stage.LAUNCH:
             return cls(_paths(desktop / "FLURUX-Components.exe"))
@@ -135,7 +136,7 @@ class Target:
         if item.stage == Stage.RUNTIME:
             return cls(runtime)
         base = "flowseal-2.0.0" if item.action in ("install-chat", "remove-chat") else "flowseal"
-        root = program_files() / "FLURUX" / "Security"
+        root = program_files() / FOLDER / "Security"
         suffixes = {
             Stage.STAGE_FILES: (".stage",),
             Stage.ACTIVATE: (".stage", "", ".previous"),

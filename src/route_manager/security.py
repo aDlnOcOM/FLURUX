@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
+from route_manager import FOLDER, PRODUCT
 from route_manager.private_files import adv, kernel, ptr
 from route_manager.release_pins import ENGINE_FILES, GUARD_HASH, TOR_FILES
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
@@ -56,7 +57,7 @@ def installed_desktop() -> Path:
     location = ct.create_unicode_buffer(32768)
     size = wt.DWORD(len(location))
     rc = ct.windll.msi.MsiGetProductInfoExW(
-        "{670D8AC3-5471-5723-97EF-D5CF18A9614E}",
+        PRODUCT,
         None,
         4,
         "InstallLocation",
@@ -65,7 +66,7 @@ def installed_desktop() -> Path:
     )
     if rc == 0 and location.value and Path(location.value).is_absolute():
         return Path(location.value)
-    return program_files() / "FLURUX"
+    return program_files() / FOLDER
 
 
 def sid_name(sid: ptr) -> str:
@@ -193,7 +194,7 @@ def verify_external(path: Path, name: str, checksum: str = "") -> None:
 
 def guard_path() -> Path:
     """Locate and verify the installed privileged broker immediately before UAC."""
-    exe = program_files() / "FLURUX" / "Security" / "FluruxGuard.exe"
+    exe = program_files() / FOLDER / "Security" / "FluruxGuard.exe"
     if not exe.is_file():
         raise ValueError(
             "Установите FLURUX из Setup-x64.exe или откройте установщик и нажмите «Восстановить»."

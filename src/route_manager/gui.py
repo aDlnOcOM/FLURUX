@@ -11,7 +11,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import flowseal, readiness, startup
+from route_manager import FOLDER, flowseal, readiness, startup
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
@@ -107,11 +107,11 @@ class App:
         self.admin = admin
         legacy_settings = data / "settings.json"
         if admin:
-            app_dir = program_files() / "FLURUX"
+            app_dir = program_files() / FOLDER
             protected_path(app_dir)
             data = private_directory(app_dir / "AdminData", admin=True)
         else:
-            data = private_directory(Path(os.environ["LOCALAPPDATA"]) / "FLURUX")
+            data = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
         self.data = data
         self.entry = entry
         self.settings_path = data / "settings.json"
@@ -189,7 +189,7 @@ class App:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "FLURUX.SystemVPN" if admin else "FLURUX.Desktop"
+            "FLURUX.Dev.SystemVPN" if admin else "FLURUX.Dev.Desktop"
         )
         root.title("FLURUX · Системный VPN" if admin else "FLURUX")
         app_icon = entry.parent / "FLURUX.ico"
@@ -203,14 +203,16 @@ class App:
             min(round(800 * scale), max(800, root.winfo_screenwidth() - 16)),
             min(round(590 * scale), max(590, root.winfo_screenheight() - 60)),
         )
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.hosted = False
+        self.dashboard_simple = self.dumb_mode.get()
+        root.protocol("WM_DELETE_WINDOW", self.dismiss)
         apply_style(root)
         self.motion = RouteMotion(root, saved.motion, self._save_motion, admin=admin)
         shell = ttk.Frame(root, padding=5, borderwidth=0, relief="flat")
         shell.pack(fill="both", expand=True)
         header = ttk.Frame(shell, padding=(6, 0, 2, 0))
         header.pack(fill="x")
-        self.chrome = WindowBar(root, header, self.close, VERSION, admin, shell)
+        self.chrome = WindowBar(root, header, self.dismiss, VERSION + "-dev", admin, shell)
         self.mode_switch = ModeSwitch(self.chrome.switch_slot, self)
         if not admin:
             self.mode_switch.pack(side="left", padx=(4, 12))
@@ -447,6 +449,7 @@ class App:
         """Keep the session and edits intact when switching desktop workspaces."""
         if self.admin:
             return
+        self.dashboard_simple = self.dumb_mode.get()
         self._show_mode()
         self.mode_switch.focus_set()
         try:
@@ -845,7 +848,9 @@ class App:
         self.bridge_sets[self.shown_transport] = self.bridges.get("1.0", "end-1c")
         return Settings(
             mode=select_key(MODES, self.mode.get()),
-            dumb_mode="on" if self.dumb_mode.get() else "off",
+            dumb_mode="on"
+            if (self.dashboard_simple if self.hosted else self.dumb_mode.get())
+            else "off",
             simple_options=self.simple.options().encode(),
             setup_history=self.setup_history,
             recovery_mode=select_key(RECOVERY_MODES, self.recovery_mode.get()),
@@ -1343,7 +1348,7 @@ class App:
         self.motion.connected = bool(
             self.pending and self.expected_engines == self.ready_engines and not stopping
         )
-        if self.dumb_mode.get():
+        if self.hosted or self.dumb_mode.get():
             self.simple.refresh()
         self.start_button.configure(
             state="disabled"
@@ -1365,7 +1370,7 @@ class App:
     def _activate_window(self, tab: str) -> None:
         if self.closing:
             return
-        dialog = self.root.grab_current()
+        dialog = self.root.grab_current()  # type: ignore[no-untyped-call]  # Tk stubs
         if self.root.state() in ("iconic", "withdrawn"):
             self.root.deiconify()
         if dialog is not None:
@@ -1498,7 +1503,9 @@ class App:
         self.services.poll()
         self._show_recovery()
         self.backup.poll()
-        if self.dumb_mode.get() and self.simple.advanced_busy != self.advanced.busy:
+        if (
+            self.hosted or self.dumb_mode.get()
+        ) and self.simple.advanced_busy != self.advanced.busy:
             self.simple.refresh()
         if not self.closing and not self.pending and self.restart_zapret is not None:
             draft, self.restart_zapret = self.restart_zapret, None
@@ -1544,6 +1551,15 @@ class App:
         self.journal.configure(state="disabled")
         self.log_count = 0
 
+    def dismiss(self) -> None:
+        """Return from the editors without ending the shared connection."""
+        if self.hosted:
+            if self.guide.winfo_manager():
+                self.guide.close()
+            self.root.withdraw()
+        else:
+            self.close()
+
     def close(self) -> None:
         """Stop managed processes before closing the window."""
         if self.closing or self.confirming_close:
@@ -1575,11 +1591,24 @@ class App:
         self.stop()
 
 
-def run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowRequests) -> None:
+def run_window(
+    data: Path,
+    entry: Path,
+    admin: bool,
+    tab: str,
+    requests: WindowRequests,
+    *,
+    hosted: bool = False,
+) -> None:
     """Create the main Tk window after claiming the desktop session."""
     startup.advance(startup.Step.TK)
     root = tk.Tk()
     startup.attach(root)
+    if hosted:
+        from route_manager.workspace import offer_import
+
+        root.withdraw()
+        offer_import(root)
     while True:
         startup.advance(startup.Step.SETTINGS)
         try:
@@ -1596,17 +1625,23 @@ def run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowR
                 root.destroy()
                 return
             apply_style(root)
+            root.deiconify()
             if not recover_settings(root, exc.path):
                 root.destroy()
                 return
+    app.hosted = hosted
     app.window_requests = requests
     app.show_full_tab(tab)
     if not admin and tab not in app.user_tabs:
         app.guide.open(automatic=True)
+    if hosted:
+        from route_manager.workspace import Workspace
+
+        Workspace(app).start()
     app.zapret.schedule_updates()
 
     def ready() -> None:
-        if root.winfo_viewable():
+        if hosted or root.winfo_viewable():
             startup.advance(startup.Step.READY)
         else:
             root.after(100, ready)

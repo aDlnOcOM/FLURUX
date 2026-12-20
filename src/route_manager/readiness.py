@@ -11,7 +11,7 @@ from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
 
-from route_manager import flowseal_install, flurux_policy, game_chat, zapret_bundle
+from route_manager import FOLDER, flowseal_install, flurux_policy, game_chat, zapret_bundle
 from route_manager.config import (
     MODES,
     TRANSPORTS,
@@ -194,7 +194,7 @@ def inspect_route(root: Path, data: Path, settings: Settings) -> tuple[Check, ..
             checks.append(Check(kind, "ok"))
 
     try:
-        count, bad = desktop_issues(root, program_files() / "FLURUX")
+        count, bad = desktop_issues(root, program_files() / FOLDER)
         notes = [f"проверено {count}, отклонений {len(bad)}", *bad[:8]]
         if bad:
             notes.append("Восстановите FLURUX через установщик.")

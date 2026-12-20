@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from route_manager import flowseal, flowseal_install, flurux_policy, game_chat
+from route_manager import FOLDER, flowseal, flowseal_install, flurux_policy, game_chat
 from route_manager.noise import Noise, https_path, stored
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
@@ -472,7 +472,7 @@ def zapret_options(
 
 def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> ZapretConfig:
     """Validate the selected winws2 bundle and the list of destinations."""
-    security = program_files() / "FLURUX" / "Security"
+    security = program_files() / FOLDER / "Security"
     if settings.flow_profile == game_chat.MODE:
         if bridge_domains:
             raise ValueError("Для моста WebTunnel выберите профиль с обработкой доменов.")

@@ -1,32 +1,19 @@
 #pragma once
 #include "setup_inventory.h"
 
-// Identify an unregistered desktop only by a matched pair from one release.
-// Neither a folder name nor a shortcut alone authorizes taking over a directory.
+// Do not adopt a stable installation. The MSI validator and Setup use the same pinned pair.
 static bool known_flurux_desktop(const fs::path& folder) {
     std::set<fs::path> dirs;
     if (!inventory::ordinary_tree(folder, dirs)) return false;
+#ifdef FLURUX_DEV_PAIR
     inventory::Algorithm alg;
-    if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+    if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
+    if (!inventory::matches(folder / L"FLURUX.exe", alg.value, launcherSize, launcherDigest) ||
+        !inventory::matches(folder / L"FLURUX.Desktop.exe", alg.value, desktopSize, desktopDigest))
         return false;
-    const auto known = [&](const wchar_t* name, ULONGLONG size, const char* hex) {
-        BYTE hash[32]{};
-        auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
-        for (size_t i = 0; i < sizeof(hash); ++i)
-            hash[i] = static_cast<BYTE>(16 * digit(hex[2*i]) + digit(hex[2*i+1]));
-        return inventory::matches(folder / name, alg.value, size, hash);
-    };
-    const bool legacy =
-        known(L"run.pyw", 2335, "E11E2D80CFA4B63DB20266359FB218F870025492E155D9ED22C31BA896F49974") &&
-        (known(L"FLURUX.exe", 174592, "B4DBBB746B2F4C727EF400A7A80893298F87361182C6B62355C0721DEFD9A00E") ||
-         known(L"FLURUX.exe", 174592, "F39E3F264634397710453BDA82D772CC82D8C54E9924C395F0B76D5CFEE6AFD7"));
-    const bool release081 =
-        known(L"run.pyw", 2642, "9E4B868FFE11AC72DC2AF6F9009960D03928F5F73C974491C646D61451F0CBF7") &&
-        known(L"FLURUX.exe", 176128, "17F7438A459C0AD8E3D91E519576EB3559A50040C94C9868EAF64AE584FA521C");
-    const bool release082 =
-        known(L"run.pyw", 3304, "70DF586F28DA542B74F252A11F39DEC750E920F887B8DAD1865F6DF5F691729D") &&
-        known(L"FLURUX.exe", 179200, "0C901F991079F8D160769B2AE314AB5424F279FF00317EFB22E0E8A9B3CED71A");
-    if (!legacy && !release081 && !release082) return false;
+#else
+    return false;
+#endif
     for (const auto& item : fs::recursive_directory_iterator(folder)) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (!GetFileAttributesExW(item.path().c_str(), GetFileExInfoStandard, &data) ||
@@ -87,7 +74,7 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem, bool rec
     if (fs::is_empty(folder, error)) return true;
     if (error) return reject(inaccessible);
     if (recover && known_flurux_desktop(folder)) return true;
-    if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str()))
+    if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev").c_str()))
         return reject(occupied);
     // Uninstall leaves manually added engines and administrator profiles in place.
     for (const auto& item : fs::directory_iterator(folder)) {

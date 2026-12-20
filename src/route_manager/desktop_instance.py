@@ -37,7 +37,7 @@ class WindowRequests:
 def desktop_window(*, admin: bool, tab: str = "") -> Iterator[WindowRequests | None]:
     """Claim a window role or signal its owner, including during initialization."""
     role = "vpn" if admin else "desktop"
-    prefix = f"Local\\FLURUX.{current_sid()}.{role}."
+    prefix = f"Local\\FLURUX.Dev.{current_sid()}.{role}."
     handles: dict[str, int] = {}
     try:
         # Create the role event last so all tab events exist before registration.
@@ -60,7 +60,14 @@ def desktop_window(*, admin: bool, tab: str = "") -> Iterator[WindowRequests | N
             close_handle(handle)
 
 
-def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> None:
+def launch(
+    data: Path,
+    entry: Path,
+    *,
+    admin: bool = False,
+    tab: str = "",
+    hosted: bool = False,
+) -> None:
     """Forward a repeat launch before loading Tk and the desktop's route modules."""
     startup.advance(startup.Step.INSTANCE)
     with desktop_window(admin=admin, tab=tab) as requests:
@@ -69,5 +76,5 @@ def launch(data: Path, entry: Path, *, admin: bool = False, tab: str = "") -> No
         startup.advance(startup.Step.IMPORT)
         from route_manager.gui import run_window
 
-        run_window(data, entry, admin, tab, requests)
+        run_window(data, entry, admin, tab, requests, hosted=hosted)
     startup.advance(startup.Step.EXIT)

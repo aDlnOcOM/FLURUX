@@ -631,7 +631,7 @@ class SimplePanel(ttk.Notebook):
             and not self.app.pending
         ):
             self.message.set("Подключение остановлено.")
-        if self.app.dumb_mode.get() and event.kind not in (
+        if (self.app.hosted or self.app.dumb_mode.get()) and event.kind not in (
             "log",
             "status",
             "component-feed-progress",

@@ -27,7 +27,7 @@ class SecurityTests(unittest.TestCase):
             patch.object(security, "program_files", return_value=Path(folder)),
             patch.object(security, "protected_path") as check,
         ):
-            exe = Path(folder) / "FLURUX" / "Security" / "FluruxGuard.exe"
+            exe = Path(folder) / "FLURUX Dev" / "Security" / "FluruxGuard.exe"
             exe.parent.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, "Восстановить"):
                 security.guard_path()

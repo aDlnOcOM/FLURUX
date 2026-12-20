@@ -1396,7 +1396,7 @@ class DesktopTests(unittest.TestCase):
     def test_admin_can_switch_tabs_while_vpn_panel_stays_available(self) -> None:
         self.cleanup_window()
         self.root = tk.Tk()
-        (self.temp / "Program Files" / "FLURUX").mkdir(parents=True)
+        (self.temp / "Program Files" / "FLURUX Dev").mkdir(parents=True)
         from route_manager.private_files import private_directory
 
         def user_directory(path: Path, *, admin: bool = False) -> Path:

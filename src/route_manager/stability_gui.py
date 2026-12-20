@@ -606,7 +606,7 @@ class StabilityPanel(ttk.Frame):
         ):
             note = "Если проверяли звонок всё время, выберите каждое направление и нажмите «Весь период»."
         elif run.ended:
-            note = "Отчёт сохранён в %LOCALAPPDATA%\\FLURUX\\stability. Для копии нажмите «Сохранить…»."
+            note = "Отчёт сохранён в %LOCALAPPDATA%\\FLURUX Dev\\stability. Для копии нажмите «Сохранить…»."
         elif self.reader.winfo_manager():
             note = "Тест продолжается. F5 обновит отчёт. Копирование и сохранение используют показанный снимок."
         else:

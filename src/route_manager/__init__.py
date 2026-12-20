@@ -1,3 +1,5 @@
 """FLURUX desktop client for Windows."""
 
-VERSION = "0.8.2"
+VERSION = "0.9.1"
+FOLDER = "FLURUX Dev"
+PRODUCT = "{531D4819-7A03-54ED-9C76-2253D58E3D35}"

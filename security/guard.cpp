@@ -37,7 +37,7 @@ struct Handle {
 fs::path installed() {
     PWSTR out=nullptr;
     require(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64,0,nullptr,&out)));
-    fs::path dir(out); CoTaskMemFree(out); return dir/L"FLURUX"/L"Security";
+    fs::path dir(out); CoTaskMemFree(out); return dir/L"FLURUX Dev"/L"Security";
 }
 bool trusted_sid(PSID sid) {
     LPWSTR str=nullptr;

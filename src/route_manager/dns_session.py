@@ -18,6 +18,7 @@ from time import monotonic
 from typing import BinaryIO
 from uuid import UUID
 
+from route_manager import FOLDER
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_probe import dns_sample
 from route_manager.dns_windows import (
@@ -74,7 +75,7 @@ def validate_upstream(resolver: Resolver) -> None:
 def _directory() -> Path:
     if not sys.flags.isolated or not ct.windll.shell32.IsUserAnAdmin():
         raise ValueError("Для управления DNS откройте окно «Системный VPN».")
-    data = program_files() / "FLURUX" / "AdminData"
+    data = program_files() / FOLDER / "AdminData"
     protected_path(data)
     return data
 

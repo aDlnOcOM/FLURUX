@@ -164,8 +164,8 @@ def compile_gui(
         + ('201 RCDATA "' + rc_path(package) + '"\n' if package else "")
         + ('202 RCDATA "' + rc_path(inventory) + '"\n' if inventory else "")
         + (
-            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION} (x64)"\n'
-            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION} (x64)"\n'
+            f'#define FLURUX_INSTALL_TITLE "Установка FLURUX {VERSION}-dev (x64)"\n'
+            f'#define FLURUX_MAINTAIN_TITLE "Обслуживание FLURUX {VERSION}-dev (x64)"\n'
             + '#include "'
             + rc_path(SOURCE / "setup_dialog.rc")
             + '"\n'
@@ -193,6 +193,7 @@ def compile_gui(
             "/DUNICODE",
             "/D_UNICODE",
             *(["/DFLURUX_COMPONENTS"] if components else []),
+            *(["/FI" + str(target.parent / "dev_pair.h")] if package else []),
             f"/DFLURUX_VERSION_PARTS={VERSION.replace('.', ',')}",
             *([f"/DFLURUX_MAX_FOLDER={max_folder}"] if max_folder is not None else []),
             str(source),
@@ -247,6 +248,11 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         helper = temp / "FLURUX-Components.exe"
         compile_gui(SOURCE / "launcher.cpp", helper, ico, components=True)
         files = runtime_files(temp, runtime)
+        for binary in ("FLURUX.Desktop.exe", "FLURUX.Core.exe"):
+            path = ROOT / "artifacts" / "dev" / "bin" / binary
+            if not path.is_file():
+                raise FileNotFoundError(f"Run tools/Build-Dev.ps1 first. Missing {binary}")
+            files[Path(binary)] = path
         files[Path(helper.name)] = helper
         motion = temp / "RouteMotion.dll"
         subprocess.run([sys.executable, SOURCE / "build_motion.py", motion], check=True)
@@ -267,6 +273,19 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         )
         # Win32 MAX_PATH includes the separator, longest relative filename, and terminator.
         max_folder = 258 - max(len(str(p).encode("utf-16le")) // 2 for p in paths)
+        pair = temp / "dev_pair.h"
+        declarations = ["#define FLURUX_DEV_PAIR 1"]
+        for key, binary in (("launcher", app), ("desktop", files[Path("FLURUX.Desktop.exe")])):
+            with binary.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").digest()
+            values = ",".join(str(byte) for byte in digest)
+            declarations.extend(
+                (
+                    f"constexpr unsigned long long {key}Size={binary.stat().st_size};",
+                    f"constexpr unsigned char {key}Digest[]={{{values}}};",
+                )
+            )
+        pair.write_text("\n".join(declarations) + "\n", encoding="ascii")
         validator = temp / "folder_check.dll"
         subprocess.run(
             [
@@ -283,6 +302,7 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
                 "/DUNICODE",
                 "/D_UNICODE",
                 f"/DFLURUX_MAX_FOLDER={max_folder}",
+                "/FI" + str(pair),
                 str(SOURCE / "folder_check.cpp"),
                 "/Fo" + str(temp / "folder_check.obj"),
                 "/Fe" + str(validator),

@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from ctypes import wintypes as wt
 from pathlib import Path
 
+from route_manager import FOLDER
 from route_manager import flowseal as feed
 from route_manager.component_status import Stage, encode_status, mark, observe
 from route_manager.private_files import Attributes, adv, kernel, ptr
@@ -46,7 +47,7 @@ kernel.CreateFileW.restype = wt.HANDLE
 
 def folder() -> Path:
     """Return the protected active release directory."""
-    return program_files() / "FLURUX" / "Security" / "flowseal"
+    return program_files() / FOLDER / "Security" / "flowseal"
 
 
 def chat_base(parent: Path) -> Path:

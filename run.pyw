@@ -22,11 +22,11 @@ def main() -> None:
             winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0, access
         ) as key:
             program = Path(winreg.QueryValueEx(key, "ProgramFilesDir")[0])
-        installed = program / "FLURUX"
+        installed = program / "FLURUX Dev"
         location = ctypes.create_unicode_buffer(32768)
         size = ctypes.c_ulong(len(location))
         rc = ctypes.windll.msi.MsiGetProductInfoExW(
-            "{670D8AC3-5471-5723-97EF-D5CF18A9614E}",
+            "{531D4819-7A03-54ED-9C76-2253D58E3D35}",
             None,
             4,
             "InstallLocation",
@@ -76,7 +76,10 @@ def main() -> None:
             from route_manager.desktop_instance import launch
 
             tab = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--tab" else ""
-            launch(root / "data", Path(__file__).resolve(), admin=admin, tab=tab)
+            hosted = sys.argv[1:] == ["--workspace"]
+            if hosted and (admin or not sys.flags.isolated or sys.stdin is None or sys.stdout is None):
+                raise SystemExit(5)
+            launch(root / "data", Path(__file__).resolve(), admin=admin, tab=tab, hosted=hosted)
     except Exception:
         if Path(sys.executable).name.lower() == "pythonw.exe":
             ctypes.windll.user32.MessageBoxW(

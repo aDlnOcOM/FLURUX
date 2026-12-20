@@ -10,7 +10,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import route_trace
+from route_manager import FOLDER, route_trace
 from route_manager.accessibility import named
 from route_manager.component_status import Stage
 from route_manager.dns_catalog import Resolver
@@ -67,7 +67,7 @@ class AdvancedPanel:
             clean_sessions(private_directory(self.cache / "sessions-v3", admin=admin))
             self.saved = load_profiles(self.path)
             if admin:
-                user_path = Path(os.environ["LOCALAPPDATA"]) / "FLURUX" / "profiles.dpapi"
+                user_path = Path(os.environ["LOCALAPPDATA"]) / FOLDER / "profiles.dpapi"
                 user_profiles = load_profiles(user_path)
                 existing = {p["id"] for p in self.saved}
                 self.saved.extend(p for p in user_profiles if p["id"] not in existing)

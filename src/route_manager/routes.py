@@ -16,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic
 
+from route_manager import FOLDER
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_session import (
     adapter_session,
@@ -81,7 +82,7 @@ def binary(name: str, supplied: str = "", checksum: str = "") -> str:
     if name in extra and extra[name].is_file():
         verify_external(extra[name], name, checksum)
         return str(extra[name])
-    candidate = program / "FLURUX" / "engines" / name / (name + ".exe")
+    candidate = program / FOLDER / "engines" / name / (name + ".exe")
     if candidate.is_file():
         verify_external(candidate, name, checksum)
         return str(candidate)

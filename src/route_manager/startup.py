@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from tkinter import Tk
 
 # Binary format shared with packaging/diagnostic_trace.h. Keep both readers strict.
-KEY = r"Software\FLURUX\Diagnostics"
+KEY = r"Software\FLURUX Dev\Diagnostics"
 SLOTS = ("Setup", "Launcher", "VpnLauncher", "Desktop", "Vpn", "DesktopFault", "VpnFault")
 MAGIC = 0x31584446
 HEADER = struct.Struct("<7I")
@@ -245,7 +245,7 @@ def attach(root: "Tk") -> None:
         session.failure(error, Step.CALLBACK)
         previous(kind, error, tb)
 
-    root.report_callback_exception = report  # type: ignore[method-assign]
+    root.report_callback_exception = report
 
 
 @contextmanager

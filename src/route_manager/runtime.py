@@ -10,7 +10,7 @@ from pathlib import Path
 from queue import SimpleQueue
 from time import monotonic
 
-from route_manager import route_trace
+from route_manager import FOLDER, route_trace
 from route_manager.component_status import Stage
 from route_manager.config import (
     TRANSPORTS,
@@ -325,7 +325,7 @@ class Session:
                 raise OSError(
                     f"Порт SOCKS5 {config.port} занят или недоступен. Выберите другой порт."
                 ) from exc
-        root = private_directory(Path(os.environ["LOCALAPPDATA"]) / "FLURUX")
+        root = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
         cache = private_directory(root / "tor-state")
         with private_session(root / "sessions-v3") as folder:
             config_file = folder / "torrc"

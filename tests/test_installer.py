@@ -91,7 +91,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(
                 rows("SELECT PropertyKey,PropVariantValue FROM MsiShortcutProperty", 2),
-                {("System.AppUserModel.ID", "FLURUX.Desktop")},
+                {("System.AppUserModel.ID", "FLURUX.Dev.Desktop")},
             )
             self.assertEqual(
                 rows("SELECT Directory_Parent FROM Directory WHERE Directory='security_dir'", 1),
@@ -102,20 +102,22 @@ class InstallerTests(unittest.TestCase):
                 {("ARPINSTALLLOCATION", "[INSTALLDIR]")},
             )
             self.assertEqual(rows("SELECT Property FROM AppSearch", 1), {("INSTALLDIR",)})
-            self.assertIn(
-                ("V070.MD|v0.7.0.md", "3"), rows("SELECT FileName,InstallMode FROM RemoveFile", 2)
+            self.assertEqual(
+                rows("SELECT DefaultDir FROM Directory WHERE Directory='INSTALLDIR'", 1),
+                {("FLURUXDV|FLURUX Dev",)},
             )
+            self.assertEqual(rows("SELECT Name FROM Shortcut", 1), {("FLURUX Dev",)})
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='SecureCustomProperties'", 1),
                 {("INSTALLDIR;FLURUXRECOVER",)},
             )
             self.assertEqual(
                 rows("SELECT ComponentId FROM Component WHERE KeyPath='FLURUX.exe'", 1),
-                {("{33120448-451B-5A7A-8A5E-E610FEAC65FD}",)},
+                {("{2EA8C1EA-2180-59DC-A914-779496A39C25}",)},
             )
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='ProductCode'", 1),
-                {("{670D8AC3-5471-5723-97EF-D5CF18A9614E}",)},
+                {("{531D4819-7A03-54ED-9C76-2253D58E3D35}",)},
             )
             self.assertEqual(
                 rows("SELECT LockObject FROM MsiLockPermissionsEx", 1), {("INSTALLDIR",)}
@@ -125,7 +127,7 @@ class InstallerTests(unittest.TestCase):
             )
             with (ROOT / "pyproject.toml").open("rb") as project:
                 version = tomllib.load(project)["project"]["version"]
-            release = f"releases/v{version}.md"
+            release = f"releases/v{version}-dev.md"
             body = (ROOT / release).read_bytes()
             self.assertEqual(entries[release], (len(body), hashlib.sha256(body).digest()))
             readme = (ROOT / "README.md").read_text(encoding="utf-8")
