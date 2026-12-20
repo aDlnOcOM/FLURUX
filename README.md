@@ -1,5 +1,11 @@
 # FLURUX
 
+**Ветка 0.9.1-dev** · [Возможности и установка](releases/v0.9.1-dev.md). Основная панель и трёхмерные кольца работают в WPF. Полные редакторы и сетевые операции выполняет совместимый модуль 0.8.2. Установщик использует отдельную папку «FLURUX Dev». При первом запуске программа предложит скопировать настройки и профили стабильной версии.
+
+Для сборки Dev используйте 64-разрядный Python 3.12, .NET SDK 10, Rust из `core/rust-toolchain.toml`, Visual Studio 2022 с компонентами C++ и Windows SDK. Подготовьте среду командой `uv sync --python 3.12`. Запустите `tools\Build-Dev.ps1 -Runtime <путь-к-архиву-CPython> -TestInstaller`. Поддерживается архив с SHA-256 из раздела сборки ниже. Результаты находятся в `artifacts\dev`. Запуск `run.pyw` из исходников открывает только редакторы.
+
+## Стабильная версия 0.8.2
+
 FLURUX — приложение для Windows 10 и 11 x64. В одном окне можно настроить Zapret для игры или видео, открыть браузер через Tor, подключить собственный VPN или прокси и сравнить маршруты на своей сети.
 
 **В версии 0.8.2** откройте **Журнал → Диагностика** или **Параметры → Диагностика** в простом режиме. Выберите попытку, сравните с успешным запуском и нажмите **Подготовить ZIP…**. Проверьте каждый файл перед сохранением. Для сбоя установки Flowseal доступна дополнительная проверка журналов Windows. [Скачать выпуск 0.8.2](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.8.2) · [Как читать отчёт и управлять историей](releases/v0.8.2.md)
@@ -221,8 +227,7 @@ uv run --with pytest pytest -q
 Для сборки установщика откройте **x64 Native Tools Command Prompt for VS 2022** с Windows SDK. Понадобится 64-разрядный CPython 3.12 с модулем `msilib`. Скачайте закреплённый архив среды выполнения в корень проекта. Сборщик сверяет его SHA-256. [Архив CPython для установщика](https://github.com/astral-sh/python-build-standalone/releases/download/20261123/cpython-3.12.16%2B20261123-x86_64-pc-windows-msvc-install_only.tar.gz)
 
 ```bat
-security\Build-Guard.cmd
-py -3.12 packaging\build_setup.py security\build\FluruxGuard.exe cpython-3.12.16+20261123-x86_64-pc-windows-msvc-install_only.tar.gz release-assets\v0.8.2\FLURUX-0.8.2-Setup-x64.exe
+powershell -NoProfile -File tools\Build-Dev.ps1 -Runtime cpython-3.12.16+20261123-x86_64-pc-windows-msvc-install_only.tar.gz -TestInstaller
 ```
 
-Для функций с повышенными правами запускайте установленную копию с системным помощником той же сборки. Инструкции для конкретных движков доступны в справке приложения. [Лицензия Apache 2.0](LICENSE)
+SHA-256 архива CPython — `93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5`. Для функций с повышенными правами запускайте установленную копию с системным помощником той же сборки. В Dev системные файлы находятся в `%ProgramFiles%\FLURUX Dev\Security`. Инструкции для конкретных движков доступны в справке приложения. [Лицензия Apache 2.0](LICENSE)

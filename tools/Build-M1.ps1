@@ -1,8 +1,9 @@
 [CmdletBinding()]
 param([switch] $TestInstaller)
+if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.1-dev.' }
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$output = Join-Path $repo 'artifacts\m1'
+$output = Join-Path $repo 'artifacts\dev'
 $previousBundle = $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR
 $previousRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 
@@ -41,7 +42,7 @@ try {
     Assert-M1Build 'Desktop build'
     dotnet .\tests\Flurux.Integration\bin\Release\net10.0-windows\Flurux.Integration.dll $core (Join-Path $output 'screens')
     Assert-M1Build 'Desktop integration'
-    $portable = Join-Path $output 'portable'
+    $portable = Join-Path $output 'bin'
     dotnet publish src/Flurux.Desktop -c Release --nologo --runtime win-x64 --self-contained true -p:RestoreSources=https://api.nuget.org/v3/index.json -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $portable
     Assert-M1Build 'Self-contained bundle'
     Copy-Item -LiteralPath $core -Destination (Join-Path $portable 'FLURUX.Core.exe') -Force
@@ -52,13 +53,6 @@ try {
         throw 'Desktop self-test timed out'
     }
     if ($process.ExitCode -ne 0) { throw "Self-test failed ($($process.ExitCode))" }
-    Set-Location -LiteralPath $repo
-    & .\packaging\m1\build.cmd
-    Assert-M1Build 'Preview installer'
-    if ($TestInstaller) {
-        & .\.venv\Scripts\python.exe -B .\packaging\m1\check_setup.py
-        Assert-M1Build 'Setup dialog and isolated MSI lifecycle'
-    }
 } finally {
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $previousBundle
     Pop-Location

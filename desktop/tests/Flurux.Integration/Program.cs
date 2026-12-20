@@ -109,7 +109,7 @@ internal static class Program
         window.Show();
         await Until(() => model.Online && model.CanAct);
         Check(model.Simple && !model.CanExport, "Dumb-mode");
-        Capture(window, folder, "FLURUX-0.9.0-dev");
+        Capture(window, folder, "FLURUX-0.9.1-dev");
         var run = new ButtonAutomationPeer(window.Run);
         ((IInvokeProvider)run.GetPattern(PatternInterface.Invoke)!).Invoke();
         await Until(() => model.Running);
@@ -129,7 +129,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-0.9.0-dev-detail");
+        Capture(window, folder, "FLURUX-0.9.1-dev-detail");
         var edge = window.Options.TranslatePoint(new Point(0, window.Options.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42, "options visible at 800x590");
         await model.ActAsync();
@@ -137,6 +137,67 @@ internal static class Program
         Check(model.Result == "Отменено", "UI cancel");
         window.Close();
         await Until(() => !window.IsVisible);
+    }
+
+    private static async Task WorkspaceAsync(string core, string folder, string workspace)
+    {
+        using var model = new Dashboard(core);
+        using var backend = new WorkspaceClient(workspace);
+        RouteState? state = null;
+        backend.Changed += s => state = s;
+        backend.Lost += reason => Console.Error.WriteLine(reason);
+        var window = new MainWindow(model, backend)
+        {
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -16000, Top = -16000
+        };
+        window.Show();
+        try
+        {
+            await Until(() => state != null && window.Connect.IsEnabled);
+            Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
+            Check(state!.Simple && !state.Active && state.Status == "Отключено", "real workspace ready");
+            Capture(window,folder,"home");
+            window.Country.SelectedIndex = 1;
+            await Until(() => state.Region == (string)window.Country.Items[1]);
+            window.Route.SelectedIndex = 1;
+            await Until(() => state.Route == "Zapret-FLURUX" && window.Flags.IsVisible);
+            window.Services.SelectedIndex = 1;
+            await Until(() => state.Services == "Только YouTube" && !window.Voice.IsEnabled);
+            var toggle = new CheckBoxAutomationPeer(window.ModeToggle);
+            ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
+            await Until(() => !state.Simple && window.Tools.IsVisible);
+            Capture(window,folder,"full");
+            window.Route.SelectedIndex = 2;
+            await Until(() => window.Dual.IsVisible);
+            window.Width = 800;
+            window.Height = 590;
+            await Task.Delay(150);
+            Capture(window, folder, "combined");
+            backend.Send("motion","on");
+            await Until(() => window.Rotor.Moving);
+            var frames = window.Rotor.Frames;
+            await Until(() => window.Rotor.Frames > frames + 3);
+            Check(true, "3D animation advances");
+            var motion = new ButtonAutomationPeer(window.Motion);
+            ((IInvokeProvider)motion.GetPattern(PatternInterface.Invoke)!).Invoke();
+            await Until(() => state.Motion == "off" && !window.Rotor.Moving);
+            frames = window.Rotor.Frames;
+            await Task.Delay(280);
+            Check(window.Rotor.Frames == frames, "pause stops frame work");
+            backend.Send("motion","on");
+            await Until(() => window.Rotor.Moving);
+            window.WindowState = WindowState.Minimized;
+            await Until(() => !window.Rotor.Moving);
+            window.WindowState = WindowState.Normal;
+            await Until(() => window.Rotor.Moving);
+            Check(true, "minimize and restore");
+        }
+        finally
+        {
+            window.Close();
+            await Until(() => !window.IsVisible);
+        }
     }
 
     [STAThread]
@@ -149,8 +210,12 @@ internal static class Program
             {
                 var core = Path.GetFullPath(args[0]);
                 var folder = Directory.CreateDirectory(args[1]).FullName;
-                await ProtocolAsync(core);
-                await WindowAsync(core, folder);
+                if (args.Length == 3) await WorkspaceAsync(core, folder, Path.GetFullPath(args[2]));
+                else
+                {
+                    await ProtocolAsync(core);
+                    await WindowAsync(core, folder);
+                }
                 app.Shutdown(0);
             }
             catch (Exception error)

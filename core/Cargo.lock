@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "flurux-core"
-version = "0.9.0-dev"
+version = "0.9.1-dev"
 dependencies = [
  "serde",
  "serde_json",

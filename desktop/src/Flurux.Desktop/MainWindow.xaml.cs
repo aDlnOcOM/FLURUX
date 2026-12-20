@@ -11,16 +11,20 @@ public partial class MainWindow : Window
     private readonly Dashboard model;
     private bool closing, finished;
 
-    public MainWindow() : this(new Dashboard(Path.Combine(AppContext.BaseDirectory, "FLURUX.Core.exe"))) { }
-    internal MainWindow(Dashboard dashboard)
+    public MainWindow() : this(new Dashboard(Path.Combine(AppContext.BaseDirectory, "FLURUX.Core.exe")),
+        new WorkspaceClient(AppContext.BaseDirectory)) { }
+    internal MainWindow(Dashboard dashboard, WorkspaceClient? workspace = null)
     {
         InitializeComponent();
         DataContext = model = dashboard;
+        this.workspace = workspace;
+        if (workspace != null) InitializeWorkspace(workspace);
         Loaded += async (_, _) => await model.ConnectAsync();
         SizeChanged += (_, _) =>
         {
             var compact = ActualHeight < 700;
-            Headline.FontSize = ActualWidth < 900 ? 26 : 34;
+            HomeStatus.FontSize = Headline.FontSize = ActualWidth < 900 ? 26 : 34;
+            HomeIntro.Margin = compact ? new Thickness(20,12,0,12) : new Thickness(28,24,0,24);
             ContentGrid.Margin = compact ? new Thickness(22, 12, 22, 12) : new Thickness(30, 23, 30, 18);
             Heading.Margin = new Thickness(0, 0, 0, compact ? 10 : 18);
             Hero.MinHeight = compact ? 190 : 268;
@@ -69,7 +73,7 @@ public partial class MainWindow : Window
             closing = true;
             IsEnabled = false;
             await Task.Yield();
-            await model.CloseAsync();
+            await Task.WhenAll(model.CloseAsync(), workspace?.CloseAsync() ?? Task.CompletedTask);
             finished = true;
             Close();
             return;

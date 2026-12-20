@@ -5,7 +5,8 @@ namespace Flurux.Desktop;
 
 public partial class App : Application
 {
-    private Mutex? instance;
+    private EventWaitHandle? activation;
+    private RegisteredWaitHandle? listener;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -16,18 +17,30 @@ public partial class App : Application
             _ = SelfTestAsync();
             return;
         }
-        instance = new Mutex(true, @"Local\FLURUX.Desktop.090.Dev", out var first);
-        if (!first)
+        try
         {
-            Shutdown();
-            return;
+            activation = new EventWaitHandle(false, EventResetMode.AutoReset,
+                @"Local\FLURUX.Desktop.091.Dev", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
+            if (!first)
+            {
+                activation.Set();
+                Shutdown();
+                return;
+            }
+            var window = new MainWindow();
+            listener = ThreadPool.RegisterWaitForSingleObject(activation, (_, _) =>
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    window.Activate();
+                }), null, Timeout.Infinite, false);
+            window.Show();
         }
-        try { new MainWindow().Show(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 0.9.0-dev", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 0.9.1-dev", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }
@@ -60,7 +73,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        instance?.Dispose();
+        listener?.Unregister(null);
+        activation?.Dispose();
         base.OnExit(e);
     }
 }
