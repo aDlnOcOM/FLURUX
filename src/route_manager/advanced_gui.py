@@ -10,13 +10,16 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
+from route_manager import route_trace
 from route_manager.accessibility import named
+from route_manager.component_status import Stage
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_gui import AddressBook, DnsPanel
 from route_manager.dns_session import JOURNAL, recover_dns, validate_upstream
 from route_manager.dns_windows import Adapter, adapters
 from route_manager.exit_gui import edit_exit
 from route_manager.form_view import FormView
+from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise, https_path
 from route_manager.noise_gui import edit_noise
 from route_manager.private_files import clean_sessions, private_directory
@@ -54,6 +57,7 @@ class AdvancedPanel:
         self.tabs = tabs
         self.root = tabs.winfo_toplevel()
         self.admin = admin
+        self.history: IncidentHistory | None = None
         self.cache = data
         self.path = self.cache / "profiles.dpapi"
         self.saved: list[Obj] = []
@@ -748,7 +752,15 @@ class AdvancedPanel:
         self.stop_button.state(["disabled"])
         self.status.set("Остановка маршрута…")
 
-    def task(self, fn: Callable[[], None], *, mesh: bool = False, stoppable: bool = False) -> None:
+    def task(
+        self,
+        fn: Callable[[], None],
+        *,
+        mesh: bool = False,
+        stoppable: bool = False,
+        action: str = "",
+        purpose: str = "live",
+    ) -> None:
         """Run one network operation outside the Tk thread."""
         if (
             self.diagnosing
@@ -769,7 +781,21 @@ class AdvancedPanel:
 
         def work() -> None:
             try:
-                fn()
+                if action:
+                    attempt = route_trace.Attempt(
+                        self.history,
+                        action,
+                        purpose,
+                        family="ipv4" if purpose == "adapter" else "none",
+                    )
+                    with attempt.watch(self.stop_event if stoppable else None):
+                        if mesh:
+                            attempt.update(Stage.CHECK)
+                        fn()
+                        if mesh or purpose == "restore":
+                            attempt.update(Stage.READY, ready=True)
+                else:
+                    fn()
             except Exception as err:
                 self.queue.put(("mesh_status" if mesh else "status", str(err)))
             finally:
@@ -848,7 +874,7 @@ class AdvancedPanel:
         """Retry a pending rollback in the privileged window."""
         if self.admin and not self.busy and not self.closing and not self.diagnosing:
             self.status.set("Проверка прежних настроек DNS…")
-            self.task(lambda: self.notify(recover_dns()))
+            self.task(lambda: self.notify(recover_dns()), action="dns", purpose="restore")
 
     def _start_dns(self, profile: Obj) -> None:
         resolver = Resolver.read(profile.get("resolver", {}))
@@ -883,6 +909,8 @@ class AdvancedPanel:
                 dns_adapter=adapter,
                 ready=lambda: self.queue.put(("route-ready", session)),
             ),
+            action="dns",
+            purpose="adapter",
             stoppable=True,
         )
 
@@ -911,6 +939,7 @@ class AdvancedPanel:
         self.tor_exits, self.exit_pool = tor_exit, pool
 
         def ready(chosen: Obj) -> None:
+            route_trace.step(Stage.READY, ready=True)
             self.queue.put(("route-ready", copy.deepcopy(chosen)))
 
         def work() -> None:
@@ -934,6 +963,7 @@ class AdvancedPanel:
             elif p["kind"] == "mesh_relay":
                 self.notify(self.mesh_ping(p["nodes"][0]["host"], p["engine_path"]))
             if p["kind"].startswith("mesh_"):
+                route_trace.step(Stage.READY, ready=True)
                 options = Noise.read(p.get("noise", {}))
                 if options.path != "off":
                     cover = CoverTraffic(options, self.notify)
@@ -959,6 +989,7 @@ class AdvancedPanel:
         self.status.set("Подключение…")
         self.task(
             work,
+            action=route_trace.profile_action(p),
             stoppable=not p["kind"].startswith("mesh_")
             or Noise.read(p.get("noise", {})).path != "off",
         )
@@ -986,7 +1017,12 @@ class AdvancedPanel:
     def refresh_mesh(self) -> None:
         """Refresh the local peer list."""
         exe = self.mesh_exe()
-        self.task(lambda: self.queue.put(("peers", mesh_peers(exe))), mesh=True)
+        self.task(
+            lambda: self.queue.put(("peers", mesh_peers(exe))),
+            mesh=True,
+            action="mesh",
+            purpose="peers",
+        )
 
     def selected(self) -> str:
         """Read the selected peer address."""
@@ -1002,7 +1038,12 @@ class AdvancedPanel:
     def ping_mesh(self) -> None:
         """Probe the selected peer."""
         ip, exe = self.selected(), self.mesh_exe()
-        self.task(lambda: self.queue.put(("mesh_status", self.mesh_ping(ip, exe))), mesh=True)
+        self.task(
+            lambda: self.queue.put(("mesh_status", self.mesh_ping(ip, exe))),
+            mesh=True,
+            action="mesh",
+            purpose="ping",
+        )
 
     def use_exit(self) -> None:
         """Route the Windows host through the selected peer."""
@@ -1025,7 +1066,7 @@ class AdvancedPanel:
                 ("mesh_status", "Выход Tailscale выбран." if ip else "Выход Tailscale отключён.")
             )
 
-        self.task(apply, mesh=True)
+        self.task(apply, mesh=True, action="mesh", purpose="select" if ip else "disconnect")
 
     def poll(self) -> None:
         """Apply background results on the main thread."""

@@ -495,10 +495,31 @@ class ServicePanel(ttk.Frame):
             self.summary.set("Останавливаем проверку…")
 
     def _work(self, cfg: Settings, opts: Checks, stop: threading.Event) -> None:
+        from route_manager.component_status import Stage
+        from route_manager.route_trace import Attempt
+
         complete = False
+        attempt = Attempt(self.app.incidents, "flurux", "active", family=opts.family)
         try:
-            for result in service_checks(cfg, opts, stop):
-                self.queue.put(result)
+            with attempt.watch(stop):
+                attempt.update(Stage.CHECK, ready=True)
+                results = set()
+                for result in service_checks(cfg, opts, stop):
+                    attempt.service(result.name, result.status)
+                    if result.status in ("Сбой", "Успешно", "Частично"):
+                        results.add(result.status)
+                    self.queue.put(result)
+                attempt.outcome = (
+                    "cancelled"
+                    if stop.is_set()
+                    else "skipped"
+                    if not results
+                    else "success"
+                    if results == {"Успешно"}
+                    else "failed"
+                    if results == {"Сбой"}
+                    else "partial"
+                )
             complete = True
         except InterruptedError:
             pass

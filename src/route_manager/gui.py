@@ -11,10 +11,11 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import flowseal, readiness
+from route_manager import flowseal, readiness, startup
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
+from route_manager.component_status import Stage
 from route_manager.config import (
     MODES,
     STRATEGIES,
@@ -38,14 +39,18 @@ from route_manager.exit_gui import edit_exit
 from route_manager.flurux_checks_gui import ServicePanel
 from route_manager.flurux_gui import FluruxPanel
 from route_manager.flurux_policy import LABEL as FLURUX_LABEL
+from route_manager.flurux_policy import MODE as FLURUX_MODE
 from route_manager.flurux_runtime import check_service
 from route_manager.help_gui import HelpPanel
+from route_manager.incident_gui import IncidentDialog
+from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
 from route_manager.private_files import private_directory
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.recovery import RestartRequest
 from route_manager.route_motion import RouteMotion
+from route_manager.route_trace import Attempt
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
 from route_manager.setup_gui import SetupPanel, recover_settings
@@ -123,7 +128,11 @@ class App:
                 saved = load_settings(source)
         except (OSError, ValueError, TypeError, RecursionError) as exc:
             raise SettingsReadError(self.settings_path) from exc
+        startup.advance(startup.Step.WIDGETS)
         self.setup_history = saved.setup_history
+        keep_history = not admin and startup.history_allowed(saved.diagnostic_history == "on")
+        self.incidents = IncidentHistory(data, keep=keep_history)
+        self.incident_dialog: IncidentDialog | None = None
         self.applying_guide = False
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
@@ -243,6 +252,7 @@ class App:
         self._journal(journal)
         self.journal_page = journal
         self.advanced = AdvancedPanel(tabs, data, admin=admin)
+        self.advanced.history = self.incidents
         zapret_page = ttk.Frame(tabs)
         tabs.add(zapret_page, text="Zapret")
         self.zapret = ZapretPanel(zapret_page, self, saved)
@@ -629,6 +639,9 @@ class App:
         ttk.Button(zapret, textvariable=self.inspection_label, command=self.inspect_route).pack(
             anchor="w", pady=(5, 0)
         )
+        ttk.Button(zapret, text="Диагностика…", command=self.show_incidents).pack(
+            anchor="w", pady=(5, 0)
+        )
         ttk.Label(
             zapret, textvariable=self.settings_feedback, style="CardMuted.TLabel", wraplength=260
         ).pack(anchor="w")
@@ -651,6 +664,17 @@ class App:
             side="right"
         )
 
+    def show_incidents(self, operation: str = "") -> None:
+        """Open or raise the local component reports for this user."""
+        if self.closing:
+            return
+        if not self.incident_dialog or not self.incident_dialog.winfo_exists():
+            self.incident_dialog = IncidentDialog(self)
+        self.incident_dialog.select_attempt(operation)
+        self.incident_dialog.deiconify()
+        self.incident_dialog.lift()
+        self.incident_dialog.picker.focus_set()
+
     def _journal(self, parent: ttk.Frame) -> None:
         ttk.Label(parent, text="Журнал событий", style="Section.TLabel").pack(
             anchor="w", pady=(0, 6)
@@ -659,6 +683,7 @@ class App:
         toolbar.pack(fill="x", pady=(0, 7))
         ttk.Button(toolbar, text="Копировать", command=self.copy_log).pack(side="left", padx=(0, 7))
         ttk.Button(toolbar, text="Очистить", command=self.clear_log).pack(side="left")
+        ttk.Button(toolbar, text="Диагностика…", command=self.show_incidents).pack(side="right")
         log_border = NeonFrame(parent, gold=False)
         log_border.pack(fill="both", expand=True)
         log_frame = log_border.body
@@ -832,6 +857,7 @@ class App:
             youtube_quality=self.backup.quality,
             youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
+            diagnostic_history="on" if self.incidents.persistent else "off",
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,
             flow_profile=self.zapret.selected_profile(),
@@ -1060,17 +1086,29 @@ class App:
         self.download_stop.clear()
         self.status["tor"].configure(text="Загрузка Tor…")
         self._refresh_controls()
+        attempt = Attempt(self.incidents, "tor", "download", simple=self.dumb_mode.get())
 
         def download() -> None:
             try:
-                exe = install_bundle(
-                    self.data,
-                    self.download_stop,
-                    lambda n: self.events.put(Update("tor", "progress", f"Загрузка Tor · {n}%")),
-                )
+                with attempt.watch(self.download_stop):
+                    exe = install_bundle(
+                        self.data,
+                        self.download_stop,
+                        lambda n: self.events.put(
+                            Update("tor", "progress", f"Загрузка Tor · {n}%")
+                        ),
+                    )
+                    attempt.update(Stage.READY, ready=True)
                 event = Update("tor", "downloaded", str(exe))
             except (OSError, ValueError) as exc:
-                event = Update("tor", "download-error", str(exc))
+                event = Update(
+                    "tor",
+                    "download-error",
+                    str(exc),
+                    operation=attempt.item.operation
+                    if attempt.item and attempt.item.result == "failed"
+                    else "",
+                )
             self.events.put(event)
 
         threading.Thread(target=download, daemon=True).start()
@@ -1090,6 +1128,7 @@ class App:
             or self.diagnostics.busy
         ):
             return
+        settings = prepared
         try:
             settings = prepared or self._settings_snapshot()
             if settings.mode == "zapret" and self.advanced.busy:
@@ -1107,6 +1146,21 @@ class App:
             if not simple and not temporary:
                 save_settings(self.settings_path, settings)
         except (OSError, ValueError) as exc:
+            if settings is not None:
+                attempt = Attempt(
+                    self.incidents,
+                    "flurux"
+                    if settings.mode == "zapret" and settings.flow_profile == FLURUX_MODE
+                    else settings.mode,
+                    "live",
+                    simple=self.dumb_mode.get(),
+                    transport=settings.transport if settings.mode != "zapret" else "none",
+                    family=settings.ip_family if settings.mode != "tor" else "none",
+                )
+                attempt.fail(exc)
+                attempt.finish()
+                if simple and attempt.item:
+                    self.simple.failed_operation = attempt.item.operation
             if simple:
                 self.simple.message.set(str(exc))
                 self._log("app", str(exc))
@@ -1140,6 +1194,8 @@ class App:
         if zapret and zapret.adaptive:
             self.flurux.engine.reset()
         self.session = Session(self.data, self.entry, self.events)
+        self.session.history = self.incidents
+        self.session.simple = self.dumb_mode.get()
         self.session.video_feedback = self.backup.feedback
         self.session.recovery.configure(select_key(RECOVERY_MODES, self.recovery_mode.get()))
         self.session.exits = exits
@@ -1193,16 +1249,31 @@ class App:
         self._refresh_controls()
         port = self.tor_port if via_tor else None
         route = "Tor" if via_tor else service or "Без SOCKS5"
+        attempt = Attempt(
+            self.incidents,
+            "tor" if via_tor else "flurux" if service else "direct",
+            "check",
+            simple=self.dumb_mode.get(),
+            transport=settings.transport if via_tor and settings else "none",
+            family=settings.ip_family if service and settings else "none",
+        )
 
         def run() -> None:
             try:
-                if service and session and settings:
-                    result = check_service(url, settings, session.stop)
-                else:
-                    result = check_route(url, port, tor_check=identity, stop=self.check_stop)
+                with attempt.watch(self.check_stop):
+                    attempt.update(Stage.CHECK)
+                    if service and session and settings:
+                        result = check_service(url, settings, session.stop)
+                    else:
+                        result = check_route(url, port, tor_check=identity, stop=self.check_stop)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 result = f"Ошибка · {exc}"
-            self.events.put(Update("check", "check", f"{route} · {result}"[:450]))
+            operation = (
+                attempt.item.operation if attempt.item and attempt.item.result == "failed" else ""
+            )
+            self.events.put(
+                Update("check", "check", f"{route} · {result}"[:450], operation=operation)
+            )
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -1491,6 +1562,7 @@ class App:
             finally:
                 self.confirming_close = False
         self.closing = True
+        self.incidents.stop_extended()
         self.motion.playing = False
         self.motion.stop()
         self.check_stop.set()
@@ -1505,12 +1577,16 @@ class App:
 
 def run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowRequests) -> None:
     """Create the main Tk window after claiming the desktop session."""
+    startup.advance(startup.Step.TK)
     root = tk.Tk()
+    startup.attach(root)
     while True:
+        startup.advance(startup.Step.SETTINGS)
         try:
             app = App(root, data, entry, admin=admin)
             break
         except SettingsReadError as exc:
+            startup.settings_error(exc)
             if admin:
                 messagebox.showerror(
                     "FLURUX",
@@ -1528,4 +1604,13 @@ def run_window(data: Path, entry: Path, admin: bool, tab: str, requests: WindowR
     if not admin and tab not in app.user_tabs:
         app.guide.open(automatic=True)
     app.zapret.schedule_updates()
+
+    def ready() -> None:
+        if root.winfo_viewable():
+            startup.advance(startup.Step.READY)
+        else:
+            root.after(100, ready)
+
+    root.after_idle(ready)
     root.mainloop()
+    app.incidents.flush()

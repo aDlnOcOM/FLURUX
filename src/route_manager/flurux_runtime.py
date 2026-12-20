@@ -32,6 +32,8 @@ DISCORD = "discord.com"
 
 def check_service(url: str, settings: Settings, stop: threading.Event) -> str:
     """Check a single HTTPS endpoint inside the active profile without following redirects."""
+    from route_manager.route_trace import checked
+
     if stop.is_set():
         raise InterruptedError("Проверка остановлена.")
     if settings.flow_profile != MODE:
@@ -40,12 +42,15 @@ def check_service(url: str, settings: Settings, stop: threading.Event) -> str:
     try:
         reason, address = covered_address(url, settings, pin=True, stop=stop, cache=cache)
     except TimeoutError:
+        checked(0)
         return f"Тайм-аут DNS · лимит {DNS_TIMEOUT} с"
     if reason:
+        checked(None)
         return "Проверка пропущена · " + reason
     if stop.is_set():
         raise InterruptedError("Проверка остановлена.")
     reply = _probe(url, address, settings.ip_family, stop, PAGE_TIMEOUT)
+    checked(reply.status if reply.ok else 0)
     return " · ".join(item for item in (reply.description, cache.lookup_summary()) if item)
 
 

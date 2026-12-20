@@ -12,12 +12,14 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 
 from route_manager.browser_bridge import ISSUES, BrowserError, BrowserLink, BrowserStatus, listen
+from route_manager.component_status import Stage
 from route_manager.config import Settings, prepare_tor
 from route_manager.diagnostics import cancelled, http_sample, site_types
 from route_manager.noise import https_path
 from route_manager.playback import QUALITY, Playback
 from route_manager.private_files import private_session
 from route_manager.profiles import STRATEGIES, Obj, load_profiles, port, validate
+from route_manager.route_trace import Attempt
 from route_manager.routes import profile_session
 from route_manager.runtime import Session, Update
 from route_manager.tor_exits import TorExits
@@ -185,6 +187,7 @@ class BackupRun:
         self.quality = int(settings.youtube_quality) if settings.youtube_quality in QUALITY else 0
         self._measured = (self.quality, Playback())
         self._unconfirmed = False
+        self.trace = Attempt(None, "browser", "edge")
         self.windows = 0
         self.thread = threading.Thread(target=self._run, name="youtube-backup", daemon=True)
 
@@ -222,6 +225,7 @@ class BackupRun:
         self._alive()
 
     def _verify(self, local: int, alive: Callable[[], None]) -> None:
+        self.trace.update(Stage.CHECK)
         self._alive()
         alive()
         if self.settings.youtube_route != TOR:
@@ -236,7 +240,9 @@ class BackupRun:
             timeout=20,
         )
         if not 200 <= status < 300:
+            self.trace.update(web=0)
             raise BackupError("YouTube не ответил через выбранный резерв. Окно не открыто.")
+        self.trace.update(Stage.BROWSER, web=1)
         if not self.windows:
             self._check_local()
         if self.settings.youtube_route != TOR:
@@ -299,6 +305,7 @@ class BackupRun:
                 self._alive()
                 self.stop.wait(0.15)
             if self.check_only:
+                self.trace.update(Stage.READY, ready=True)
                 platform = "Firefox" if link.status().platform == "firefox" else "Chromium"
                 self.messages.put(
                     f"Связь с {platform} подтверждена. Туннель и проверка YouTube не запускались."
@@ -322,6 +329,8 @@ class BackupRun:
                 if status.state == "closed":
                     break
                 if status.state == "active":
+                    if not self.windows:
+                        self.trace.update(Stage.READY, ready=True)
                     self.windows = 1
                     self._measured = (target, status.playback)
                     self.last_player = status
@@ -336,6 +345,7 @@ class BackupRun:
         self.messages.put("Резерв YouTube отключён.")
 
     def _run(self) -> None:
+        self.trace.update(Stage.START_ROUTE)
         try:
             if self.player_only:
                 self._observe_player()
@@ -381,20 +391,33 @@ class BackupRun:
                             raise BackupError("Не удалось открыть отдельное окно Edge.")
                         break
                     if self.windows != len(browsers):
+                        self.trace.update(Stage.READY, ready=True)
                         self.windows = len(browsers)
                         self.messages.put(f"YouTube через резерв · окон Edge {self.windows}")
                     if self.stop.wait(0.2):
                         break
             self.messages.put("Резерв YouTube отключён.")
         except InterruptedError:
+            if not self.windows:
+                self.trace.outcome = "cancelled"
             self.messages.put(
                 "Резерв YouTube отключён." if self.windows else "Подключение резерва отменено."
             )
         except (BackupError, BrowserError) as error:
+            self.trace.fail(error)
             self.messages.put(str(error))
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            self.trace.fail(error)
             self.messages.put("Резерв недоступен. Проверьте профиль, клиент туннеля и порт.")
+        except Exception as error:
+            self.trace.fail(error)
+            raise
         finally:
+            if self._unconfirmed:
+                self.trace.update(Stage.CLEANUP, cleanup="pending")
+                if not self.trace.outcome:
+                    self.trace.outcome = "partial"
+            self.trace.finish(self.stop.is_set())
             if self.player_only and self.feedback:
                 self.feedback.end_sample()
             self.windows = 0

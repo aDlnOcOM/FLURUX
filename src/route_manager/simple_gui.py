@@ -99,6 +99,7 @@ class SimplePanel(ttk.Notebook):
         self.request: Settings | None = None
         self.installing = False
         self.install_error = ""
+        self.failed_operation = ""
         self.route = tk.StringVar(value=ROUTES[options.route])
         self.partial = False
         self.active_route = tk.StringVar()
@@ -154,6 +155,11 @@ class SimplePanel(ttk.Notebook):
         bar.pack(anchor="w", pady=(11, 0))
         self.action = ttk.Button(bar, style="Primary.TButton", command=self.toggle_connection)
         self.action.pack(side="left")
+        self.why = ttk.Button(
+            bar,
+            text="Почему не работает?",
+            command=lambda: self.app.show_incidents(self.failed_operation),
+        )
         self.browser = ttk.Button(
             bar, text="Открыть Edge", command=lambda: self.app.open_edge(simple=True)
         )
@@ -344,6 +350,7 @@ class SimplePanel(ttk.Notebook):
         )
         tools = ttk.Frame(page)
         tools.grid(row=0, column=0, columnspan=2, sticky="e", pady=(0, 8))
+        ttk.Button(tools, text="Диагностика…", command=self.app.show_incidents).pack(side="left")
         ttk.Button(
             tools, textvariable=self.app.inspection_label, command=self.app.inspect_route
         ).pack(side="left", padx=5)
@@ -520,6 +527,7 @@ class SimplePanel(ttk.Notebook):
             options = self.options()
             region = self._region() if options.route != "zapret" else app.exit_country
             self.install_error = ""
+            self.failed_operation = ""
             saved = load_settings(app.settings_path)
             saved = replace(saved, simple_options=options.encode(), exit_country=region)
             save_settings(app.settings_path, saved)
@@ -583,6 +591,11 @@ class SimplePanel(ttk.Notebook):
 
     def event(self, event: "Update") -> None:
         """Keep the simplified status synchronized with the shared worker queue."""
+        if event.kind in ("done", "download-error", "check"):
+            if event.operation:
+                self.failed_operation = event.operation
+            elif event.kind == "check":
+                self.failed_operation = ""
         if event.engine == "zapret" and event.kind in ("status", "done"):
             self.partial = False
         if event.kind == "component-feed-done" and self.request:
@@ -598,6 +611,7 @@ class SimplePanel(ttk.Notebook):
             elif event.kind == "component-error":
                 self.cancel()
                 self.install_error = event.message
+                self.failed_operation = event.operation
                 self.message.set(event.message)
         elif event.kind == "selection":
             self.partial = not event.ready
@@ -786,6 +800,10 @@ class SimplePanel(ttk.Notebook):
             else "Подключиться",
             state="disabled" if stopping or app.closing or (not active and busy) else "normal",
         )
+        if state == "Нет базы" or (self.failed_operation and not active):
+            self.why.pack(side="left", padx=(6, 0))
+        else:
+            self.why.pack_forget()
         self.route_box.configure(
             state="disabled" if active else "readonly",
             textvariable=self.active_route if live and app.running_settings else self.route,

@@ -201,6 +201,9 @@ def _watchdog() -> Iterator[subprocess.Popen[bytes]]:
 
 @contextmanager
 def _override(path: Path, adapter: Adapter, notify: Callable[[str], None]) -> Iterator[None]:
+    from route_manager import route_trace
+    from route_manager.component_status import Stage
+
     guid = adapter.guid
     previous = read_servers(guid)
     if LOOPBACK[0] in previous:
@@ -213,11 +216,18 @@ def _override(path: Path, adapter: Adapter, notify: Callable[[str], None]) -> It
         write_servers(guid, LOOPBACK)
         if read_servers(guid) != LOOPBACK:
             raise ValueError("Windows не подтвердила новый DNS.")
+        route_trace.step(Stage.READY, ready=True)
         yield
+    except Exception as error:
+        route_trace.failure(error)
+        raise
     finally:
         try:
+            route_trace.step(Stage.STOP)
+            route_trace.step(Stage.CLEANUP)
             notify(_restore(path))
         except (OSError, ValueError) as exc:
+            route_trace.step(Stage.CLEANUP, cleanup="failed")
             raise ValueError(f"Не удалось вернуть DNS. {_RETRY} {exc}") from exc
 
 
@@ -226,6 +236,10 @@ def adapter_session(
     adapter: Adapter, pid: int, stop: threading.Event, notify: Callable[[str], None], challenge: str
 ) -> Iterator[Callable[[], None]]:
     """Switch one IPv4 adapter after a live TCP and UDP check and arm rollback."""
+    from route_manager import route_trace
+    from route_manager.component_status import Stage
+
+    route_trace.step(Stage.CHECK)
     data = _directory()
     notify("Проверка DNS FLURUX по UDP и TCP…")
     verify_listeners(pid)

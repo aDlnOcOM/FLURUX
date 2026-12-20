@@ -18,6 +18,7 @@ from route_manager.benchmark import Benchmark
 from route_manager.config import TRANSPORTS, Settings
 from route_manager.diagnostic_routes import Case, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
+from route_manager.route_trace import Attempt, profile_action
 from route_manager.runtime import Update
 from route_manager.task_checks import comparison_summary
 from route_manager.task_policy import TASK_MODE
@@ -333,18 +334,44 @@ class DiagnosticsPanel(ttk.Frame):
                         break
                     self.queue.put((i, [], f"{i + 1} / {len(cases)} · {case.name}"))
                     try:
-                        rows = run_case(
-                            case,
-                            targets,
-                            self.cancel,
-                            self.app.data,
-                            self.app.entry,
-                            self.app.admin,
-                            adaptive
-                            if case.base and case.base.flow_profile == flurux_policy.MODE
-                            else bench,
-                            lambda partial: self.queue.put((i, partial, "")),
+                        cfg = case.base
+                        action = profile_action(case.profile) if case.profile else "direct"
+                        if cfg:
+                            action = (
+                                "flurux"
+                                if cfg.mode == "zapret" and cfg.flow_profile == flurux_policy.MODE
+                                else cfg.mode
+                            )
+                        tor = cfg and cfg.mode in ("tor", "both", "cascade")
+                        attempt = Attempt(
+                            self.app.incidents,
+                            action,
+                            "active" if case.active else "temporary",
+                            family=cfg.ip_family
+                            if cfg and cfg.mode != "tor"
+                            else case.family
+                            if not tor
+                            else "none",
+                            transport=cfg.transport if cfg and tor else "none",
+                            timeout=65 if tor and not case.active else 0,
                         )
+                        with attempt.watch(self.cancel):
+                            rows = run_case(
+                                case,
+                                targets,
+                                self.cancel,
+                                self.app.data,
+                                self.app.entry,
+                                self.app.admin,
+                                adaptive
+                                if case.base and case.base.flow_profile == flurux_policy.MODE
+                                else bench,
+                                lambda partial: self.queue.put((i, partial, "")),
+                            )
+                            if self.cancel.is_set():
+                                attempt.outcome = "cancelled"
+                            else:
+                                attempt.measured(rows)
                     except InterruptedError:
                         break
                     except Exception as exc:

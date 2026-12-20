@@ -73,6 +73,150 @@ class DesktopTests(unittest.TestCase):
             return
         self.fail("Заголовок вкладки недоступен: " + title)
 
+    def test_route_comparison_and_zip_freeze_one_attempt(self) -> None:
+        """Keep the chosen attempt pinned during a background update."""
+        import zipfile
+
+        from route_manager.component_status import Stage
+        from route_manager.incident_gui import ReportPreview
+        from route_manager.route_trace import Attempt
+
+        history = self.app.incidents
+        with Attempt(history, "tor", "temporary", transport="snowflake", timeout=65).watch():
+            pass
+        test = Attempt(history, "tor", "live", transport="direct", timeout=90)
+        with self.assertRaises(TimeoutError), test.watch():
+            test.update(Stage.BOOTSTRAP, bootstrap=10)
+            raise TimeoutError("secret")
+        item = history.items()[0]
+        self.app.show_incidents(item.operation)
+        dialog = self.app.incident_dialog
+        self.root.update()
+        dialog.compare.invoke()
+        comparison = next(
+            child for child in dialog.winfo_children() if isinstance(child, ReportPreview)
+        )
+        self.assertIn("Snowflake", comparison.body.get("1.0", "end"))
+        comparison.destroy()
+        dialog.bundle.invoke()
+        report = next(
+            child for child in dialog.winfo_children() if isinstance(child, ReportPreview)
+        )
+        self.root.update()
+        self.assertEqual(report.body.get("1.0", "end-1c").encode(), report.files["summary.txt"])
+        report.options["environment.json"].set(False)
+        report.rebuild()
+        with Attempt(history, "vpn", "live").watch():
+            pass
+        dialog._sync()
+        self.assertEqual(report.item, item)
+        target = self.temp / "Проверка.zip"
+        with patch(
+            "route_manager.incident_gui.filedialog.asksaveasfilename", return_value=str(target)
+        ):
+            report.save.invoke()
+        with zipfile.ZipFile(target) as archive:
+            self.assertNotIn("environment.json", archive.namelist())
+            self.assertEqual(
+                {name: archive.read(name) for name in archive.namelist()}, report.files
+            )
+        self.assertTrue(history.flush(5))
+
+    def test_component_report_in_both_modes(self) -> None:
+        from route_manager import zapret_bundle
+        from route_manager.event_checks import Evidence
+
+        app = self.app
+        app.dumb_mode.set(True)
+        app.toggle_mode()
+        app.simple._switch("zapret")
+        with (
+            patch("route_manager.simple_gui.packages.chat_ready", return_value=False),
+            patch(
+                "route_manager.zapret_gui.feed.download", return_value=self.temp / "do-not-log.zip"
+            ),
+            patch.object(zapret_bundle, "installed_desktop", return_value=self.temp),
+            patch.object(zapret_bundle, "protected_path"),
+            patch.object(zapret_bundle, "elevated_process", side_effect=ct.WinError(740)),
+            patch.object(
+                zapret_bundle,
+                "install",
+                side_effect=lambda *args, **kw: zapret_bundle._maintenance("chat-" + "a" * 32),
+            ),
+            patch("route_manager.zapret_gui.bundle.verify_installed") as verify,
+        ):
+            app.simple.action.invoke()
+            self.pump(lambda: not app.zapret.busy)
+            verify.assert_not_called()
+        self.assertTrue(app.incidents.flush(5))
+        item = app.incidents.items()[0]
+        self.assertTrue(item.simple)
+        self.assertIn(item.operation[:8].upper(), app.simple.message.get())
+        self.assertTrue(app.simple.why.winfo_manager())
+        app.simple.why.invoke()
+        self.root.update()
+        dialog = app.incident_dialog
+        self.assertIsNotNone(dialog)
+        self.assertIn("740", dialog.report)
+        self.assertIn("Запуск помощника", dialog.report)
+        self.assertIn("Последний успешный шаг · Проверка пути к помощнику", dialog.report)
+        self.assertNotIn("do-not-log", dialog.report)
+        self.assertEqual(dialog.report, dialog.body.get("1.0", "end-1c"))
+        with (
+            patch(
+                "route_manager.incident_history.collect",
+                return_value=(
+                    Evidence("integrity", "ok", (3076,)),
+                    Evidence("applocker", "denied"),
+                ),
+            ) as collect,
+            patch("route_manager.incident_history.RETRY_SECONDS", 0),
+        ):
+            dialog.extended.invoke()
+            self.pump(lambda: "3076" in dialog.report)
+            self.assertIn("740", dialog.report)
+            self.assertIn("нет прав", dialog.report)
+            self.assertIn("аудит", dialog.report)
+            self.assertTrue(app.incidents.remaining())
+            dialog.extended.invoke()
+            self.assertEqual(app.incidents.remaining(), 0)
+            collect.assert_called_once()
+        item = app.incidents.items()[0]
+        with patch.object(app, "_copy") as copy:
+            dialog.copy.invoke()
+            copy.assert_called_once_with(dialog.report)
+        dialog.timeline.set(False)
+        dialog._preview()
+        target = self.temp / "diagnostics.txt"
+        with patch(
+            "route_manager.incident_gui.filedialog.asksaveasfilename", return_value=str(target)
+        ):
+            dialog.save.invoke()
+        self.assertNotIn("Ход операции", dialog.report)
+        self.assertEqual(target.read_text(encoding="utf-8"), dialog.report)
+        dialog.toggle.invoke()
+        self.assertEqual(load_settings(app.settings_path).diagnostic_history, "off")
+        self.assertEqual(app._settings_snapshot().diagnostic_history, "off")
+        dialog.destroy()
+        app.dumb_mode.set(False)
+        app.toggle_mode()
+        self.root.update()
+        self.click_top_tab("Журнал")
+        app.show_incidents()
+        app.show_incidents()
+        self.assertEqual(app.incident_dialog.report, item.summary())
+        with patch("route_manager.incident_gui.messagebox.askyesno", return_value=True):
+            app.incident_dialog.clear.invoke()
+        self.assertTrue(app.incidents.flush(5))
+        self.pump(lambda: not app.incident_dialog.report)
+        self.assertTrue(target.exists())
+        self.assertTrue(app.settings_path.exists())
+        self.root.after_cancel(app.incident_dialog._timer)
+        app.incident_dialog.destroy()
+        self.assertFalse(app.incident_dialog.winfo_exists())
+        # Also cover closing the main window while a report is still open.
+        app.show_incidents()
+
     def test_youtube_backup_link_and_opening_survive_both_modes(self) -> None:
         from route_manager.browser_bridge import OPENINGS
         from route_manager.youtube_backup import MODES
@@ -400,7 +544,7 @@ class DesktopTests(unittest.TestCase):
         f.youtube.set(True)
         f.save()
         saved = load_settings(self.app.settings_path)
-        self.assertEqual(saved.flow_profile, MODE)
+        self.assertEqual(saved.flow_profile, MODE, self.app.zapret.notice.get())
         self.assertEqual(Policy.read(saved.flurux_options), f.policy())
         diag = self.app.diagnostics
         other_targets = (diag.video.get(), diag.udp.get())

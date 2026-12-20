@@ -16,6 +16,7 @@ from route_manager.config import Settings, load_settings, save_settings
 from route_manager.playback import QUALITY, Playback
 from route_manager.profiles import Obj, load_profiles, port
 from route_manager.recovery import RESPONSE_SECONDS
+from route_manager.route_trace import Attempt
 from route_manager.theme import PANEL, NeonFrame
 from route_manager.video_feedback import VideoFeedback
 from route_manager.youtube_backup import (
@@ -302,6 +303,9 @@ class BackupPanel(ttk.Frame):
             return
         self._dismiss()
         self.run = BackupRun(self.app.data, Settings(youtube_pair=self.pair), check_only=True)
+        self.run.trace = Attempt(
+            self.app.incidents, "browser", "check", simple=self.app.dumb_mode.get()
+        )
         self.run.thread.start()
         self._controls()
 
@@ -620,6 +624,13 @@ class BackupPanel(ttk.Frame):
             )
             self.run = BackupRun(
                 app.data, settings, borrowed=self._borrow(profile), recheck=token, expected=profile
+            )
+            self.run.trace = Attempt(
+                app.incidents,
+                "browser",
+                self.opening,
+                simple=app.dumb_mode.get(),
+                transport=settings.transport if self.route == TOR else "socks",
             )
             self.run.thread.start()
             self.show_player = self.opening == "profile"

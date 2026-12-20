@@ -16,11 +16,14 @@ from route_manager import flowseal_install as packages
 from route_manager import flurux_policy, game_chat
 from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
+from route_manager.component_incident import record
+from route_manager.component_status import Stage, mark
 from route_manager.config import STRATEGIES, Settings, load_settings, parse_domains, save_settings
 from route_manager.game_chat_gui import ChatPanel
 from route_manager.runtime import Update
 from route_manager.task_gui import TaskPanel
 from route_manager.task_policy import IPSETS, TASK_LABEL, TASK_MODE
+from route_manager.theme import VERSION
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -810,48 +813,57 @@ class ZapretPanel(ttk.Frame):
         def progress(message: str) -> None:
             self.app.events.put(Update("zapret", "component-progress", message))
 
+        simple = self.app.dumb_mode.get()
+        history = self.app.incidents
+
         def worker() -> None:
+            operation = ""
             try:
-                if action == "install-chat":
-                    pinned = source or feed.download(self.cache, feed.PINNED, self.cancel, progress)
-                    bundle.install(pinned, self.cancel, progress, pinned_chat=True)
-                elif action == "install":
-                    local = source or feed.cached(self.cache)
-                    if (
-                        not source
-                        and local
-                        and self.installed
-                        and feed.version(local.stem.removeprefix("zapret-discord-youtube-"))
-                        < feed.version(self.installed)
-                    ):
-                        local = None
-                    if local is None:
-                        local = feed.download(self.cache, feed.release(), self.cancel, progress)
-                    bundle.install(local, self.cancel, progress)
-                elif action == "remove-chat":
-                    bundle.remove(pinned_chat=True)
-                elif action in ("verify", "verify-base"):
-                    bundle.verify_installed(pinned=action == "verify-base")
-                elif action == "rollback":
-                    bundle.rollback()
-                else:
-                    bundle.remove()
-                if action in ("install", "install-chat"):
-                    progress("Проверяем установленные файлы…")
-                    bundle.verify_installed(pinned=action == "install-chat")
-                event = Update(
-                    "zapret",
-                    "component-ok",
-                    {
-                        "install": "Движок готов. Укажите сайты и нажмите «Запустить Zapret».",
-                        "install-chat": "База 2.0.0 готова. Можно запускать профиль.",
-                        "verify-base": "Файлы базы совпадают с выпуском Flowseal 2.0.0.",
-                        "verify": "Проверка завершена. Файлы совпадают с комплектом FLURUX.",
-                        "rollback": "Предыдущий пакет восстановлен.",
-                        "remove": "Движок удалён. Списки сайтов сохранены.",
-                        "remove-chat": "Отдельная база Flowseal 2.0.0 удалена.",
-                    }[action],
-                )
+                with record(action, simple, history.session, VERSION, history.publish) as operation:
+                    if source is None and action in ("install", "install-chat"):
+                        mark(Stage.DOWNLOAD)
+                    if action == "install-chat":
+                        pinned = source or feed.download(
+                            self.cache, feed.PINNED, self.cancel, progress
+                        )
+                        bundle.install(pinned, self.cancel, progress, pinned_chat=True)
+                    elif action == "install":
+                        local = source or feed.cached(self.cache)
+                        if (
+                            not source
+                            and local
+                            and self.installed
+                            and feed.version(local.stem.removeprefix("zapret-discord-youtube-"))
+                            < feed.version(self.installed)
+                        ):
+                            local = None
+                        if local is None:
+                            local = feed.download(self.cache, feed.release(), self.cancel, progress)
+                        bundle.install(local, self.cancel, progress)
+                    elif action == "remove-chat":
+                        bundle.remove(pinned_chat=True)
+                    elif action in ("verify", "verify-base"):
+                        bundle.verify_installed(pinned=action == "verify-base")
+                    elif action == "rollback":
+                        bundle.rollback()
+                    else:
+                        bundle.remove()
+                    if action in ("install", "install-chat"):
+                        progress("Проверяем установленные файлы…")
+                        bundle.verify_installed(pinned=action == "install-chat")
+                    event = Update(
+                        "zapret",
+                        "component-ok",
+                        {
+                            "install": "Движок готов. Укажите сайты и нажмите «Запустить Zapret».",
+                            "install-chat": "База 2.0.0 готова. Можно запускать профиль.",
+                            "verify-base": "Файлы базы совпадают с выпуском Flowseal 2.0.0.",
+                            "verify": "Проверка завершена. Файлы совпадают с комплектом FLURUX.",
+                            "rollback": "Предыдущий пакет восстановлен.",
+                            "remove": "Движок удалён. Списки сайтов сохранены.",
+                            "remove-chat": "Отдельная база Flowseal 2.0.0 удалена.",
+                        }[action],
+                    )
             except (
                 OSError,
                 ValueError,
@@ -866,7 +878,9 @@ class ZapretPanel(ttk.Frame):
                     and not isinstance(exc, bundle.MaintenanceError)
                     else str(exc)
                 )
-                event = Update("zapret", "component-error", note)
+                if operation:
+                    note += f" · Отчёт {operation[:8].upper()}"
+                event = Update("zapret", "component-error", note, operation=operation)
             self.app.events.put(event)
 
         threading.Thread(target=worker, daemon=True).start()

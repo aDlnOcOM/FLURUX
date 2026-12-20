@@ -577,6 +577,9 @@ def start_route(
         raise ValueError(
             "Для системного VPN запустите установленный Start-Admin.cmd от администратора."
         )
+    from route_manager import route_trace
+    from route_manager.component_status import Stage
+
     if dns_adapter is not None:
         if p["kind"] != "dns_catalog" or p["system_tun"] or background or exits:
             raise ValueError("Выберите отдельный профиль из базы DNS.")
@@ -679,6 +682,7 @@ def start_route(
                 if guardian and wait_handle(guardian):
                     raise ValueError("Помощник сетевой блокировки остановился. Туннель закрыт.")
                 if proc.poll() is not None:
+                    route_trace.process_exit(proc.returncode)
                     raise ValueError(
                         f"Движок {engine_name(p['kind'])} завершился с кодом {proc.returncode}. Проверьте реквизиты и версию."
                     )
@@ -720,6 +724,7 @@ def start_route(
                         next_check = monotonic() + 2
                     elif not exits:
                         notify(desc + " · процесс запущен")
+                    route_trace.step(Stage.READY, ready=True)
                     if ready:
                         ready()
                     reported = True

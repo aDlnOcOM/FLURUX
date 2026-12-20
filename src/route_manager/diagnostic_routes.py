@@ -281,6 +281,11 @@ def basic_session(
                 if tor_stage:
                     raise TimeoutError(f"Tor не готов за 65 с. Последний этап · {tor_stage}.")
                 raise TimeoutError("Движок не сообщил о готовности.")
+        from route_manager import route_trace
+        from route_manager.component_status import Stage
+
+        route_trace.step(Stage.READY, ready=True)
+        route_trace.step(Stage.CHECK)
         yield alive
     finally:
         session.stop.set()

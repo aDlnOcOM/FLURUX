@@ -10,6 +10,8 @@ from pathlib import Path
 from queue import SimpleQueue
 from time import monotonic
 
+from route_manager import route_trace
+from route_manager.component_status import Stage
 from route_manager.config import (
     TRANSPORTS,
     TorConfig,
@@ -19,6 +21,7 @@ from route_manager.config import (
 from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory
 from route_manager.flurux_runtime import run_adaptive
+from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.recovery import RecoveryControl
@@ -110,6 +113,7 @@ class Update:
     message: str
     ready: bool = False
     measurement: EngineReading | None = None
+    operation: str = ""
 
     @classmethod
     def performance(cls, reading: EngineReading) -> "Update":
@@ -156,25 +160,57 @@ class Session:
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
         self.exits: TorExits | None = None
+        self.history: IncidentHistory | None = None
+        self.simple = False
+        self.traces: dict[str, route_trace.Attempt] = {}
 
     def start(self, zapret: ZapretConfig | None, tor: TorConfig | None, cascade: bool) -> None:
         """Start the configured engines and choose whether Tor waits for zapret2."""
         if zapret:
+            self.traces["zapret"] = route_trace.Attempt(
+                self.history,
+                "flurux" if zapret.adaptive else "zapret",
+                "live",
+                simple=self.simple,
+                family=zapret.ip_family,
+            )
             threading.Thread(
                 target=self._run, args=("zapret", lambda: self._zapret(zapret)), daemon=True
             ).start()
         if tor:
+            self.traces["tor"] = route_trace.Attempt(
+                self.history,
+                "cascade" if cascade else "tor",
+                "live",
+                simple=self.simple,
+                transport=tor.transport,
+                timeout=90,
+            )
             threading.Thread(
                 target=self._run, args=("tor", lambda: self._tor(tor, cascade)), daemon=True
             ).start()
 
     def emit(self, engine: str, kind: str, message: str, *, ready: bool = False) -> None:
         """Queue an update for the window."""
-        self.events.put(Update(engine, kind, message, ready))
+        if ready and kind == "status":
+            route_trace.step(Stage.READY, ready=True)
+        if kind == "selection":
+            route_trace.step(Stage.CHECK)
+        attempt = self.traces.get(engine)
+        operation = (
+            attempt.item.operation
+            if attempt and attempt.item and attempt.item.result == "failed"
+            else ""
+        )
+        self.events.put(Update(engine, kind, message, ready, operation=operation))
 
     def _run(self, engine: str, action: Callable[[], None]) -> None:
         try:
-            action()
+            if attempt := self.traces.get(engine):
+                with attempt.watch(self.stop):
+                    action()
+            else:
+                action()
             self.emit(engine, "status", "Остановлен")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             message = str(exc)
@@ -267,9 +303,9 @@ class Session:
             self.emit("zapret", "status", "Работает", ready=True)
             while not self.stop.wait(0.15):
                 if wait_handle(worker):
-                    raise OSError(
-                        f"Помощник zapret2 завершился с кодом {process_exit_code(worker)}."
-                    )
+                    code = process_exit_code(worker)
+                    route_trace.process_exit(code)
+                    raise OSError(f"Помощник zapret2 завершился с кодом {code}.")
 
     def _tor(self, config: TorConfig, cascade: bool) -> None:
         if cascade:
@@ -326,6 +362,7 @@ class Session:
             self.emit("tor", "status", "0 % · Запуск")
             self.emit("tor", "log", f"Транспорт · {TRANSPORTS[config.transport]}")
             with managed_process(args, cwd, log_file) as process:
+                route_trace.step(Stage.BOOTSTRAP)
                 progress = TorProgress(monotonic())
                 while not self.stop.wait(0.15):
                     if cascade and self.zapret_finished.is_set():
@@ -338,6 +375,7 @@ class Session:
                     for line in tail.read(final=code is not None):
                         self.emit("tor", "log", URL_LOG.sub("[URL скрыт]", line))
                         if code is None and progress.advance(line, monotonic()):
+                            route_trace.step(Stage.BOOTSTRAP, bootstrap=progress.percent)
                             if progress.percent == 100:
                                 if exits and not exits.current:
                                     choose(exits.region)
@@ -347,6 +385,7 @@ class Session:
                             else:
                                 self.emit("tor", "status", progress.label())
                     if code is not None:
+                        route_trace.process_exit(code)
                         raise OSError(f"Tor завершился с кодом {code}. Подробности в журнале.")
                     if warning := progress.delay(monotonic(), config.transport):
                         self.emit("tor", "status", warning)
@@ -413,11 +452,14 @@ def check_route(
                 process.kill()
                 process.communicate()
         if process.returncode:
+            route_trace.process_exit(process.returncode)
             raise OSError(stderr.strip() or str(process.returncode))
     if tor_check:
         status = json.loads(stdout)
         if not isinstance(status, dict) or status.get("IsTor") is not True:
             raise ValueError("Tor Project не подтвердил выход через Tor.")
+        route_trace.checked(200)
         return f"Tor подтверждён · IP {status.get('IP', 'не указан')}"
     code, duration = stdout.strip().splitlines()
+    route_trace.checked(int(code))
     return f"HTTP {code} · {float(duration):.2f} с"
