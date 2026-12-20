@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Flurux.Desktop/Flurux.Desktop.csproj" />
+  <Project Path="tests/Flurux.Integration/Flurux.Integration.csproj" />
+</Solution>
