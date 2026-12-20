@@ -57,7 +57,7 @@ try {
     Assert-M1Build 'Preview installer'
     if ($TestInstaller) {
         & .\.venv\Scripts\python.exe -B .\packaging\m1\check_setup.py
-        Assert-M1Build 'Isolated MSI lifecycle'
+        Assert-M1Build 'Setup dialog and isolated MSI lifecycle'
     }
 } finally {
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $previousBundle

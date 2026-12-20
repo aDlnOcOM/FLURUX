@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 from msilib import schema, sequence
 from pathlib import Path
@@ -103,6 +104,75 @@ def package(target: Path, fixture: Path | None = None) -> uuid.UUID:
     return product
 
 
+def check_manifest(stage: Path) -> None:
+    """Require the executable itself to select Common Controls 6 before loading imports."""
+    subprocess.run(
+        ["mt.exe", "-nologo", "-inputresource:preview.exe;#1", "-out:embedded.xml"],
+        cwd=stage,
+        check=True,
+    )
+    manifest = ET.parse(stage / "embedded.xml")
+    if not any(
+        item.get("name") == "Microsoft.Windows.Common-Controls"
+        and item.get("version") == "6.0.0.0"
+        and item.get("publicKeyToken") == "6595b64144ccf1df"
+        and item.get("processorArchitecture") in ("*", "amd64")
+        for item in manifest.findall(".//{*}dependentAssembly/{*}assemblyIdentity")
+    ):
+        raise ValueError("Setup requires Common Controls 6 for TaskDialogIndirect")
+    level = manifest.find(".//{*}requestedExecutionLevel")
+    if level is None or level.get("level") != "asInvoker" or level.get("uiAccess") != "false":
+        raise ValueError("Setup must run with the current user's rights")
+
+
+def compile_setup(stage: Path) -> Path:
+    """Wrap the prepared preview.msi and check the final executable."""
+    msi = stage / "preview.msi"
+    (stage / "product.h").write_text(
+        f'constexpr wchar_t product[] = L"{guid(PRODUCT)}";\n', encoding="ascii"
+    )
+    (stage / "preview.rc").write_text('201 RCDATA "preview.msi"\n', encoding="ascii")
+    subprocess.run(["rc.exe", "/nologo", "preview.rc"], cwd=stage, check=True)
+    subprocess.run(
+        [
+            "cl.exe",
+            "/nologo",
+            "/std:c++20",
+            "/utf-8",
+            "/W4",
+            "/O2",
+            "/MT",
+            "/EHsc",
+            "/DUNICODE",
+            "/D_UNICODE",
+            "/guard:cf",
+            "/I.",
+            str(SOURCE / "setup.cpp"),
+            "preview.res",
+            "/Fe:preview.exe",
+            "/link",
+            "/Brepro",
+            "/MANIFEST:EMBED,ID=1",
+            "/MANIFESTUAC:level='asInvoker' uiAccess='false'",
+            "/SUBSYSTEM:WINDOWS",
+            "/DYNAMICBASE",
+            "/NXCOMPAT",
+            "/DEPENDENTLOADFLAG:0x800",
+            "msi.lib",
+            "ole32.lib",
+            "comctl32.lib",
+            "user32.lib",
+        ],
+        cwd=stage,
+        check=True,
+    )
+    check_manifest(stage)
+    check_paths(stage / "preview.exe")
+    if msi.read_bytes() not in (stage / "preview.exe").read_bytes():
+        raise ValueError("Embedded MSI differs from the verified build")
+    return stage / "preview.exe"
+
+
 def build() -> None:
     """Compile a self-contained bootstrapper and prepare the portable archive."""
     for name in NAMES:
@@ -111,52 +181,13 @@ def build() -> None:
     archive = OUTPUT / f"{BASE}-Portable-x64.zip"
     with tempfile.TemporaryDirectory(dir=OUTPUT) as tmp:
         stage = Path(tmp)
-        msi = stage / "preview.msi"
-        package(msi)
-        (stage / "product.h").write_text(
-            f'constexpr wchar_t product[] = L"{guid(PRODUCT)}";\n', encoding="ascii"
-        )
-        (stage / "preview.rc").write_text('201 RCDATA "preview.msi"\n', encoding="ascii")
-        subprocess.run(["rc.exe", "/nologo", "preview.rc"], cwd=stage, check=True)
-        subprocess.run(
-            [
-                "cl.exe",
-                "/nologo",
-                "/std:c++20",
-                "/utf-8",
-                "/W4",
-                "/O2",
-                "/MT",
-                "/EHsc",
-                "/DUNICODE",
-                "/D_UNICODE",
-                "/guard:cf",
-                "/I.",
-                str(SOURCE / "setup.cpp"),
-                "preview.res",
-                "/Fe:preview.exe",
-                "/link",
-                "/Brepro",
-                "/SUBSYSTEM:WINDOWS",
-                "/DYNAMICBASE",
-                "/NXCOMPAT",
-                "/DEPENDENTLOADFLAG:0x800",
-                "msi.lib",
-                "ole32.lib",
-                "comctl32.lib",
-                "user32.lib",
-            ],
-            cwd=stage,
-            check=True,
-        )
-        check_paths(stage / "preview.exe")
-        if msi.read_bytes() not in (stage / "preview.exe").read_bytes():
-            raise ValueError("Embedded MSI differs from the verified build")
+        package(stage / "preview.msi")
+        launcher = compile_setup(stage)
         # The temporary build directory has a private ACL. Inherit the destination
         # permissions before publishing so a later build can replace this file.
         staged = OUTPUT / (uuid.uuid4().hex + ".tmp")
         try:
-            shutil.copyfile(stage / "preview.exe", staged)
+            shutil.copyfile(launcher, staged)
             staged.replace(exe)
         finally:
             staged.unlink(missing_ok=True)

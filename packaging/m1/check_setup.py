@@ -6,9 +6,83 @@ import logging
 import os
 import subprocess
 import tempfile
+import time
+from ctypes import wintypes
 from pathlib import Path
 
-from package import NAMES, OUTPUT, PRODUCT, TITLE, guid, package
+from package import BASE, NAMES, OUTPUT, PRODUCT, TITLE, guid, package
+
+
+def check_launcher(exe: Path) -> None:
+    """Open the real setup dialog and cancel it before any MSI operation."""
+    ui = ct.WinDLL("user32")
+    kernel = ct.WinDLL("kernel32")
+    callback = ct.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    ui.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    ui.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ct.POINTER(wintypes.DWORD)]
+    ui.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ct.c_int]
+    ui.EnumChildWindows.argtypes = [wintypes.HWND, callback, wintypes.LPARAM]
+    ui.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ct.c_int]
+    ui.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    settings = subprocess.STARTUPINFO()
+    settings.dwFlags = subprocess.STARTF_USESHOWWINDOW
+    settings.wShowWindow = subprocess.SW_HIDE
+    # Make loader failures visible to the test without a blocking error box.
+    mode = kernel.SetErrorMode(0x8003)
+    try:
+        process = subprocess.Popen(
+            [exe], startupinfo=settings, creationflags=subprocess.CREATE_NO_WINDOW
+        )
+    finally:
+        kernel.SetErrorMode(mode)
+    cancelled = False
+    buttons: set[str] = set()
+
+    @callback
+    def read_button(hwnd: int, _: int) -> bool:
+        text = ct.create_unicode_buffer(128)
+        ui.GetClassNameW(hwnd, text, len(text))
+        if text.value == "Button":
+            ui.GetWindowTextW(hwnd, text, len(text))
+            buttons.add(text.value.replace("&", ""))
+        return True
+
+    @callback
+    def close_setup(hwnd: int, _: int) -> bool:
+        nonlocal cancelled
+        owner = wintypes.DWORD()
+        ui.GetWindowThreadProcessId(hwnd, ct.byref(owner))
+        if owner.value != process.pid:
+            return True
+        title = ct.create_unicode_buffer(128)
+        ui.GetWindowTextW(hwnd, title, len(title))
+        if title.value != TITLE:
+            return True
+        # TaskDialog can nest its buttons in DirectUI controls with no dialog IDs.
+        buttons.clear()
+        ui.EnumChildWindows(hwnd, read_button, 0)
+        if len(buttons) >= 2 and buttons.intersection({"Установить", "Восстановить"}):
+            cancelled = bool(ui.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE
+        return not cancelled
+
+    try:
+        deadline = time.monotonic() + 15
+        while not cancelled and process.poll() is None and time.monotonic() < deadline:
+            ui.EnumWindows(close_setup, 0)
+            time.sleep(0.05)
+        if not cancelled:
+            status = process.poll()
+            reason = "timeout" if status is None else f"exit 0x{status:08X}"
+            raise RuntimeError(f"Setup dialog did not open ({reason})")
+        if process.wait(timeout=5) != 1602:  # ERROR_INSTALL_USEREXIT
+            raise RuntimeError(f"Unexpected setup result: {process.returncode}")
+        logging.info(
+            "Setup dialog opened with %d buttons and exited on cancel (1602).", len(buttons)
+        )
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
 
 
 def digest(path: Path) -> bytes:
@@ -87,5 +161,6 @@ def verify(root: Path) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
+    check_launcher(OUTPUT / f"{BASE}-Setup-x64.exe")
     with tempfile.TemporaryDirectory(prefix="FLURUX стенд ", dir=OUTPUT) as temp:
         verify(Path(temp).resolve())
