@@ -26,6 +26,16 @@ def guid(value: uuid.UUID) -> str:
     return "{" + str(value).upper() + "}"
 
 
+def check_paths(path: Path) -> None:
+    """Reject build machine profile and checkout paths in release executables."""
+    data = path.read_bytes().lower()
+    for folder in (Path.home(), ROOT):
+        for value in (str(folder), folder.as_posix()):
+            for codec in ("utf-8", "utf-16-le"):
+                if value.encode(codec).lower() in data:
+                    raise ValueError(f"Local build path found in {path.name}")
+
+
 def package(target: Path, fixture: Path | None = None) -> uuid.UUID:
     """Create per-user MSI, redirecting both folders for isolated test builds."""
     if not msilib.AMD64:
@@ -95,6 +105,8 @@ def package(target: Path, fixture: Path | None = None) -> uuid.UUID:
 
 def build() -> None:
     """Compile a self-contained bootstrapper and prepare the portable archive."""
+    for name in NAMES:
+        check_paths(OUTPUT / "portable" / name)
     exe = OUTPUT / f"{BASE}-Setup-x64.exe"
     archive = OUTPUT / f"{BASE}-Portable-x64.zip"
     with tempfile.TemporaryDirectory(dir=OUTPUT) as tmp:
@@ -137,6 +149,7 @@ def build() -> None:
             cwd=stage,
             check=True,
         )
+        check_paths(stage / "preview.exe")
         if msi.read_bytes() not in (stage / "preview.exe").read_bytes():
             raise ValueError("Embedded MSI differs from the verified build")
         # The temporary build directory has a private ACL. Inherit the destination

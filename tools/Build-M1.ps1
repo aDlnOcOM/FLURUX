@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $repo 'artifacts\m1'
 $previousBundle = $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR
+$previousRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 
 function Assert-M1Build([string]$Phase) {
     if ($LASTEXITCODE -ne 0) { throw "$Phase failed ($LASTEXITCODE)" }
@@ -18,8 +19,21 @@ try {
     Assert-M1Build 'Rust tests'
     cargo clippy --locked --all-targets -- -D warnings
     Assert-M1Build 'Clippy'
-    cargo build --locked --release
-    Assert-M1Build 'Core'
+    # Cargo can include the local registry path in serde_json panic locations.
+    # The encoded form keeps paths with spaces intact.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $flags = @()
+    if ($previousRustFlags) { $flags += $previousRustFlags }
+    elseif ($env:RUSTFLAGS) { $flags += ($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) }
+    $flags += "--remap-path-prefix=$([IO.Path]::GetFullPath($cargoHome))=/cargo"
+    $flags += "--remap-path-prefix=$([IO.Path]::GetFullPath($repo))=/flurux"
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    try {
+        cargo build --locked --release
+        Assert-M1Build 'Core'
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousRustFlags
+    }
     $core = Join-Path $repo 'core\target\release\flurux-core.exe'
 
     Set-Location -LiteralPath (Join-Path $repo 'desktop')
