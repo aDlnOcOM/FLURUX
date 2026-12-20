@@ -15,6 +15,7 @@ static const wchar_t* product=L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}";
 #include "setup_ui.h"
 #include "setup_inventory.h"
 #include "maintenance.h"
+#include "diagnostic_report.h"
 
 struct File {
     HANDLE value=INVALID_HANDLE_VALUE;
@@ -33,8 +34,10 @@ struct Package {
     void save(const fs::path& dest) const {
         File file{CreateFileW(dest.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr)};
         DWORD written=0;
-        if(file.value==INVALID_HANDLE_VALUE || !WriteFile(file.value,bytes,length,&written,nullptr)
-           || written!=length || !FlushFileBuffers(file.value))throw std::runtime_error("write");
+        if(file.value==INVALID_HANDLE_VALUE || !WriteFile(file.value,bytes,length,&written,nullptr))
+            throw std::system_error(GetLastError(),std::system_category());
+        if(written!=length) throw std::system_error(ERROR_WRITE_FAULT,std::system_category());
+        if(!FlushFileBuffers(file.value))throw std::system_error(GetLastError(),std::system_category());
     }
     void verify(HANDLE file) const {
         LARGE_INTEGER actual{};
@@ -56,7 +59,7 @@ struct Staging {
         if(!size || size>=ARRAYSIZE(temp) || FAILED(CoCreateGuid(&id)) ||
            !StringFromGUID2(id,name,ARRAYSIZE(name)))throw std::runtime_error("staging");
         folder=fs::path(temp)/(std::wstring(L"FLURUX-")+name);
-        if(!CreateDirectoryW(folder.c_str(),nullptr))throw std::runtime_error("staging");
+        if(!CreateDirectoryW(folder.c_str(),nullptr))throw std::system_error(GetLastError(),std::system_category());
         msi=folder/L"FLURUX-Desktop-x64.msi";
     }
     ~Staging(){DeleteFileW(msi.c_str());RemoveDirectoryW(folder.c_str());}
@@ -83,7 +86,7 @@ static void refresh_shortcuts(bool removed) {
     }
 }
 
-static bool shortcuts_ready(const fs::path& folder) {
+static bool shortcuts_ready(const fs::path& folder, bool reportOnly=false) {
     const auto expected=folder/L"FLURUX.exe";
     for (const auto* id : {&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop}) {
         Microsoft::WRL::ComPtr<IShellLinkW> link;
@@ -92,6 +95,7 @@ static bool shortcuts_ready(const fs::path& folder) {
         if (FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(link.GetAddressOf()))) ||
             FAILED(link.As(&file)) || FAILED(file->Load((known_folder(*id)/L"FLURUX.lnk").c_str(),STGM_READ)) ||
             FAILED(link->GetPath(path,ARRAYSIZE(path),nullptr,SLGP_RAWPATH))) return false;
+        if (reportOnly && _wcsicmp(expected.c_str(),path)) return false;
         std::error_code error;
         if(!fs::equivalent(expected,fs::path(path),error) || error)return false;
     }
@@ -129,7 +133,7 @@ static bool registered() {
     auto rc = MsiGetProductInfoExW(product, nullptr, MSIINSTALLCONTEXT_MACHINE,
                                      INSTALLPROPERTY_VERSIONSTRING, version, &length);
     if (rc == ERROR_UNKNOWN_PRODUCT) return false;
-    if (rc != ERROR_SUCCESS) throw std::runtime_error("registration");
+    if (rc != ERROR_SUCCESS) throw std::system_error(rc,std::system_category());
     return true;
 }
 
@@ -155,11 +159,42 @@ static bool matches_install(const fs::path& folder) {
         !check_files(folder).different && shortcuts_ready(folder);
 }
 
+// Read-only and independent of the installed Python runtime and its configuration.
+static void setup_diagnostics(HWND owner) {
+    std::wstring text=L"FLURUX · Проверка без изменения установки\r\n";
+    try {
+        if (registered()) {
+            text+=L"Регистрация MSI найдена.\r\n";
+            const auto folder=registered_folder();
+            auto files=check_files(folder);
+            text+=L"Сравнение с этим установщиком · файлов "+std::to_wstring(files.checked)+
+                L" · отличий "+std::to_wstring(files.different)+L".\r\n";
+            if(files.different)text+=L"У другой версии состав файлов может отличаться.\r\n";
+            text+=shortcuts_ready(folder,true) ? L"Оба ярлыка проверены.\r\n" : L"Не удалось подтвердить оба ярлыка.\r\n";
+        } else text+=L"Регистрация MSI не найдена. Наличие оставшихся файлов не проверялось.\r\n";
+    } catch (const std::system_error& e) {
+        text+=L"Проверка установки недоступна · код "+std::to_wstring(e.code().value())+L".\r\n";
+    } catch (...) {
+        text+=L"Не удалось проверить установку полностью.\r\n";
+    }
+    text+=diagnostic::previous();
+    diagnostic::show(owner,text);
+}
+
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
+    using namespace diagnostic;
+    Trace trace(slots[0]);
     try{
-        Package package;
         int argc=0;auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
         if(!args)return ERROR_INVALID_PARAMETER;
+        if(argc==2 && std::wstring(args[1])==L"/diagnostics"){
+            LocalFree(args);
+            const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+            setup_diagnostics(nullptr);
+            if(SUCCEEDED(com))CoUninitialize();
+            return 0;
+        }
+        Package package;
         if(argc==3 && std::wstring(args[1])==L"/extract"){
             fs::path output(args[2]);LocalFree(args);package.save(output);return 0;
         }
@@ -170,9 +205,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         wchar_t version[64]{}; DWORD capacity=ARRAYSIZE(version);
         UINT query=MsiGetProductInfoExW(product,nullptr,MSIINSTALLCONTEXT_MACHINE,
                                        INSTALLPROPERTY_VERSIONSTRING,version,&capacity);
-        if(query!=ERROR_SUCCESS && query!=ERROR_UNKNOWN_PRODUCT) throw std::runtime_error("product");
+        if(query!=ERROR_SUCCESS && query!=ERROR_UNKNOWN_PRODUCT) {
+            setup_diagnostics(nullptr);
+            return query;
+        }
         const bool installed=query==ERROR_SUCCESS;
         SetupChoice choice{registered_folder(),version,false,false,{}};
+        choice.diagnostics=setup_diagnostics;
         if(installed){
             constexpr std::array<unsigned,3> current{FLURUX_VERSION_PARTS};
             std::array<unsigned,3> found{};
@@ -189,42 +228,58 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(action==-1)throw std::runtime_error("dialog");
         if(action!=IDOK && action!=IDC_REMOVE)return ERROR_INSTALL_USEREXIT;
         const bool remove=action==IDC_REMOVE;
+        trace.action(remove ? (installed ? Action::Remove : Action::Cleanup) :
+            !installed ? Action::Install : choice.older ? Action::Update : Action::Repair);
+        trace.note(Step::Prepare);
         MsiSetInternalUI(INSTALLUILEVEL_BASIC,nullptr);
         if (remove && !installed && !known_flurux_desktop(choice.folder)) {
             const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";
             if (_wcsicmp(choice.folder.c_str(), system.c_str()) || !leftovers(system)) {
                 MessageBoxW(nullptr, L"В этой папке не найдено остатков установки FLURUX. "
                     L"Проверьте путь к прежней версии.", L"FLURUX", MB_OK | MB_ICONINFORMATION);
-                return ERROR_UNKNOWN_PRODUCT;
+                return trace.result(Step::Result,Kind::Check,ERROR_UNKNOWN_PRODUCT);
             }
         }
+        trace.note(Step::Prepare,Kind::Check);
+        trace.note(Step::Payload);
         Staging temp;
         // Pin the staging directory as well as the payload while MSI opens its source by name.
         File directory{CreateFileW(temp.folder.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
                                    nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
         BY_HANDLE_FILE_INFORMATION info{};
-        if(directory.value==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(directory.value,&info) ||
-           (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("directory");
+        if(directory.value==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(directory.value,&info))
+            throw std::system_error(GetLastError(),std::system_category());
+        if(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("directory");
         package.save(temp.msi);
         // Keep the verified filename locked for reading through Windows Installer.
         File lock{CreateFileW(temp.msi.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                               FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
-        if(lock.value==INVALID_HANDLE_VALUE)throw std::runtime_error("lock");
+        if(lock.value==INVALID_HANDLE_VALUE)throw std::system_error(GetLastError(),std::system_category());
         package.verify(lock.value);
+        trace.note(Step::Payload,Kind::Check);
         const maintenance::Request request{product, temp.msi, choice.folder, installed,
                                            remove, !choice.newer};
         auto present = [&]() { return leftovers(choice.folder); };
         auto verified = [&]() { return matches_install(choice.folder); };
-        auto rc = maintenance::apply(request, registered, present, verified);
+        auto rc = maintenance::apply(request, registered, present, verified,trace);
+        const auto restored=maintenance::check_rollback(trace,request,version,MSIINSTALLCONTEXT_MACHINE);
         if (rc == ERROR_SUCCESS) {
+            trace.note(Step::Shortcuts);
             refresh_shortcuts(remove);
+            trace.note(Step::Shortcuts,Kind::Check);
+            trace.note(Step::FinalCheck);
             if (remove ? (registered() || present()) : !verified()) rc = ERROR_INVALID_DATA;
+            trace.note(Step::FinalCheck,Kind::Check,rc);
         }
+        trace.note(Step::Result,Kind::Internal,rc);
         if (rc == ERROR_SUCCESS) {
             if (remove) MessageBoxW(nullptr,
                 L"FLURUX и ярлыки удалены. Настройки, профили и отдельно загруженные движки сохранены.",
                 L"FLURUX", MB_OK | MB_ICONINFORMATION);
             else open_app(choice.folder);
+        } else if (restored!=ERROR_SUCCESS) {
+            diagnostic::show(nullptr,L"Windows не подтвердила состояние установки после отката.\r\n\r\n"+
+                describe(trace.data,sizeof(trace.data),static_cast<DWORD>(std::time(nullptr))));
         } else if (rc == ERROR_SUCCESS_REBOOT_REQUIRED || rc == ERROR_INSTALL_SUSPEND) {
             MessageBoxW(nullptr,L"Перезагрузите Windows и повторно откройте установщик для проверки.",
                         L"FLURUX",MB_OK | MB_ICONINFORMATION);
@@ -234,12 +289,17 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
                 msg = L"Windows не подтвердила состав файлов, ярлыки или регистрацию FLURUX. "
                     L"Закройте приложение и запустите этот установщик повторно. "
                     L"Если Windows потеряла запись, укажите прежнюю папку программы.";
-            MessageBoxW(nullptr,msg.c_str(),L"FLURUX",MB_ICONERROR);
+            diagnostic::show(nullptr,msg+L"\r\n\r\n"+describe(trace.data,sizeof(trace.data),static_cast<DWORD>(std::time(nullptr))));
         }
         return rc;
+    }catch(const std::system_error& error){
+        if (trace.data.action) trace.note(Step::Result,Kind::Windows,static_cast<DWORD>(error.code().value()));
     }catch(...){
-        MessageBoxW(nullptr,L"Не удалось подготовить установочные файлы. Проверьте свободное место и повторите запуск.",
-                    L"FLURUX",MB_ICONERROR);
-        return ERROR_INSTALL_FAILURE;
+        if (trace.data.action) trace.note(Step::Result,Kind::Internal,ERROR_INSTALL_FAILURE);
     }
+    if (trace.data.action)
+        diagnostic::show(nullptr,L"Операция прервана.\r\n"+describe(trace.data,sizeof(trace.data),static_cast<DWORD>(std::time(nullptr))));
+    else
+        MessageBoxW(nullptr,L"Не удалось подготовить установщик. Для проверки запустите его с параметром /diagnostics.",L"FLURUX",MB_ICONERROR);
+    return ERROR_INSTALL_FAILURE;
 }

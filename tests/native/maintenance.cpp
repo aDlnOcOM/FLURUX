@@ -47,7 +47,15 @@ int wmain(int argc, wchar_t** argv) {
     };
     if (registered() != (std::wstring(argv[8]) == L"registered")) return 6;
     maintenance::Request request{code.c_str(), msi, app, registered(), op == L"remove", true};
-    const auto rc = maintenance::apply(request, registered, present, verify);
+    wchar_t version[64]{};
+    DWORD size=ARRAYSIZE(version);
+    if (request.installed && MsiGetProductInfoExW(request.code,nullptr,MSIINSTALLCONTEXT_USERUNMANAGED,
+            INSTALLPROPERTY_VERSIONSTRING,version,&size)!=ERROR_SUCCESS) return 7;
+    diagnostic::Trace trace;
+    trace.action(request.remove ? diagnostic::Action::Remove : diagnostic::Action::Update);
+    const auto rc = maintenance::apply(request, registered, present, verify,trace);
+    const auto restored=maintenance::check_rollback(trace,request,version,MSIINSTALLCONTEXT_USERUNMANAGED);
+    std::printf("Post-rollback registration check %u\n",restored);
     std::printf("MSI returned %u, registered %d\n", rc, int(registered()));
     FreeLibrary(module);
     return static_cast<int>(rc);

@@ -3,6 +3,8 @@
 import tkinter as tk
 from tkinter import ttk
 
+from route_manager import VERSION as VERSION
+
 BG = "#101112"
 PANEL = "#1b1c1e"
 HERO = "#161718"
@@ -17,7 +19,6 @@ DANGER = "#ffc0ad"
 INK = "#17150f"
 MONO = "Consolas"
 DISPLAY = "Bahnschrift"
-VERSION = "0.8.1"
 
 
 def apply_style(root: tk.Tk) -> None:

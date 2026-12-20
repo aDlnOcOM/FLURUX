@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "setup_ids.h"
 
-IDD_INSTALL DIALOGEX 0, 0, 302, 144
+IDD_INSTALL DIALOGEX 0, 0, 302, 164
 STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION FLURUX_INSTALL_TITLE
 FONT 9, "Segoe UI"
@@ -13,11 +13,12 @@ BEGIN
     LTEXT "Если Windows уже удалила запись о программе, укажите прежнюю папку для восстановления или очистки.", -1, 12, 76, 277, 25
     PUSHBUTTON "По у&молчанию", IDC_DEFAULT_FOLDER, 12, 104, 90, 15
     PUSHBUTTON "&Удалить остатки…", IDC_REMOVE, 12, 121, 90, 16
+    PUSHBUTTON "&Диагностика…", IDC_DIAGNOSTICS, 12, 140, 90, 16
     DEFPUSHBUTTON "&Установить", IDOK, 146, 119, 76, 18
     PUSHBUTTON "Отмена", IDCANCEL, 227, 119, 63, 18
 END
 
-IDD_MAINTAIN DIALOGEX 0, 0, 315, 138
+IDD_MAINTAIN DIALOGEX 0, 0, 315, 158
 STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION FLURUX_MAINTAIN_TITLE
 FONT 9, "Segoe UI"
@@ -28,4 +29,18 @@ BEGIN
     DEFPUSHBUTTON "&Восстановить", IDOK, 11, 110, 136, 18
     PUSHBUTTON "&Удалить…", IDC_REMOVE, 155, 110, 71, 18
     PUSHBUTTON "Отмена", IDCANCEL, 234, 110, 69, 18
+    PUSHBUTTON "&Диагностика…", IDC_DIAGNOSTICS, 11, 133, 96, 17
+END
+
+IDD_DIAGNOSTICS DIALOGEX 0, 0, 362, 248
+STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "FLURUX · Диагностика"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "&Отчёт об установке и запуске", -1, 10, 8, 340, 12
+    EDITTEXT IDC_REPORT, 10, 22, 342, 178, ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Проверьте текст перед отправкой. FLURUX не отправляет отчёт автоматически.", -1, 10, 204, 342, 16
+    PUSHBUTTON "&Копировать отчёт", IDC_COPY_REPORT, 10, 224, 112, 17
+    PUSHBUTTON "&Журнал MSI · 15 мин", IDC_MSI_LOG, 130, 224, 137, 17
+    DEFPUSHBUTTON "Закрыть", IDOK, 277, 224, 75, 17
 END

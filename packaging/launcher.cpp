@@ -5,6 +5,7 @@
 #include "admin_location.h"
 #include <shellapi.h>
 #include "ordinary_token.h"
+#include "diagnostic_trace.h"
 
 enum class Request { desktop, tab, vpn, maintenance, prepare_base };
 static int launch(Request requestType, const std::wstring& tab);
@@ -34,14 +35,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
 // The protected component helper cannot start the desktop or select a GUI tab.
 static int launch(Request requestType, const std::wstring& tab) {
+    using namespace diagnostic;
+    const bool vpn = requestType==Request::vpn;
+    Trace trace(slots[vpn ? 2 : 1]);
+    if (requestType==Request::desktop || requestType==Request::tab || vpn)
+        trace.action(vpn ? Action::Vpn : Action::Desktop);
     wchar_t module[32768]{};
-    if (!GetModuleFileNameW(nullptr, module, ARRAYSIZE(module))) return 1;
+    if (!GetModuleFileNameW(nullptr, module, ARRAYSIZE(module))) {
+        trace.note(Step::Location,Kind::Windows,GetLastError());
+        return 1;
+    }
+    trace.note(Step::Location,Kind::Check);
     const auto root = std::filesystem::path(module).parent_path();
     const auto runtime = root / L"runtime";
     const bool interactive = requestType==Request::prepare_base;
     const bool package = interactive || requestType==Request::maintenance;
     const bool select_tab = requestType==Request::tab;
-    const bool vpn = requestType==Request::vpn;
     const bool elevated = IsUserAnAdmin() != FALSE;
     // Report the stage as well as the Win32 code to the user interface.
     if (package && !elevated) return 0x10000 | ERROR_ELEVATION_REQUIRED;
@@ -49,6 +58,7 @@ static int launch(Request requestType, const std::wstring& tab) {
     flurux::InstallLock install;
     const bool privileged = vpn || (elevated && !ordinary);
     if (privileged) {
+        trace.note(Step::Trust);
         auto status = flurux::InstallStatus::unsafe_component;
         try {
             status = flurux::admin_tree(package ? root / L"FLURUX.exe" : std::filesystem::path(module), install);
@@ -69,17 +79,21 @@ static int launch(Request requestType, const std::wstring& tab) {
                 reason = L"Не удалось подтвердить защиту файлов FLURUX. Закройте приложение и нажмите «Восстановить» в установщике.";
             }
             // The maintenance caller already reports errors in the Zapret panel.
+            trace.note(Step::Trust,Kind::Windows,code);
             if (!package || interactive) MessageBoxW(nullptr, reason, package ? L"FLURUX · Компоненты" : L"FLURUX · Системный VPN", MB_ICONERROR);
             return code;
         }
+        trace.note(Step::Trust,Kind::Check);
     }
     if (vpn && !elevated) {
+        trace.note(Step::Elevation);
         SHELLEXECUTEINFOW request{sizeof(request)};
         request.fMask=SEE_MASK_NOASYNC;
         request.lpVerb=L"runas"; request.lpFile=module; request.lpParameters=L"/system";
         request.lpDirectory=root.c_str(); request.nShow=SW_SHOWNORMAL;
         if (ShellExecuteExW(&request)) return 0;
         DWORD error=GetLastError();
+        trace.note(Step::Elevation,Kind::Windows,error);
         if (error!=ERROR_CANCELLED)
             MessageBoxW(nullptr,L"Windows не удалось открыть окно системного VPN.",L"FLURUX",MB_ICONERROR);
         return error;
@@ -108,6 +122,7 @@ static int launch(Request requestType, const std::wstring& tab) {
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION child{};
     DWORD error = ERROR_SUCCESS;
+    trace.note(Step::Create);
     if (ordinary) {
         flurux::OwnedHandle token;
         error = flurux::ordinary_token(token);
@@ -117,6 +132,7 @@ static int launch(Request requestType, const std::wstring& tab) {
         error=GetLastError();
     }
     if (error) {
+        trace.note(Step::Create,Kind::Windows,error);
         if (package && !interactive) return 0x20000 | (error & 0xffff);
         std::wstring message = ordinary ? L"Windows не удалось открыть обычное окно этой учётной записи."
                                        : L"Не удалось запустить FLURUX. Проверьте установку.";
@@ -124,11 +140,15 @@ static int launch(Request requestType, const std::wstring& tab) {
         MessageBoxW(nullptr,message.c_str(),L"FLURUX",MB_ICONERROR);
         return error;
     }
+    trace.note(Step::Create,Kind::Windows);
     CloseHandle(child.hThread);
     if(privileged){
         // Keep the directory pinned for later imports as well as interpreter startup.
-        WaitForSingleObject(child.hProcess,INFINITE);
-        if(!GetExitCodeProcess(child.hProcess,&error))error=GetLastError();
+        if(WaitForSingleObject(child.hProcess,INFINITE)!=WAIT_OBJECT_0 ||
+           !GetExitCodeProcess(child.hProcess,&error)) {
+            error=GetLastError();
+            trace.note(Step::ChildExit,Kind::Windows,error);
+        } else trace.note(Step::ChildExit,Kind::Exit,error);
     }
     CloseHandle(child.hProcess);
     if (interactive) {

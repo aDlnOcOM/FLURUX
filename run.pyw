@@ -4,7 +4,7 @@ from pathlib import Path
 
 def main() -> None:
     """Launch the Windows GUI."""
-    if sys.version_info < (3, 12):
+    if sys.version_info < (3, 12):  # noqa: UP036 - manual launch with an older interpreter
         from tkinter import messagebox
 
         messagebox.showerror("FLURUX", "Для запуска нужен Python 3.12 или новее.")
@@ -16,7 +16,6 @@ def main() -> None:
     admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
     if admin:
         import winreg
-        from tkinter import messagebox
 
         access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
         with winreg.OpenKey(
@@ -45,6 +44,10 @@ def main() -> None:
                 or interpreter == installed / "runtime" / "pythonw.exe"
             )
         ):
+            if len(sys.argv) == 3 and sys.argv[1] == "--flowseal":
+                raise SystemExit(5)
+            from tkinter import messagebox
+
             messagebox.showerror(
                 "FLURUX",
                 "Для системного VPN запустите установленный FLURUX от имени администратора.",
@@ -62,14 +65,27 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--flowseal":
         if not admin or not sys.flags.isolated:
             raise SystemExit(5)
-        from route_manager.flowseal_install import maintenance
+        from route_manager.flowseal_install import maintenance_result
 
-        raise SystemExit(maintenance(sys.argv[2]))
+        raise SystemExit(maintenance_result(sys.argv[2]))
 
-    from route_manager.desktop_instance import launch
+    try:
+        from route_manager.startup import capture
 
-    tab = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--tab" else ""
-    launch(root / "data", Path(__file__).resolve(), admin=admin, tab=tab)
+        with capture(admin):
+            from route_manager.desktop_instance import launch
+
+            tab = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--tab" else ""
+            launch(root / "data", Path(__file__).resolve(), admin=admin, tab=tab)
+    except Exception:
+        if Path(sys.executable).name.lower() == "pythonw.exe":
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "Работа FLURUX прервана. Откройте установщик и нажмите «Диагностика».",
+                "FLURUX",
+                0x10,
+            )
+        raise
 
 
 if __name__ == "__main__":

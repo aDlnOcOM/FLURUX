@@ -14,6 +14,7 @@
 namespace fs = std::filesystem;
 static const wchar_t* product = L"{00000000-0000-0000-0000-000000000000}";
 #include "../../packaging/setup_ui.h"
+#include "../../packaging/diagnostic_report.h"
 
 static bool fits(HWND label) {
     wchar_t text[1024]{};
@@ -56,7 +57,12 @@ int wmain(int argc, wchar_t** argv) {
         HWND dlg = CreateDialogParamW(exe, MAKEINTRESOURCEW(mode ? IDD_MAINTAIN : IDD_INSTALL),
             nullptr, setup_dialog, reinterpret_cast<LPARAM>(&choice));
         if (!dlg || IsWindowEnabled(GetDlgItem(dlg, IDOK)) != (mode != 3)) return 8;
-        if (!GetDlgItem(dlg, IDC_REMOVE)) return 13;
+        if (!GetDlgItem(dlg, IDC_REMOVE) || !GetDlgItem(dlg, IDC_DIAGNOSTICS)) return 13;
+        bool invoked = false;
+        choice.diagnostics = [](HWND owner){ SetPropW(owner,L"Checked",GetModuleHandleW(nullptr)); };
+        SendMessageW(dlg,WM_COMMAND,IDC_DIAGNOSTICS,0);
+        invoked = RemovePropW(dlg,L"Checked") != nullptr;
+        if (!invoked || !IsWindow(dlg)) return 14;
         wchar_t text[512]{};
         GetDlgItemTextW(dlg, IDOK, text, ARRAYSIZE(text));
         if (std::wstring(text) != (mode == 0 ? L"&Установить" :
@@ -75,6 +81,27 @@ int wmain(int argc, wchar_t** argv) {
         if (target != text) return 12;
         DestroyWindow(dlg);
     }
+    constexpr wchar_t sample[]=L"FLURUX · Диагностика";
+    diagnostic::Report state(sample);
+    state.read=[](){return std::wstring(L"Test result");};
+    auto dialog=CreateDialogParamW(exe,MAKEINTRESOURCEW(IDD_DIAGNOSTICS),nullptr,
+        diagnostic::dialog,reinterpret_cast<LPARAM>(&state));
+    if (!dialog || !GetDlgItem(dialog,IDC_COPY_REPORT) || !GetDlgItem(dialog,IDOK) ||
+        !GetDlgItem(dialog,IDC_MSI_LOG) || state.pending.valid()) return 15;
+    auto report=GetDlgItem(dialog,IDC_REPORT);
+    wchar_t result[128]{};
+    if (!report || !(GetWindowLongPtrW(report,GWL_STYLE)&ES_READONLY) ||
+        !GetWindowTextW(report,result,ARRAYSIZE(result)) || wcscmp(result,sample)) return 16;
+    if (!fits(GetDlgItem(dialog,IDC_COPY_REPORT)) || !fits(GetDlgItem(dialog,IDOK))) return 17;
+    if (!fits(GetDlgItem(dialog,IDC_MSI_LOG))) return 18;
+    SendMessageW(dialog,WM_COMMAND,IDC_MSI_LOG,0);
+    if (!state.pending.valid() ||
+        state.pending.wait_for(std::chrono::seconds(5))!=std::future_status::ready) return 19;
+    SendMessageW(dialog,WM_TIMER,1,0);
+    wchar_t updated[1024]{};
+    if (!GetWindowTextW(report,updated,ARRAYSIZE(updated)) || !wcsstr(updated,L"Test result") ||
+        !wcsstr(updated,sample) || !IsWindowEnabled(GetDlgItem(dialog,IDC_MSI_LOG))) return 20;
+    DestroyWindow(dialog);
     FreeLibrary(exe);
     std::puts("Setup: paths, error hints, 4 dialog states and text bounds OK.");
     return 0;

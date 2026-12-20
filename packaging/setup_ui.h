@@ -9,6 +9,7 @@ struct SetupChoice {
     bool older = false;
     bool newer = false;
     std::wstring detail;
+    void (*diagnostics)(HWND) = nullptr;
 };
 
 #include "install_folder.h"
@@ -100,6 +101,9 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
         if (msg != WM_COMMAND || !choice) return FALSE;
         switch (LOWORD(wparam)) {
         case IDCANCEL: EndDialog(window, IDCANCEL); return TRUE;
+        case IDC_DIAGNOSTICS:
+            if (choice->diagnostics) choice->diagnostics(window);
+            return TRUE;
         case IDC_BROWSE: browse(window); return TRUE;
         case IDC_DEFAULT_FOLDER:
             if (choice->version.empty()) {
