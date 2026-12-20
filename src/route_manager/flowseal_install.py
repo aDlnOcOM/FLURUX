@@ -18,6 +18,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 
 from route_manager import flowseal as feed
+from route_manager.component_status import Stage, encode_status, mark, observe
 from route_manager.private_files import Attributes, adv, kernel, ptr
 from route_manager.security import guard_path, program_files, protected_path
 
@@ -162,10 +163,13 @@ def _youtube(script: str) -> dict[str, bytes]:
 
 def contents(raw: bytes) -> tuple[str, dict[str, bytes]]:
     """Verify ZIP provenance, then read only recognized data with bounded extraction."""
+    mark(Stage.CONTENTS)
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         tag = feed.zip_tag(archive)
+        mark(Stage.HASH)
         if hashlib.sha256(raw).hexdigest() != feed.expected_hash(tag):
             raise ValueError("Архив не совпадает с официальной контрольной суммой.")
+        mark(Stage.CONTENTS)
         result = {}
         total = 0
         for entry in archive.infolist():
@@ -284,8 +288,11 @@ def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool 
     if old and feed.version(tag) < feed.version(old) and not rollback:
         raise ValueError("Установлена более новая версия Flowseal.")
     try:
+        mark(Stage.STAGE_FILES)
         _write_stage(stage, members)
+        mark(Stage.CHECK_STAGE)
         _verify_stage(stage, pinned=root.name == "flowseal-2.0.0")
+        mark(Stage.ACTIVATE)
         if root.exists():
             root.rename(previous)
         try:
@@ -298,6 +305,7 @@ def activate(root: Path, members: dict[str, bytes], tag: str, *, rollback: bool 
         if stage.exists():
             shutil.rmtree(stage)
     if previous.exists():
+        mark(Stage.BACKUP)
         archive = root.with_name(root.name + ".backup")
         if old and feed.version(old) < feed.version(tag):
             if archive.exists():
@@ -338,28 +346,49 @@ def _received_archive(nonce: str) -> bytes:
         return packet.read(size)
 
 
+def maintenance_result(nonce: str) -> int:
+    """Return a stage in the exit status for the desktop, keeping manual repair compatible."""
+    if nonce == "chat-prepare":
+        return maintenance(nonce)
+    stage = Stage.BEGIN
+
+    def remember(value: Stage) -> None:
+        nonlocal stage
+        stage = value
+
+    with observe(remember):
+        code = maintenance(nonce)
+    return encode_status(stage, code)
+
+
 def maintenance(nonce: str) -> int:
     """Consume an untrusted bounded transfer after isolated MSI launcher validation."""
     interactive = nonce == "chat-prepare"
     pinned = nonce.startswith("chat-")
-    root = folder()
     if pinned:
         nonce = nonce.removeprefix("chat-")
         if not interactive and nonce != "remove" and not NONCE.fullmatch(nonce):
             return 87
-        root = root.with_name("flowseal-2.0.0")
     try:
+        mark(Stage.FOLDER)
+        root = folder()
+        if pinned:
+            root = root.with_name("flowseal-2.0.0")
         protected_path(root.parent)
         if not interactive and nonce not in ("remove", "rollback") and not NONCE.fullmatch(nonce):
             return 87
         if nonce not in ("remove", "rollback"):
             # No archive path crosses the elevation boundary. Standalone repair
             # receives no untrusted inputs, not even a URL or a file name.
+            mark(Stage.RECEIVE)
             raw = feed.pinned_archive() if interactive else _received_archive(nonce)
+            mark(Stage.HASH)
             if pinned and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
                 return 23
             tag, members = contents(raw)
+        mark(Stage.LEASE)
         with _lease(root.parent):
+            mark(Stage.TREE)
             for path in (
                 root,
                 root.with_name(root.name + ".stage"),
@@ -371,6 +400,7 @@ def maintenance(nonce: str) -> int:
                     for item in path.rglob("*"):
                         protected_path(item)
             if nonce == "remove":
+                mark(Stage.REMOVE)
                 for path in (
                     root,
                     root.with_name(root.name + ".previous"),
@@ -380,6 +410,7 @@ def maintenance(nonce: str) -> int:
                     if path.exists():
                         shutil.rmtree(path)
             elif nonce == "rollback":
+                mark(Stage.ROLLBACK)
                 restore_package(root)
             else:
                 activate(root, members, tag)

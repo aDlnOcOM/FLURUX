@@ -102,6 +102,7 @@ class Settings:
     youtube_feedback: str = "on"
     setup_history: str = "{}"
     motion: str = "system"
+    diagnostic_history: str = "on"
 
     def noise_key(self) -> str:
         """Identify the selected route, including the catalogue preset or Flowseal profile."""

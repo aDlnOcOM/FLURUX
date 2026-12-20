@@ -49,10 +49,37 @@ class ReadinessTests(unittest.TestCase):
         with (
             patch.object(readiness, "program_files", return_value=self.root),
             patch.object(readiness, "guard_path") as guard,
+            patch.object(readiness, "_service") as service,
             patch.object(readiness, "prepare_zapret") as engine,
         ):
             result = readiness.report(self.root, self.root, Settings(mode="tor", socks_port="0"))
         self.assertIn("Порт SOCKS5", result)
         self.assertIn("Не найден tor.exe", result)
         guard.assert_not_called()
+        service.assert_not_called()
         engine.assert_not_called()
+
+    def test_service_observations_are_separate_from_route_failures(self) -> None:
+        settings = Settings(mode="zapret", flow_profile="general")
+        with (
+            patch.object(readiness, "program_files", return_value=self.root),
+            patch.object(readiness, "guard_path", side_effect=PermissionError()),
+            patch.object(
+                readiness,
+                "_service",
+                side_effect=[
+                    readiness.Check("Appinfo", "stopped"),
+                    readiness.Check("WinDivert", "denied", 5),
+                ],
+            ) as inspect,
+            patch.object(readiness.zapret_bundle, "verify_installed"),
+            patch.object(readiness, "prepare_zapret"),
+        ):
+            checks = readiness.inspect_route(self.root, self.root, settings)
+        self.assertEqual([c.args[0] for c in inspect.call_args_list], ["Appinfo", "WinDivert"])
+        statuses = {check.kind: check.state for check in checks}
+        self.assertEqual(statuses["helper"], "failed")
+        self.assertEqual(statuses["profile"], "ok")
+        self.assertEqual(statuses["WinDivert"], "denied")
+        self.assertNotIn("port", statuses)
+        self.assertIn("могут запускаться по запросу", readiness.describe(checks, settings))
