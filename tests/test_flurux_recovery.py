@@ -198,6 +198,7 @@ class RecoveryTests(TestCase):
                 self.outcome,
                 memory=self.memory,
                 feedback=video,
+                review=self.reviews.append,
             )
         entries = [item.args[0].strategy for item in self.bench.running.call_args_list]
         self.assertEqual(
@@ -206,6 +207,17 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.read(self.key), "split+disorder")
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertIn("2/2", self.outcome.call_args.args[0])
+        timeline = self.reviews[-1].timeline
+        assert timeline
+        self.assertEqual(
+            [r.phase for r in timeline.steps[-3:]],
+            [
+                "Возврат к прежнему методу",
+                "Из памяти",
+                "Из памяти",
+            ],
+        )
+        self.assertIn("Discord", timeline.summary())
 
     def test_video_preference_never_changes_the_healthy_discord_method_in_paired_recovery(
         self,
@@ -454,9 +466,26 @@ class RecoveryTests(TestCase):
                         stop.set()
 
                 with patch(RUNTIME + "_watch", side_effect=[self.sites, None]):
+                    before = len(self.reviews)
                     run_adaptive(
-                        self.cfg, stop, self.log, Mock(), ready, self.outcome, memory=self.memory
+                        self.cfg,
+                        stop,
+                        self.log,
+                        Mock(),
+                        ready,
+                        self.outcome,
+                        memory=self.memory,
+                        review=self.reviews.append,
                     )
+                first, recovery = self.reviews[before:]
+                assert first.timeline is not None and recovery.timeline is not None
+                self.assertEqual(first.timeline.origin, "Подключение")
+                self.assertEqual(first.timeline.steps[-1].phase, "Из памяти")
+                self.assertEqual(recovery.timeline.origin, "Восстановление")
+                phases = [step.phase for step in recovery.timeline.steps]
+                self.assertNotIn("Из памяти", phases)
+                self.assertIn("Проверка YouTube", phases)
+                self.assertEqual(phases[-1], "Возврат к прежнему методу")
                 self.assertEqual(len(seen), 2)
                 self.assertEqual(seen[0], seen[1])
                 self.assertEqual(self.bench.running.call_count, 4)
@@ -674,6 +703,70 @@ class RecoveryTests(TestCase):
         self.assertFalse(self.memory.path.exists())
         self.assertFalse(self.outcome.call_args.args[1])
         self.assertIn("Discord · HTTP 429", self.reviews[0].skipped)
+        timeline = self.reviews[0].timeline
+        assert timeline
+        self.assertIn("Из памяти", timeline.summary())
+        self.assertIn("HTTP 429", timeline.summary())
+        measured = [
+            p
+            for step in timeline.steps
+            if step.phase != "Поиск адресов"
+            for p in step.probes
+            if p.name == "Discord"
+        ]
+        self.assertEqual(len(measured), 1)
+
+    def test_timeline_keeps_first_failure_and_secondary_address_separate(self) -> None:
+        self.sites.alternate = "2001:db8::22"
+        calls = 0
+
+        def answer(host: str, address: str, *_: object) -> Reply:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return Reply(0, None, "curl 28", "secret", "Согласование TLS")
+            return OK
+
+        self.sample.side_effect = answer
+        self.connect()
+        report = self.reviews[0]
+        timeline = report.timeline
+        assert timeline
+        self.assertEqual(timeline.origin, "Подключение")
+        first = timeline.steps[2]
+        self.assertEqual(first.phase, "Первая проба")
+        self.assertEqual(len(first.probes), 2)
+        self.assertIn("тайм-аут (согласование TLS)", timeline.summary())
+        self.assertNotIn("secret", repr(report))
+        self.assertNotIn("2001:db8", repr(report))
+        self.assertEqual(timeline.steps[3].phase, "Другой адрес")
+        self.assertEqual(timeline.steps[3].probes[0].family, "IPv6")
+        self.assertEqual(timeline.steps[-1].phase, "После запуска")
+        self.assertEqual(report.result, "Все сайты ответили")
+        self.assertEqual(
+            sum(len(s.probes) for s in timeline.steps if s.phase != "Поиск адресов"), calls
+        )
+        self.assertEqual(sum(t.total for c in report.candidates for t in c.tasks), calls - 1)
+
+    def test_timeline_dns_failure_and_cached_route_change(self) -> None:
+        failed = Sites({}, "both", 1, {YT: "Ошибка DNS · private.invalid"})
+        with patch(RUNTIME + "resolve_sites", return_value=failed), self.assertRaises(OSError):
+            self.connect()
+        lookup = self.reviews[0].timeline
+        assert lookup
+        self.assertIn("сбой DNS", lookup.summary())
+        self.assertNotIn("private.invalid", repr(lookup))
+        self.memory.save(self.key, "split")
+        self.sample.side_effect = RouteChanged("private.invalid")
+        with self.assertRaises(RouteChanged):
+            self.connect()
+        timeline = self.reviews[-1].timeline
+        assert timeline
+        self.assertIn("Сеть изменилась", self.reviews[-1].result)
+        self.assertEqual(timeline.steps[-1].interruption, "сеть изменилась")
+        self.assertEqual(timeline.steps[-1].phase, "Из памяти")
+        self.assertNotIn("private.invalid", repr(timeline))
+        self.assertEqual(self.memory.read(self.key), "split")
 
     def test_one_cache_miss_does_not_erase_another_network(self) -> None:
         self.memory.save("d" * 64, "disorder", (b"other",))
@@ -692,6 +785,10 @@ class RecoveryTests(TestCase):
         self.bench.running.assert_called_once()
         self.assertEqual(self.memory.read(self.key), "overlap")
         self.assertEqual(self.reviews[0].result, "Подбор отменён")
+        timeline = self.reviews[0].timeline
+        assert timeline
+        self.assertEqual(timeline.steps[-1].interruption, "отменено")
+        self.assertEqual(timeline.steps[-1].phase, "Из памяти")
         self.assertEqual(self.bindings, [])
 
     def test_rotation_changes_opening_method_and_respects_incumbent(self) -> None:

@@ -14,6 +14,7 @@ from route_manager.flurux_archive import MAX_BYTES, decode, encode, read_report,
 from route_manager.flurux_checks import Measurement, Reading, network_marker
 from route_manager.flurux_review import Candidate, Observation, SelectionReport
 from route_manager.flurux_service_report import ReviewScope
+from route_manager.flurux_timeline import MAX_STEPS, Probe, Recorder, Step, Timeline, timed
 
 
 class ArchiveTests(unittest.TestCase):
@@ -34,6 +35,60 @@ class ArchiveTests(unittest.TestCase):
         self.report = SelectionReport(
             "2026-01-02 12:05:01", "split", "Все сайты ответили", (active, fast, checked), (), True
         )
+
+    def test_elapsed_clock_counts_a_parallel_round_once_and_restarts(self) -> None:
+        values = [0, 10, 110, 130, 150, 170, 90000, 90010]
+        with patch(
+            "route_manager.flurux_timeline.monotonic_ns",
+            side_effect=[v * 1_000_000 for v in values],
+        ):
+            recorder = Recorder("Подключение")
+            with timed(recorder, "Первая проба", "split") as probes:
+                probes.extend([Probe("YouTube", "IPv4", "", 90), Probe("Discord", "IPv6", "", 85)])
+            with self.assertRaises(TimeoutError), timed(recorder, "Повторная проба", "split"):
+                raise TimeoutError("secret.invalid")
+            timeline = recorder.finish()
+            resumed = Recorder("Восстановление").finish()
+        self.assertEqual(timeline.duration_ms, 170)
+        self.assertEqual(timeline.steps[0].duration_ms, 100)
+        self.assertEqual(timeline.steps[1].start_ms, 130)
+        self.assertIn("№2", timeline.summary())
+        self.assertNotIn("secret", repr(timeline))
+        self.assertEqual(resumed.duration_ms, 10)
+        self.assertFalse(resumed.steps)
+
+    def test_timeline_archive_rejects_invalid_order_and_private_fields(self) -> None:
+        first = Step(0, 10, "Поиск адресов", "", "", (Probe("Свой сайт", "IPv4", "", None),))
+        last = Step(11, 19, "Первая проба", "split", "", (Probe("Свой сайт", "IPv4", "", 17),))
+        timeline = Timeline("Подключение", 31, (first, last), False)
+        report = replace(self.report, timeline=timeline)
+        raw = encode(report, "Discord")
+        self.assertEqual(decode(raw), (report, "Discord"))
+        self.assertIn(b"flurux.https-review/3", raw)
+        for key, invalid in (
+            ("start_ms", 9),
+            ("start_ms", True),
+            ("duration_ms", -1),
+            ("duration_ms", 21),
+            ("phase", "private.invalid"),
+            ("interruption", "error details"),
+            ("method", "unknown"),
+            ("ip", "192.0.2.1"),
+            ("probes", [{"private": "secret"}]),
+        ):
+            doc = json.loads(raw)
+            doc["report"]["timeline"]["steps"][1][key] = invalid
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                decode(json.dumps(doc).encode())
+        recorder = Recorder("Восстановление")
+        for _ in range(MAX_STEPS + 3):
+            with timed(recorder, "Первая проба", "split") as probes:
+                probes.append(Probe("YouTube", "IPv4", "тайм-аут", None))
+        clipped = recorder.finish()
+        self.assertTrue(clipped.truncated)
+        self.assertEqual(len(clipped.steps), MAX_STEPS)
+        self.assertIn("показано начало", clipped.summary())
+        self.assertLess(len(encode(replace(report, timeline=clipped), "Discord")), MAX_BYTES)
 
     def test_service_measurements_roundtrip_without_targets_or_route_identity(self) -> None:
         scope = ReviewScope.for_networks((b"private network", b"private network"))

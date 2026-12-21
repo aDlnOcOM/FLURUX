@@ -16,8 +16,9 @@ from route_manager.diagnostics import PAGE_TIMEOUT, HttpTrace, cancelled, http_s
 from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory, selection_key
 from route_manager.flurux_policy import METHODS, MODE, method_label
-from route_manager.flurux_review import SelectionAttempt, SelectionReport
+from route_manager.flurux_review import SelectionAttempt, SelectionReport, probe_result
 from route_manager.flurux_selection import Reply, Trial, WatchPace, site_name, worker_limit
+from route_manager.flurux_timeline import Recorder, RouteChanged, timed
 from route_manager.probe_scope import DNS_TIMEOUT, ProbeCache, covered_address
 from route_manager.recovery import RecoveryControl
 from route_manager.video_feedback import VideoFeedback
@@ -93,10 +94,6 @@ def _probe(url: str, address: str, family: str, stop: threading.Event, timeout: 
 
 class YouTubeUnavailable(OSError):
     """All initial YouTube-only candidates failed at transport level."""
-
-
-class RouteChanged(OSError):
-    """The current round no longer uses the original Windows interfaces."""
 
 
 @dataclass(slots=True)
@@ -177,7 +174,14 @@ class Sites:
         cancelled(stop)
         return reply.retryable
 
-    def compare_address(self, stop: threading.Event, log: Report) -> str:
+    def compare_address(
+        self,
+        stop: threading.Event,
+        log: Report,
+        *,
+        recorder: Recorder | None = None,
+        method: str = "",
+    ) -> str:
         """Check a second permitted YouTube address once without changing the primary score."""
         if not self.alternate or YOUTUBE in self.unavailable:
             return ""
@@ -186,11 +190,13 @@ class Sites:
         address = self.alternate
         index = route_interface(address)
         network = route_network(index)
-        answer = sample(YOUTUBE, address, self.family, stop)
-        cancelled(stop)
-        self.check_routes()
-        if route_interface(address) != index or route_network(index) != network:
-            raise RouteChanged("Сеть изменилась при сравнении адресов YouTube.")
+        with timed(recorder, "Другой адрес", method) as probes:
+            answer = sample(YOUTUBE, address, self.family, stop)
+            cancelled(stop)
+            self.check_routes()
+            if route_interface(address) != index or route_network(index) != network:
+                raise RouteChanged("Сеть изменилась при сравнении адресов YouTube.")
+            probes.append(probe_result(YOUTUBE, address, answer))
         family = "IPv6" if ":" in address else "IPv4"
         log(f"YouTube · второй адрес · {family} · {answer.description}")
         if answer.status == 429:
@@ -248,6 +254,23 @@ def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Site
     )
 
 
+def _round(
+    sites: Sites, stop: threading.Event, recorder: Recorder | None, phase: str, method: str
+) -> dict[str, Reply]:
+    if recorder is None:
+        return sites.measure(stop)
+    # Capture actual requests only. Previous DNS exclusions and HTTP 429 are not new probes.
+    skipped = set(sites.unavailable)
+    with timed(recorder, phase, method) as probes:
+        replies = sites.measure(stop)
+        probes.extend(
+            probe_result(host, sites.addresses.get(host, ""), reply)
+            for host, reply in replies.items()
+            if host not in skipped
+        )
+        return replies
+
+
 def _youtube_trials(
     bench: Benchmark,
     cfg: ZapretConfig,
@@ -264,6 +287,7 @@ def _youtube_trials(
     p = cfg.adaptive
     assert p is not None
     base, _, active = incumbent.partition("+")
+    recorder = attempt.recorder if attempt else None
     if p.discord:
         log(f"Подбор YouTube · метод Discord сохранён · {METHODS[base]}")
     for candidate in candidates:
@@ -277,11 +301,15 @@ def _youtube_trials(
         if attempt:
             attempt.trials.append(trial)
         try:
-            with bench.running(replace(cfg, strategy=p.code(selection)), stop) as alive:
+            with ExitStack() as lease:
+                with timed(recorder, "Запуск метода", selection):
+                    alive = lease.enter_context(
+                        bench.running(replace(cfg, strategy=p.code(selection)), stop)
+                    )
                 for _ in range(3):
                     if monotonic() >= deadline:
                         break
-                    answers = sites.measure(stop)
+                    answers = _round(sites, stop, recorder, "Проверка YouTube", selection)
                     alive()
                     cancelled(stop)
                     trial.rounds.append(answers)
@@ -321,6 +349,7 @@ def choose(
         raise ValueError("Не задан профиль Zapret-FLURUX.")
     cancelled(stop)
     trials = [Trial(key) for key in METHODS]
+    recorder = attempt.recorder if attempt else None
     offset %= len(trials)
     trials = trials[offset:] + trials[:offset]
     if attempt:
@@ -374,7 +403,11 @@ def choose(
             cancelled(stop)
             if not sites.addresses.keys() - sites.unavailable.keys():
                 break
-            with bench.running(replace(cfg, strategy=p.code(trial.method)), stop) as alive:
+            with ExitStack() as lease:
+                with timed(recorder, "Запуск метода", trial.method):
+                    alive = lease.enter_context(
+                        bench.running(replace(cfg, strategy=p.code(trial.method)), stop)
+                    )
                 if deadline is None:
                     deadline = monotonic() + SEARCH_SECONDS
                 for _ in range(phase):
@@ -385,7 +418,8 @@ def choose(
                         raise TimeoutError(
                             "Подбор занял слишком много времени. Выберите метод вручную."
                         )
-                    trial.rounds.append(sites.measure(stop))
+                    label = "Первая проба" if phase == 1 else "Повторная проба"
+                    trial.rounds.append(_round(sites, stop, recorder, label, trial.method))
                     youtube = trial.rounds[-1].get(YOUTUBE)
                     if (
                         not previous
@@ -396,7 +430,9 @@ def choose(
                     ):
                         compared = True
                         log(f"YouTube · первый адрес · {youtube.description}")
-                        difference = sites.compare_address(stop, log)
+                        difference = sites.compare_address(
+                            stop, log, recorder=recorder, method=trial.method
+                        )
                         if difference:
                             log(difference)
                     alive()
@@ -642,11 +678,16 @@ def _watch(
 
 
 def _verify_saved(
-    sites: Sites, stop: threading.Event, alive: Callable[[], None], rounds: list[dict[str, Reply]]
+    sites: Sites,
+    stop: threading.Event,
+    alive: Callable[[], None],
+    attempt: SelectionAttempt,
+    saved: str,
 ) -> bool:
     """Keep the same engine running only after two complete, successful rounds."""
+    rounds = attempt.check(saved, "Из памяти")
     for _ in range(2):
-        replies = sites.measure(stop)
+        replies = _round(sites, stop, attempt.recorder, "Из памяти", saved)
         rounds.append(replies)
         alive()
         cancelled(stop)
@@ -697,9 +738,18 @@ def run_adaptive(
         sites = None
         rollback = False
         if method == "auto":
-            attempt.pending = True
+            attempt.begin("Подключение")
             changing()
-            sites = resolve_sites(cfg, stop, log)
+            with timed(attempt.recorder, "Поиск адресов") as probes:
+                sites = resolve_sites(cfg, stop, log)
+                probes.extend(
+                    probe_result(host, address) for host, address in sites.addresses.items()
+                )
+                probes.extend(
+                    probe_result(host, "", skipped=reason)
+                    for host, reason in sites.unavailable.items()
+                    if host not in sites.addresses
+                )
             attempt.unavailable = sites.unavailable
             if not sites.addresses:
                 raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
@@ -764,9 +814,16 @@ def run_adaptive(
             selected = trial.method if trial else saved or method
             with ExitStack() as active:
                 try:
-                    alive = active.enter_context(
-                        bench.running(replace(cfg, strategy=p.code(selected)), stop)
+                    returning = not trial and (
+                        rollback
+                        or bool(saved and attempt.trials)
+                        or bool(sites and method != "auto")
                     )
+                    phase = "Возврат к прежнему методу" if returning else "Запуск выбранного метода"
+                    with timed(attempt.recorder, phase, selected):
+                        alive = active.enter_context(
+                            bench.running(replace(cfg, strategy=p.code(selected)), stop)
+                        )
                 except InterruptedError:
                     raise
                 except OSError:
@@ -782,7 +839,7 @@ def run_adaptive(
                 complete = False
                 if sites and saved and not trial:
                     log("Автоподбор · проверяем сохранённый метод «" + method_label(saved) + "».")
-                    if not _verify_saved(sites, stop, alive, attempt.check(saved, "Из памяти")):
+                    if not _verify_saved(sites, stop, alive, attempt, saved):
                         if memory:
                             memory.forget(saved_key)
                         log("Сохранённый метод не подтвердился. Запускаем полный подбор.")
@@ -797,7 +854,9 @@ def run_adaptive(
                     checks = attempt.check(selected, "После запуска")
                     try:
                         for _ in range(3 if trial.fallback else 1):
-                            answers = sites.measure(stop)
+                            answers = _round(
+                                sites, stop, attempt.recorder, "После запуска", selected
+                            )
                             checks.append(answers)
                             alive()
                             cancelled(stop)
@@ -900,6 +959,6 @@ def run_adaptive(
                 )
                 if sites:
                     cancelled(stop)
-                    attempt.pending = True
+                    attempt.begin("Восстановление")
                     attempt.unavailable = sites.unavailable
                     changing()

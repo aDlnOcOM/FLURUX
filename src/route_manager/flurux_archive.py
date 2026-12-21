@@ -19,10 +19,21 @@ from route_manager.flurux_review import (
     SelectionReport,
 )
 from route_manager.flurux_service_report import ServiceRun, ServiceSample
+from route_manager.flurux_timeline import (
+    INTERRUPTIONS,
+    MAX_MS,
+    MAX_STEPS,
+    ORIGINS,
+    PHASES,
+    Probe,
+    Step,
+    Timeline,
+)
 
 MAX_BYTES = 65536
 _FORMAT = "flurux.https-review/1"
 _WITH_SERVICES = "flurux.https-review/2"
+_WITH_TIMELINE = "flurux.https-review/3"
 _SITES = ("YouTube", "Discord", "Свой сайт")
 _SKIPS = {
     f"{site} · {reason}"
@@ -137,6 +148,57 @@ def _services(value: object) -> ServiceRun:
     return ServiceRun(_stamp(run["timestamp"]), tuple(rows))
 
 
+def _probe(value: object, lookup: bool) -> Probe:
+    record = _fields(value, "name family failure ms")
+    name = _choice(record["name"], _SITES)
+    family = _choice(record["family"], ("", "IPv4", "IPv6"))
+    failure = record["failure"]
+    if not isinstance(failure, str):
+        raise ValueError
+    ms = None if record["ms"] is None else _number(record["ms"], 0, 60000)
+    if lookup:
+        if ms is not None or failure not in ("", "сбой DNS", "цель недоступна"):
+            raise ValueError
+    elif (ms is None) != bool(failure) or (
+        failure not in _ERRORS and not re.fullmatch(r"HTTP [3-5][0-9]{2}", failure)
+    ):
+        raise ValueError
+    return Probe(name, family, failure, ms)
+
+
+def _timeline(value: object) -> Timeline:
+    record = _fields(value, "origin duration_ms steps truncated")
+    origin = _choice(record["origin"], ORIGINS)
+    duration = _number(record["duration_ms"], 0, MAX_MS)
+    truncated = record["truncated"]
+    if not isinstance(truncated, bool):
+        raise ValueError
+    steps = []
+    previous_end = 0
+    for raw in _items(record["steps"], MAX_STEPS):
+        data = _fields(raw, "start_ms duration_ms phase method interruption probes")
+        start = _number(data["start_ms"], previous_end, duration)
+        length = _number(data["duration_ms"], 0, duration - start)
+        previous_end = start + length
+        phase = _choice(data["phase"], PHASES)
+        lookup = phase == "Поиск адресов"
+        method = _choice(data["method"], ("",) if lookup else SELECTIONS)
+        interruption = _choice(data["interruption"], INTERRUPTIONS)
+        probes = tuple(_probe(p, lookup) for p in _items(data["probes"], len(_SITES)))
+        if len({p.name for p in probes}) != len(probes):
+            raise ValueError
+        if probes and phase in (
+            "Запуск метода",
+            "Запуск выбранного метода",
+            "Возврат к прежнему методу",
+        ):
+            raise ValueError
+        if phase == "Другой адрес" and any(p.name != "YouTube" for p in probes):
+            raise ValueError
+        steps.append(Step(start, length, phase, method, interruption, probes))
+    return Timeline(origin, duration, tuple(steps), truncated)
+
+
 def decode(raw: bytes) -> tuple[SelectionReport, str]:
     """Rebuild only typed measurements, ignoring no fields and trusting no recommendation."""
     if not raw or len(raw) > MAX_BYTES:
@@ -149,20 +211,27 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
     except RecursionError as exc:
         raise ValueError from exc
     if (
-        data["format"] not in (_FORMAT, _WITH_SERVICES)
+        data["format"] not in (_FORMAT, _WITH_SERVICES, _WITH_TIMELINE)
         or data["version"] != f"{VERSION}-dev"
         or data["base"] != flowseal.BASELINE
     ):
         raise ValueError
     priority = _choice(data["priority"], PRIORITIES)
-    has_services = data["format"] == _WITH_SERVICES
+    has_timeline = data["format"] == _WITH_TIMELINE
+    has_services = data["format"] == _WITH_SERVICES or has_timeline
     item = _fields(
         data["report"],
         "timestamp selected result candidates skipped comparable"
-        + (" services" if has_services else ""),
+        + (" services" if has_services else "")
+        + (" timeline" if has_timeline else ""),
     )
     stamp = _stamp(item["timestamp"])
-    services = _services(item["services"]) if has_services else None
+    services = (
+        _services(item["services"])
+        if has_services and not (has_timeline and item["services"] is None)
+        else None
+    )
+    timeline = _timeline(item["timeline"]) if has_timeline else None
     selected = _choice(item["selected"], ("", *SELECTIONS))
     result = _choice(item["result"], _RESULTS)
     rows = tuple(_candidate(v) for v in _items(item["candidates"], 24))
@@ -190,24 +259,32 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
             )
         ):
             raise ValueError
-    return SelectionReport(stamp, selected, result, rows, skipped, comparable, services), priority
+    return SelectionReport(
+        stamp, selected, result, rows, skipped, comparable, services, timeline
+    ), priority
 
 
 def encode(report: SelectionReport, priority: str) -> bytes:
     """Validate the outgoing data with the same allowlist as the reader."""
     snapshot = asdict(report)
-    if report.services is None:
-        del snapshot["services"]
+    if report.timeline is None:
+        del snapshot["timeline"]
+        if report.services is None:
+            del snapshot["services"]
     raw = json.dumps(
         {
-            "format": _WITH_SERVICES if report.services else _FORMAT,
+            "format": _WITH_TIMELINE
+            if report.timeline
+            else _WITH_SERVICES
+            if report.services
+            else _FORMAT,
             "version": f"{VERSION}-dev",
             "base": flowseal.BASELINE,
             "priority": priority,
             "report": snapshot,
         },
         ensure_ascii=False,
-        indent=2,
+        indent=None if report.timeline else 2,
     ).encode("utf-8")
     if decode(raw) != (report, priority):
         raise ValueError

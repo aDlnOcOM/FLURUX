@@ -8,6 +8,7 @@ from time import strftime
 from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
 from route_manager.flurux_service_report import ServiceRun
+from route_manager.flurux_timeline import Probe, Recorder, RouteChanged, Timeline
 
 PRIORITIES = ("Все сайты", "YouTube", "Discord")
 TIMEOUTS = {
@@ -33,6 +34,25 @@ def _failure(reply: Reply) -> str:
     if reply.status:
         return "неполный ответ HTTPS"
     return FAILURES.get(reply.detail, "нет ответа HTTPS")
+
+
+def probe_result(host: str, address: str, reply: Reply | None = None, skipped: str = "") -> Probe:
+    """Strip routing information before recording an observation in the timeline."""
+    family = ("IPv6" if ":" in address else "IPv4") if address else ""
+    if skipped:
+        error = (
+            "HTTP 429"
+            if skipped == "HTTP 429"
+            else "сбой DNS"
+            if "DNS" in skipped
+            else "цель недоступна"
+        )
+        return Probe(site_name(host), family, error, None)
+    if reply is None:
+        return Probe(site_name(host), family, "", None)
+    if reply.ok and reply.ms is not None:
+        return Probe(site_name(host), family, "", round(reply.ms))
+    return Probe(site_name(host), family, _failure(reply), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +118,7 @@ class SelectionReport:
     skipped: tuple[str, ...]
     comparable: bool
     services: ServiceRun | None = None
+    timeline: Timeline | None = None
 
     def guidance(self) -> str:
         """Describe only the final verification, independently of later service tests."""
@@ -208,6 +229,7 @@ class SelectionReport:
                 (
                     f"{self.timestamp} · {self.result} · {label}",
                     self.guidance(),
+                    self.timeline.summary() if self.timeline else "",
                     self.services.summary() if self.services else "",
                     f"{priority} · {self.recommendation(priority)}",
                     "Выбор метода учитывает только HTTPS."
@@ -216,6 +238,7 @@ class SelectionReport:
                     *self.skipped,
                     *(c.line() for c in self.candidates),
                     *(self.services.lines() if self.services else ()),
+                    *(self.timeline.lines() if self.timeline else ()),
                 ),
             )
         )
@@ -230,6 +253,12 @@ class SelectionAttempt:
     checks: list[tuple[str, Trial]] = field(default_factory=list)
     unavailable: dict[str, str] = field(default_factory=dict)
     pending: bool = False
+    recorder: Recorder | None = None
+
+    def begin(self, origin: str) -> None:
+        """Exclude idle monitoring and earlier connections from a new measurement."""
+        self.pending = True
+        self.recorder = Recorder(origin) if self.publish is not None else None
 
     def check(self, method: str, phase: str) -> list[dict[str, Reply]]:
         """Keep saved and post-activation results separate from screening scores."""
@@ -242,6 +271,8 @@ class SelectionAttempt:
         if not self.pending:
             return
         self.pending = False
+        timeline = self.recorder.finish() if self.recorder else None
+        self.recorder = None
         excluded = set(self.unavailable)
         if self.publish:
             phases = [("Подбор", trial) for trial in self.trials] + self.checks
@@ -259,7 +290,13 @@ class SelectionAttempt:
             )
             self.publish(
                 SelectionReport(
-                    strftime("%Y-%m-%d %H:%M:%S"), method, result, rows, skipped, comparable
+                    strftime("%Y-%m-%d %H:%M:%S"),
+                    method,
+                    result,
+                    rows,
+                    skipped,
+                    comparable,
+                    timeline=timeline,
                 )
             )
         self.trials.clear()
@@ -276,6 +313,9 @@ class SelectionAttempt:
             raise
         except TimeoutError:
             self.finish("Истекло время подбора")
+            raise
+        except RouteChanged:
+            self.finish("Сеть изменилась. Замеры недействительны")
             raise
         finally:
             self.finish("Подбор не завершён")
