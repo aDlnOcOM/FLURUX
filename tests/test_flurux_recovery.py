@@ -63,6 +63,7 @@ class RecoveryTests(TestCase):
         self.bench.running.side_effect = lambda cfg, stop: nullcontext(lambda: None)
         self.outcome = Mock()
         self.reviews: list[SelectionReport] = []
+        self.bindings: list[tuple[bytes, ...]] = []
         self.addCleanup(self.verify_exports)
 
     def verify_exports(self) -> None:
@@ -90,6 +91,7 @@ class RecoveryTests(TestCase):
             memory=self.memory,
             recovery=recovery,
             review=self.reviews.append,
+            bind_review=self.bindings.append,
         )
 
     def test_playback_is_a_tiebreaker_after_service_coverage_and_https_success(self) -> None:
@@ -609,6 +611,9 @@ class RecoveryTests(TestCase):
         self.assertIn("Discord 3/3", self.outcome.call_args.args[0])
         self.assertEqual(self.reviews[0].result, "Частичный результат")
         self.assertIn("YouTube 0/3", self.reviews[0].text("YouTube"))
+        self.assertIn("ответ HTTPS от Discord", self.reviews[0].guidance())
+        self.assertIn("Статус звонка неизвестен", self.reviews[0].guidance())
+        self.assertEqual(self.bindings, [(b"adapter-network",)])
         self.assertIn("последний сбой — тайм-аут", self.reviews[0].text("YouTube"))
         self.assertFalse(self.reviews[0].comparable)
         self.assertFalse(self.outcome.call_args.args[1])
@@ -687,6 +692,7 @@ class RecoveryTests(TestCase):
         self.bench.running.assert_called_once()
         self.assertEqual(self.memory.read(self.key), "overlap")
         self.assertEqual(self.reviews[0].result, "Подбор отменён")
+        self.assertEqual(self.bindings, [])
 
     def test_rotation_changes_opening_method_and_respects_incumbent(self) -> None:
         for i, method in enumerate(METHODS):

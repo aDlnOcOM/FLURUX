@@ -14,6 +14,7 @@ from route_manager.diagnostics import DEFAULT_UDP
 from route_manager.flurux_checks import FAMILIES, Checks, Reading, check_labels, service_checks
 from route_manager.flurux_comparison import Comparison, compare, comparison_summary
 from route_manager.flurux_policy import MODE, Policy
+from route_manager.flurux_service_report import ReviewScope
 from route_manager.stability_gui import StabilityPanel
 from route_manager.theme import ACCENT, DANGER, HERO, PANEL, NeonFrame
 
@@ -31,6 +32,7 @@ class ServicePanel(ttk.Frame):
         self.cfg: Settings | None = None
         self.queue: SimpleQueue[Reading | bool] = SimpleQueue()
         self.rows: list[Reading] = []
+        self.scope: ReviewScope | None = None
         self.reference: tuple[Reading, ...] = ()
         self.reference_options: Checks | None = None
         self.last_options: Checks | None = None
@@ -465,6 +467,8 @@ class ServicePanel(ttk.Frame):
             return
         self.media.set("")
         self._reset()
+        session = self.app.session
+        self.scope = session.review_scope if session and session.zapret_ready.is_set() else None
         # Keep the choices made at start, never temporary URLs or a custom STUN address.
         self.last_options = replace(
             opts,
@@ -481,6 +485,26 @@ class ServicePanel(ttk.Frame):
         self.abort.focus_set()
         self.detail.set("Результаты появятся по мере проверки. Выберите строку для подробностей.")
         threading.Thread(target=self._work, args=(self.cfg, opts, diag.cancel), daemon=True).start()
+
+    def _attach(self) -> str:
+        session = self.app.session
+        if not self.scope:
+            return ""
+        if (
+            session is None
+            or session.review_scope is not self.scope
+            or not session.zapret_ready.is_set()
+            or not self.available()
+            or self.cfg is not self.app.running_settings
+            or any(row.route_changed for row in self.rows)
+        ):
+            return " · Изменилась сеть или сеанс"
+        run = self.scope.collect(self.rows)
+        if not run:
+            return " · Нет сопоставимых данных для итога"
+        if self.app.flurux.history.attach_services(self.scope, run):
+            return " · Добавлено в «Итог»"
+        return ""
 
     def _progress(self) -> None:
         done, total = len(self.rows), len(self.steps)
@@ -563,6 +587,8 @@ class ServicePanel(ttk.Frame):
                         self._toggle()
                     elif any(r.comparable for r in self.rows):
                         self.pin.state(["!disabled"])
+                    self.summary.set(self.summary.get() + self._attach())
+                self.scope = None
                 if not self.rows:
                     self.summary.set("Остановлено" if diag.cancel.is_set() else "Нет измерений")
                     self.detail.set("Измерений нет. Проверьте соединение и выбранные задачи.")

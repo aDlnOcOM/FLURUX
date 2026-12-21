@@ -2,6 +2,7 @@
 
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from time import localtime, strftime
@@ -26,6 +27,7 @@ from route_manager.flurux_policy import (
     method_label,
 )
 from route_manager.flurux_review import PRIORITIES, SelectionReport
+from route_manager.flurux_service_report import ReviewScope, ServiceRun
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.theme import HERO, NeonFrame
 from route_manager.zapret_presets import FAMILIES
@@ -118,6 +120,7 @@ class HistoryPanel(ttk.Frame):
         self.panel = panel
         self.report: SelectionReport | None = None
         self.recent: list[SelectionReport] = []
+        self.active_scope: ReviewScope | None = None
         self.preview: SelectionReport | None = None
         self.local_priority = PRIORITIES[0]
         self.records: list[SavedChoice] = []
@@ -147,6 +150,9 @@ class HistoryPanel(ttk.Frame):
         self.priority.bind("<<ComboboxSelected>>", self._render)
         self.copy = ttk.Button(bar, text="Копировать", command=self._copy)
         self.copy.pack(side="right")
+        self.measures_only = False
+        self.measures = ttk.Button(bar, text="Замеры", command=self._toggle_measures)
+        self.measures.pack(side="right", padx=(5, 5))
         body = ttk.Frame(self)
         body.grid(row=2, column=0, sticky="nsew")
         self.text = named(panel.app._text(body, 7, expand=True), "Итог подбора HTTPS")
@@ -168,6 +174,11 @@ class HistoryPanel(ttk.Frame):
         parent.bind("<<NotebookTabChanged>>", self.refresh, add="+")
         self._update_list()
 
+    def _toggle_measures(self) -> None:
+        if self.report and self.report.services:
+            self.measures_only = not self.measures_only
+            self._render()
+
     def _render(self, event: object = None) -> None:
         admin = self.panel.app.admin
         self.attempts.configure(
@@ -181,7 +192,17 @@ class HistoryPanel(ttk.Frame):
             state="normal" if self.report and not self.preview and not admin else "disabled"
         )
         self.copy.configure(state="normal" if self.report else "disabled")
-        self.priority.configure(state="readonly" if self.report else "disabled")
+        if not self.report or not self.report.services:
+            self.measures_only = False
+        self.measures.configure(
+            text="Весь итог" if self.measures_only else "Замеры",
+            state="normal" if self.report and self.report.services else "disabled",
+        )
+        self.priority.configure(
+            state="readonly" if self.report and not self.measures_only else "disabled"
+        )
+        if self.measures_only:
+            self.save_file.configure(state="disabled")
         content = (
             self._summary()
             if self.report
@@ -192,12 +213,17 @@ class HistoryPanel(ttk.Frame):
         )
         self.text.configure(state="normal")
         self.text.replace("1.0", "end", content)
+        self.text.yview_moveto(0)
         self.text.configure(state="disabled")
 
     def _summary(self) -> str:
         if not self.report:
             return ""
         prefix = "Из файла · данные не проверялись на этом устройстве.\n" if self.preview else ""
+        if self.measures_only and self.report.services:
+            return prefix + "\n".join(
+                [self.report.services.summary(), *self.report.services.lines()]
+            )
         return prefix + self.report.text(self.priority.get())
 
     def _copy(self) -> None:
@@ -208,10 +234,11 @@ class HistoryPanel(ttk.Frame):
         index = self.attempts.current()
         if not self.preview and 0 <= index < len(self.recent):
             self.report = self.recent[index]
+            self.measures_only = False
             self._render()
 
     def _save_file(self) -> None:
-        if self.panel.app.admin or self.preview or not self.report:
+        if self.panel.app.admin or self.preview or self.measures_only or not self.report:
             return
         report, priority = self.report, self.priority.get()
         target = filedialog.asksaveasfilename(
@@ -258,12 +285,14 @@ class HistoryPanel(ttk.Frame):
             self.priority.set(priority)
             self.report = self.preview
             self.panel.panel.notice.set("Просмотр файла. Подключение и настройки не изменены.")
+        self.measures_only = False
         self._update_list()
         self._controls()
 
     def _update_list(self) -> None:
         options = [
             f"{i}. {record.timestamp[11:]} · {record.result}"
+            + (" · Диагностика" if record.services else "")
             for i, record in enumerate(self.recent, 1)
         ]
         self.attempts.configure(values=options)
@@ -278,20 +307,34 @@ class HistoryPanel(ttk.Frame):
     def clear_reports(self) -> None:
         """Clear session summaries without touching saved methods or exported files."""
         self.recent.clear()
+        self.active_scope = None
         self.preview = self.report = None
         self.priority.current(0)
         self._update_list()
         self._controls()
 
-    def show_report(self, report: SelectionReport | None) -> None:
+    def show_report(self, report: SelectionReport | None, scope: ReviewScope | None = None) -> None:
         """New measurements cannot replace an open file or erase previous attempts."""
+        self.active_scope = scope if report and report.selected else None
         if report:
             self.recent.insert(0, report)
             del self.recent[8:]
         if not self.preview:
+            self.measures_only = False
             self.report = report
         self._update_list()
         self.refresh()
+
+    def attach_services(self, scope: ReviewScope, services: ServiceRun) -> bool:
+        """Update only the latest local attempt, preserving a file or older selection."""
+        if scope is not self.active_scope or not self.recent:
+            return False
+        previous = self.recent[0]
+        self.recent[0] = replace(previous, services=services)
+        if self.report is previous and self.preview is None:
+            self.report = self.recent[0]
+        self._update_list()
+        return True
 
     def refresh(self, event: object = None) -> None:
         """Read protected choices only on opening the page or when the result changes."""

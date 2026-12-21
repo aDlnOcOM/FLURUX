@@ -237,6 +237,8 @@ internal static class Program
                     Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Открыть JSON…" } && b.IsEnabled)
                         && Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Сохранить JSON…" } && !b.IsEnabled),
                         "review import available and export waits for a report");
+                    Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Замеры" } && !b.IsEnabled),
+                        "service measurements wait for a matching diagnostic run");
                     Capture(window, folder, "selection-review");
                 }
                 if (key=="help")

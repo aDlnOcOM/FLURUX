@@ -1418,7 +1418,7 @@ class App:
                     messagebox.showinfo("Проверка компонентов", event.message, parent=self.root)
                 continue
             elif event.kind == "review" and event.review is not None:
-                self.flurux.history.show_report(event.review)
+                self.flurux.history.show_report(event.review, event.scope)
                 continue
             elif event.kind == "performance" and event.measurement is not None:
                 self.flurux.engine.record(event.measurement)

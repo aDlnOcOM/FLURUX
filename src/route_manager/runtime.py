@@ -22,6 +22,7 @@ from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory
 from route_manager.flurux_review import SelectionReport
 from route_manager.flurux_runtime import run_adaptive
+from route_manager.flurux_service_report import ReviewScope
 from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
@@ -116,6 +117,7 @@ class Update:
     measurement: EngineReading | None = None
     operation: str = ""
     review: SelectionReport | None = None
+    scope: ReviewScope | None = None
 
     @classmethod
     def performance(cls, reading: EngineReading) -> "Update":
@@ -155,6 +157,7 @@ class Session:
         self.events = events
         self.stop = threading.Event()
         self.zapret_ready = threading.Event()
+        self.review_scope: ReviewScope | None = None
         self.check_now = threading.Event()
         self.recovery = RecoveryControl()
         self.video_feedback: VideoFeedback | None = None
@@ -229,6 +232,7 @@ class Session:
             if engine == self.cover_engine:
                 self.cover.close()
             if engine == "zapret":
+                self.review_scope = None
                 self.zapret_finished.set()
             self.emit(engine, "done", "")
 
@@ -238,8 +242,12 @@ class Session:
             started = False
 
             def changing() -> None:
+                self.review_scope = None
                 self.zapret_ready.clear()
                 self.emit("zapret", "status", "Подбор TLS")
+
+            def bind_review(networks: tuple[bytes, ...]) -> None:
+                self.review_scope = ReviewScope.for_networks(networks)
 
             def ready(label: str) -> None:
                 nonlocal started
@@ -281,7 +289,10 @@ class Session:
                 recovery=self.recovery,
                 feedback=self.video_feedback,
                 metrics=metrics,
-                review=lambda item: self.events.put(Update("zapret", "review", "", review=item)),
+                review=lambda item: self.events.put(
+                    Update("zapret", "review", "", review=item, scope=self.review_scope)
+                ),
+                bind_review=bind_review,
             )
             return
         with (

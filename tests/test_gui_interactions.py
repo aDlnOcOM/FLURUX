@@ -827,6 +827,83 @@ class DesktopTests(unittest.TestCase):
             request.assert_not_called()
             player.assert_not_called()
 
+    def test_service_check_attaches_only_to_original_activation(self) -> None:
+        from route_manager.config import Settings
+        from route_manager.flurux_checks import Measurement, Reading
+        from route_manager.flurux_policy import MODE
+        from route_manager.flurux_review import SelectionReport
+        from route_manager.flurux_service_report import ReviewScope
+        from route_manager.runtime import Session
+
+        app = self.app
+        session = Session(app.data, app.entry, app.events)
+        app.session = session
+        app.pending = {"zapret"}
+        app.ready_engines = {"zapret"}
+        app.expected_engines = {"zapret"}
+        app.running_settings = Settings(mode="zapret", flow_profile=MODE)
+        session.zapret_ready.set()
+        panel = app.services
+        history = app.flurux.history
+        scope = ReviewScope.for_networks((b"same network",))
+        assert scope
+        session.review_scope = scope
+        item = SelectionReport("2026-01-01 12:00:00", "split", "Частичный результат", (), (), False)
+        history.show_report(item, scope)
+        panel.open()
+        row = Reading(
+            "Голос · STUN",
+            "IPv4",
+            "Успешно",
+            "",
+            "private",
+            measurement=Measurement(b"target", scope.marker, 24, loss=0),
+            voice_in_scope=True,
+        )
+        for reason in ("cancel", "replace", "ok"):
+            session.review_scope = scope
+            with patch("route_manager.flurux_checks_gui.service_checks", return_value=iter([row])):
+                panel.start()
+                self.assertTrue(panel.busy)
+                if reason == "cancel":
+                    panel._cancel()
+                elif reason == "replace":
+                    session.review_scope = ReviewScope.for_networks((b"same network",))
+                self.pump(lambda: not panel.busy)
+            if reason != "ok":
+                self.assertIs(history.report, item)
+        self.assertIn("Добавлено", panel.summary.get())
+        self.assertTrue(history.report and history.report.services)
+        self.assertNotIn("private", history._summary())
+        history.measures.invoke()
+        self.assertIn("STUN · голосовой порт", history._summary())
+        self.assertIn("потери 0%", history._summary())
+        self.assertTrue(history.save_file.instate(["disabled"]))
+        history.measures.invoke()
+        self.assertIn("Частичный результат", history._summary())
+        demo = self.temp / "checks.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(demo)):
+            history.save_file.invoke()
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(demo)):
+            history.open_file.invoke()
+        preview = history.preview
+        self.assertIsNotNone(preview)
+        self.assertIn("Из файла", history._summary())
+        history.measures.invoke()
+        self.assertIn("Из файла", history._summary())
+        self.assertIn("потери 0%", history._summary())
+        history.show_report(item, scope)
+        self.assertIs(history.report, preview)
+        self.assertTrue(history.measures_only)
+        history.open_file.invoke()
+        self.assertIs(history.report, item)
+        self.assertTrue(history.measures.instate(["disabled"]))
+        history.clear_reports()
+        self.assertIsNone(history.active_scope)
+        self.assertFalse(history.recent)
+        session.stop.set()
+        app.session = None
+
     def test_service_stability_respects_player_ownership_and_seals_early(self) -> None:
         from route_manager.browser_bridge import BrowserStatus
         from route_manager.config import Settings

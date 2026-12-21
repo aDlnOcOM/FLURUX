@@ -678,6 +678,7 @@ def run_adaptive(
     feedback: VideoFeedback | None = None,
     metrics: Callable[[EngineReading], None] | None = None,
     review: Callable[[SelectionReport], None] | None = None,
+    bind_review: Callable[[tuple[bytes, ...]], None] | None = None,
 ) -> None:
     """Select a method, verify it after activation and watch each site independently."""
     p = cfg.adaptive
@@ -872,6 +873,8 @@ def run_adaptive(
                         if trial
                         else "Прежний метод без подтверждения"
                     )
+                    if bind_review and attempt.pending and (complete or trial):
+                        bind_review(tuple(sites.networks.values()))
                     attempt.finish(result, selected, comparable=complete and trial is not None)
                 saved = ""
                 rollback = False
