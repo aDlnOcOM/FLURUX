@@ -111,10 +111,14 @@ class Measurement:
     jitter: float | None = None
 
 
+def network_marker(network: bytes) -> bytes:
+    """Compare network identities during this process without exporting them."""
+    return hmac.digest(_SESSION_KEY, network, "sha256") if network else b""
+
+
 def _route(address: str) -> tuple[int, bytes]:
     index = route_interface(address)
-    network = route_network(index)
-    return index, hmac.digest(_SESSION_KEY, network, "sha256") if network else b""
+    return index, network_marker(route_network(index))
 
 
 def _evidence(target: str, route: tuple[int, bytes]) -> Measurement:
@@ -132,6 +136,8 @@ class Reading:
     detail: str
     limited: bool = False
     measurement: Measurement | None = None
+    voice_in_scope: bool | None = None
+    route_changed: bool = False
 
     @property
     def comparable(self) -> bool:
@@ -151,6 +157,7 @@ def _changed(name: str, family: str, limited: bool = False) -> Reading:
         "—",
         "Во время запроса изменилась сеть. Повторите проверку после подключения.",
         limited,
+        route_changed=True,
     )
 
 
@@ -348,7 +355,10 @@ def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCa
             replace(target, udp_host=addresses[0]), stop, family=cfg.ip_family
         )
     except (ConnectionError, TimeoutError) as exc:
-        return _transport_failure(name, endpoint, addresses[0], route, stop, exc)
+        return replace(
+            _transport_failure(name, endpoint, addresses[0], route, stop, exc),
+            voice_in_scope=voice_port(target.udp_port),
+        )
     cancelled(stop)
     if _route(addresses[0]) != route:
         return _changed(name, _protocol(addresses[0]))
@@ -369,6 +379,7 @@ def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCa
         value,
         detail,
         measurement=replace(evidence, ms=delay, jitter=jitter, loss=loss),
+        voice_in_scope=voice_port(target.udp_port),
     )
 
 

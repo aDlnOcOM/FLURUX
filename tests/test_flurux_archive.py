@@ -11,7 +11,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager.flurux_archive import MAX_BYTES, decode, encode, read_report, save_report
+from route_manager.flurux_checks import Measurement, Reading, network_marker
 from route_manager.flurux_review import Candidate, Observation, SelectionReport
+from route_manager.flurux_service_report import ReviewScope
 
 
 class ArchiveTests(unittest.TestCase):
@@ -32,6 +34,112 @@ class ArchiveTests(unittest.TestCase):
         self.report = SelectionReport(
             "2026-01-02 12:05:01", "split", "Все сайты ответили", (active, fast, checked), (), True
         )
+
+    def test_service_measurements_roundtrip_without_targets_or_route_identity(self) -> None:
+        scope = ReviewScope.for_networks((b"private network", b"private network"))
+        assert scope
+        secret = "https://private.invalid/media?user=secret"
+        site = Measurement(b"private target", scope.marker, ms=27.6)
+        rows = [
+            Reading("Сайт · Discord", "IPv4", "Успешно", secret, secret, measurement=site),
+            Reading("HTTP/3 · YouTube", "IPv6", "Не измерено", "DNS", secret),
+            Reading("Видео · превью", "IPv4", "Успешно", secret, secret, measurement=site),
+            Reading(
+                "Видео · сегмент 1/2",
+                "IPv6",
+                "Успешно",
+                secret,
+                secret,
+                measurement=replace(site, mbps=40.14),
+            ),
+            Reading(
+                "Видео · сегмент 2/2",
+                "IPv6",
+                "Сбой",
+                "HTTP 403",
+                secret,
+                measurement=replace(site, ms=None),
+            ),
+            Reading(
+                "Голос · STUN",
+                "IPv4",
+                "Частично",
+                secret,
+                secret,
+                measurement=replace(site, loss=25, jitter=0),
+                voice_in_scope=False,
+            ),
+        ]
+        series = scope.collect(rows)
+        assert series
+        original = self.report
+        report = replace(original, services=series)
+        legacy = encode(original, "Discord")
+        self.assertIn(b"flurux.https-review/1", legacy)
+        self.assertNotIn(b'"services"', legacy)
+        self.assertIsNone(decode(legacy)[0].services)
+        raw = encode(report, "Discord")
+        self.assertIn(b"flurux.https-review/2", raw)
+        restored, priority = decode(raw)
+        self.assertEqual(priority, "Discord")
+        self.assertEqual(restored, report)
+        self.assertEqual(original.recommendation(priority), restored.recommendation(priority))
+        text = restored.text(priority)
+        for expected in (
+            "успешно 3 из 5",
+            "без измерения 1",
+            "потери 25%",
+            "джиттер 0 мс",
+            "40.1 Мбит/с",
+            "HTTP 403",
+            "STUN · контроль UDP",
+            "DNS",
+            "28 мс",
+        ):
+            self.assertIn(expected, text)
+        for forbidden in ("private", "secret", scope.marker.hex(), "target", "network"):
+            self.assertNotIn(forbidden, text)
+            self.assertNotIn(forbidden.encode(), raw)
+        for invalid in (
+            raw.replace(b'"ms": 28', b'"ms": true', 1),
+            raw.replace(b'"loss10": 250', b'"loss10": 1001', 1),
+            raw.replace(b'"stage": "DNS"', b'"stage": "secret.invalid"'),
+            raw.replace(b'"family": "IPv6"', b'"family": ["IPv6"]', 1),
+            raw.replace(b'"task":', b'"target":"private","task":', 1),
+            raw.replace(b"review/2", b"review/1"),
+        ):
+            with self.subTest(value=invalid[-80:]), self.assertRaises(ValueError):
+                decode(invalid)
+
+    def test_incomplete_or_ambiguous_networks_are_not_linked(self) -> None:
+        for networks in ((), (b"",), (b"a", b"b"), (b"a", b"")):
+            self.assertIsNone(ReviewScope.for_networks(networks))
+        scope = ReviewScope.for_networks((b"a",))
+        assert scope
+        self.assertIsNot(scope, ReviewScope.for_networks((b"a",)))
+        m = Measurement(b"site", scope.marker, 42)
+        row = Reading("Сайт · Discord", "IPv4", "Успешно", "", "", measurement=m)
+        self.assertIsNotNone(scope.collect([row]))
+        for case in (
+            [],
+            [row, row],
+            [replace(row, name="private.example")],
+            [replace(row, measurement=None)],
+            [replace(row, measurement=None, status="Пропущено")],
+            [
+                row,
+                replace(
+                    row, family="IPv6", status="Пропущено", measurement=None, route_changed=True
+                ),
+            ],
+            [
+                row,
+                replace(row, family="IPv6", measurement=replace(m, network=network_marker(b"b"))),
+            ],
+            [replace(row, measurement=replace(m, network=b""))],
+        ):
+            with self.subTest(case=case):
+                self.assertIsNone(scope.collect(case))
 
     def test_replay_cannot_drop_a_working_site_or_prefer_order(self) -> None:
         original = self.report

@@ -18,9 +18,11 @@ from route_manager.flurux_review import (
     Observation,
     SelectionReport,
 )
+from route_manager.flurux_service_report import ServiceRun, ServiceSample
 
 MAX_BYTES = 65536
 _FORMAT = "flurux.https-review/1"
+_WITH_SERVICES = "flurux.https-review/2"
 _SITES = ("YouTube", "Discord", "Свой сайт")
 _SKIPS = {
     f"{site} · {reason}"
@@ -105,6 +107,36 @@ def _candidate(value: object) -> Candidate:
     return Candidate(method, phase, tasks)
 
 
+def _stamp(value: object) -> str:
+    date_format = "%Y-%m-%d %H:%M:%S"
+    if not isinstance(value, str) or len(value) != 19 or not value.isascii():
+        raise ValueError
+    if datetime.strptime(value, date_format).strftime(date_format) != value:
+        raise ValueError
+    return value
+
+
+def _services(value: object) -> ServiceRun:
+    run = _fields(value, "timestamp rows")
+    rows = []
+    for item in _items(run["rows"], 28):
+        row = _fields(item, "task family status stage ms mbps10 loss10 jitter_ms")
+        task, family, status, stage = row["task"], row["family"], row["status"], row["stage"]
+        if not (
+            isinstance(task, str)
+            and isinstance(family, str)
+            and isinstance(status, str)
+            and isinstance(stage, str)
+        ):
+            raise ValueError
+        metrics = [
+            None if row[k] is None else _number(row[k], 0, 10_000_000)
+            for k in ("ms", "mbps10", "loss10", "jitter_ms")
+        ]
+        rows.append(ServiceSample(task, family, status, stage, *metrics))
+    return ServiceRun(_stamp(run["timestamp"]), tuple(rows))
+
+
 def decode(raw: bytes) -> tuple[SelectionReport, str]:
     """Rebuild only typed measurements, ignoring no fields and trusting no recommendation."""
     if not raw or len(raw) > MAX_BYTES:
@@ -117,19 +149,20 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
     except RecursionError as exc:
         raise ValueError from exc
     if (
-        data["format"] != _FORMAT
+        data["format"] not in (_FORMAT, _WITH_SERVICES)
         or data["version"] != f"{VERSION}-dev"
         or data["base"] != flowseal.BASELINE
     ):
         raise ValueError
     priority = _choice(data["priority"], PRIORITIES)
-    item = _fields(data["report"], "timestamp selected result candidates skipped comparable")
-    stamp = item["timestamp"]
-    date_format = "%Y-%m-%d %H:%M:%S"
-    if not isinstance(stamp, str) or len(stamp) != 19 or not stamp.isascii():
-        raise ValueError
-    if datetime.strptime(stamp, date_format).strftime(date_format) != stamp:
-        raise ValueError
+    has_services = data["format"] == _WITH_SERVICES
+    item = _fields(
+        data["report"],
+        "timestamp selected result candidates skipped comparable"
+        + (" services" if has_services else ""),
+    )
+    stamp = _stamp(item["timestamp"])
+    services = _services(item["services"]) if has_services else None
     selected = _choice(item["selected"], ("", *SELECTIONS))
     result = _choice(item["result"], _RESULTS)
     rows = tuple(_candidate(v) for v in _items(item["candidates"], 24))
@@ -139,6 +172,8 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
         raise ValueError
     comparable = result == "Все сайты ответили"
     if item["comparable"] is not comparable or bool(selected) != (result in _RESULTS[:4]):
+        raise ValueError
+    if services and (not selected or result == "Прежний метод без подтверждения"):
         raise ValueError
     if comparable:
         if not rows or skipped or rows[-1].phase != "После запуска" or rows[-1].method != selected:
@@ -155,18 +190,21 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
             )
         ):
             raise ValueError
-    return SelectionReport(stamp, selected, result, rows, skipped, comparable), priority
+    return SelectionReport(stamp, selected, result, rows, skipped, comparable, services), priority
 
 
 def encode(report: SelectionReport, priority: str) -> bytes:
     """Validate the outgoing data with the same allowlist as the reader."""
+    snapshot = asdict(report)
+    if report.services is None:
+        del snapshot["services"]
     raw = json.dumps(
         {
-            "format": _FORMAT,
+            "format": _WITH_SERVICES if report.services else _FORMAT,
             "version": f"{VERSION}-dev",
             "base": flowseal.BASELINE,
             "priority": priority,
-            "report": asdict(report),
+            "report": snapshot,
         },
         ensure_ascii=False,
         indent=2,

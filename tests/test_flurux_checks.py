@@ -403,6 +403,7 @@ class ServiceTests(TestCase):
         self.assertTrue(rows[0].limited)
         self.assertIn("429", rows[1].detail)
         self.assertIn("изменилась сеть", rows[2].detail)
+        self.assertEqual([r.route_changed for r in rows], [True, False, True])
         self.assertFalse(any(r.comparable for r in rows))
         self.output.assert_called_once()
         self.stun.assert_called_once()

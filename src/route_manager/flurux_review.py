@@ -7,6 +7,7 @@ from time import strftime
 
 from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
+from route_manager.flurux_service_report import ServiceRun
 
 PRIORITIES = ("Все сайты", "YouTube", "Discord")
 TIMEOUTS = {
@@ -96,6 +97,35 @@ class SelectionReport:
     candidates: tuple[Candidate, ...]
     skipped: tuple[str, ...]
     comparable: bool
+    services: ServiceRun | None = None
+
+    def guidance(self) -> str:
+        """Describe only the final verification, independently of later service tests."""
+        if not self.selected:
+            return ""
+        final = next(
+            (
+                c
+                for c in reversed(self.candidates)
+                if c.method == self.selected and c.phase in ("После запуска", "Из памяти")
+            ),
+            None,
+        )
+        if final is None or self.result == "Прежний метод без подтверждения":
+            return ""
+        passed = [t.name for t in final.tasks if t.confirmed]
+        failed = [t for t in final.tasks if not t.confirmed]
+        if not failed:
+            return ""
+        facts = ["При запуске получен ответ HTTPS от " + ", ".join(passed) + "."] if passed else []
+        facts.extend(f"{t.name} · {t.last_failure or 'нет подтверждения'}." for t in failed)
+        if any(t.last_failure == "ошибка сертификата" for t in failed):
+            facts.append("Проверьте дату и время Windows и сертификат сайта.")
+        elif not self.services and "Discord" in passed and any(t.name == "YouTube" for t in failed):
+            facts.append(
+                "Для YouTube проверьте сайт и видеосегменты отдельно. Статус звонка неизвестен."
+            )
+        return " ".join(facts)
 
     def recommendation(self, priority: str) -> str:
         """Compare equally tested finalists without sacrificing confirmed tasks."""
@@ -173,12 +203,20 @@ class SelectionReport:
         """Render the same local review for the editor and the clipboard."""
         label = method_label(self.selected) if self.selected else "не выбран"
         return "\n".join(
-            (
-                f"{self.timestamp} · {self.result} · {label}",
-                f"{priority} · {self.recommendation(priority)}",
-                "Только HTTPS. Видео и голос проверяются отдельно.",
-                *self.skipped,
-                *(c.line() for c in self.candidates),
+            filter(
+                None,
+                (
+                    f"{self.timestamp} · {self.result} · {label}",
+                    self.guidance(),
+                    self.services.summary() if self.services else "",
+                    f"{priority} · {self.recommendation(priority)}",
+                    "Выбор метода учитывает только HTTPS."
+                    if self.services
+                    else "Только HTTPS. Видео и голос проверяются отдельно.",
+                    *self.skipped,
+                    *(c.line() for c in self.candidates),
+                    *(self.services.lines() if self.services else ()),
+                ),
             )
         )
 
