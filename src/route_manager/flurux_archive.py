@@ -19,6 +19,7 @@ from route_manager.flurux_review import (
     SelectionReport,
 )
 from route_manager.flurux_service_report import ServiceRun, ServiceSample
+from route_manager.flurux_tasks import SITES, VIDEO, VOICE, TaskProfile
 from route_manager.flurux_timeline import (
     INTERRUPTIONS,
     MAX_MS,
@@ -34,11 +35,16 @@ MAX_BYTES = 65536
 _FORMAT = "flurux.https-review/1"
 _WITH_SERVICES = "flurux.https-review/2"
 _WITH_TIMELINE = "flurux.https-review/3"
-_SITES = ("YouTube", "Discord", "Свой сайт")
+_WITH_PROFILE = "flurux.https-review/4"
+# Each version requires its newest section. Earlier sections may be null.
+_SECTIONS = {
+    _FORMAT: (),
+    _WITH_SERVICES: ("services",),
+    _WITH_TIMELINE: ("services", "timeline"),
+    _WITH_PROFILE: ("services", "timeline", "profile"),
+}
 _SKIPS = {
-    f"{site} · {reason}"
-    for site in _SITES
-    for reason in ("HTTP 429", "сбой DNS", "цель недоступна")
+    f"{site} · {reason}" for site in SITES for reason in ("HTTP 429", "сбой DNS", "цель недоступна")
 }
 _ERRORS = {
     "",
@@ -94,7 +100,7 @@ def _number(value: object, low: int, high: int) -> int:
 
 def _task(value: object) -> Observation:
     item = _fields(value, "name passed total slowest_ms last_failure")
-    name = _choice(item["name"], _SITES)
+    name = _choice(item["name"], SITES)
     total = _number(item["total"], 1, 3)
     passed = _number(item["passed"], 0, total)
     ms = _number(item["slowest_ms"], 0, 60000 if passed else 0)
@@ -112,7 +118,7 @@ def _candidate(value: object) -> Candidate:
     item = _fields(value, "method phase tasks")
     method = _choice(item["method"], SELECTIONS)
     phase = _choice(item["phase"], ("Подбор", "После запуска", "Из памяти"))
-    tasks = tuple(_task(t) for t in _items(item["tasks"], len(_SITES)))
+    tasks = tuple(_task(t) for t in _items(item["tasks"], len(SITES)))
     if len({t.name for t in tasks}) != len(tasks) or len({t.total for t in tasks}) > 1:
         raise ValueError
     return Candidate(method, phase, tasks)
@@ -125,6 +131,16 @@ def _stamp(value: object) -> str:
     if datetime.strptime(value, date_format).strftime(date_format) != value:
         raise ValueError
     return value
+
+
+def _profile(value: object) -> TaskProfile:
+    fields = _fields(value, "sites video voice updated")
+    return TaskProfile(
+        tuple(_choice(s, SITES) for s in _items(fields["sites"], len(SITES))),
+        _choice(fields["video"], VIDEO),
+        _choice(fields["voice"], VOICE),
+        _stamp(fields["updated"]),
+    )
 
 
 def _services(value: object) -> ServiceRun:
@@ -150,7 +166,7 @@ def _services(value: object) -> ServiceRun:
 
 def _probe(value: object, lookup: bool) -> Probe:
     record = _fields(value, "name family failure ms")
-    name = _choice(record["name"], _SITES)
+    name = _choice(record["name"], SITES)
     family = _choice(record["family"], ("", "IPv4", "IPv6"))
     failure = record["failure"]
     if not isinstance(failure, str):
@@ -184,7 +200,7 @@ def _timeline(value: object) -> Timeline:
         lookup = phase == "Поиск адресов"
         method = _choice(data["method"], ("",) if lookup else SELECTIONS)
         interruption = _choice(data["interruption"], INTERRUPTIONS)
-        probes = tuple(_probe(p, lookup) for p in _items(data["probes"], len(_SITES)))
+        probes = tuple(_probe(p, lookup) for p in _items(data["probes"], len(SITES)))
         if len({p.name for p in probes}) != len(probes):
             raise ValueError
         if probes and phase in (
@@ -210,39 +226,32 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
         )
     except RecursionError as exc:
         raise ValueError from exc
-    if (
-        data["format"] not in (_FORMAT, _WITH_SERVICES, _WITH_TIMELINE)
-        or data["version"] != f"{VERSION}-dev"
-        or data["base"] != flowseal.BASELINE
-    ):
+    version = _choice(data["format"], set(_SECTIONS))
+    if data["version"] != f"{VERSION}-dev" or data["base"] != flowseal.BASELINE:
         raise ValueError
     priority = _choice(data["priority"], PRIORITIES)
-    has_timeline = data["format"] == _WITH_TIMELINE
-    has_services = data["format"] == _WITH_SERVICES or has_timeline
+    sections = _SECTIONS[version]
     item = _fields(
         data["report"],
-        "timestamp selected result candidates skipped comparable"
-        + (" services" if has_services else "")
-        + (" timeline" if has_timeline else ""),
+        "timestamp selected result candidates skipped comparable " + " ".join(sections),
     )
+    if sections and item[sections[-1]] is None:
+        raise ValueError
     stamp = _stamp(item["timestamp"])
-    services = (
-        _services(item["services"])
-        if has_services and not (has_timeline and item["services"] is None)
-        else None
-    )
-    timeline = _timeline(item["timeline"]) if has_timeline else None
+    services = _services(item["services"]) if item.get("services") is not None else None
+    timeline = _timeline(item["timeline"]) if item.get("timeline") is not None else None
+    profile = _profile(item["profile"]) if "profile" in item else None
     selected = _choice(item["selected"], ("", *SELECTIONS))
     result = _choice(item["result"], _RESULTS)
     rows = tuple(_candidate(v) for v in _items(item["candidates"], 24))
-    skipped = tuple(_choice(v, _SKIPS) for v in _items(item["skipped"], len(_SITES)))
+    skipped = tuple(_choice(v, _SKIPS) for v in _items(item["skipped"], len(SITES)))
     excluded = {reason.split(" · ")[0] for reason in skipped}
     if len(excluded) != len(skipped) or any(t.name in excluded for c in rows for t in c.tasks):
         raise ValueError
     comparable = result == "Все сайты ответили"
     if item["comparable"] is not comparable or bool(selected) != (result in _RESULTS[:4]):
         raise ValueError
-    if services and (not selected or result == "Прежний метод без подтверждения"):
+    if (services or profile) and (not selected or result == "Прежний метод без подтверждения"):
         raise ValueError
     if comparable:
         if not rows or skipped or rows[-1].phase != "После запуска" or rows[-1].method != selected:
@@ -260,31 +269,29 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
         ):
             raise ValueError
     return SelectionReport(
-        stamp, selected, result, rows, skipped, comparable, services, timeline
+        stamp, selected, result, rows, skipped, comparable, services, timeline, profile
     ), priority
 
 
 def encode(report: SelectionReport, priority: str) -> bytes:
     """Validate the outgoing data with the same allowlist as the reader."""
     snapshot = asdict(report)
-    if report.timeline is None:
-        del snapshot["timeline"]
-        if report.services is None:
-            del snapshot["services"]
+    version = _FORMAT
+    for code, sections in reversed(_SECTIONS.items()):
+        if not sections or snapshot[sections[-1]] is not None:
+            version = code
+            break
+        del snapshot[sections[-1]]
     raw = json.dumps(
         {
-            "format": _WITH_TIMELINE
-            if report.timeline
-            else _WITH_SERVICES
-            if report.services
-            else _FORMAT,
+            "format": version,
             "version": f"{VERSION}-dev",
             "base": flowseal.BASELINE,
             "priority": priority,
             "report": snapshot,
         },
         ensure_ascii=False,
-        indent=None if report.timeline else 2,
+        indent=None if report.timeline or report.profile else 2,
     ).encode("utf-8")
     if decode(raw) != (report, priority):
         raise ValueError

@@ -8,6 +8,7 @@ from time import strftime
 from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
 from route_manager.flurux_service_report import ServiceRun
+from route_manager.flurux_tasks import OPTIONAL, UNKNOWN, TaskProfile, task_lines
 from route_manager.flurux_timeline import Probe, Recorder, RouteChanged, Timeline
 
 PRIORITIES = ("Все сайты", "YouTube", "Discord")
@@ -119,12 +120,13 @@ class SelectionReport:
     comparable: bool
     services: ServiceRun | None = None
     timeline: Timeline | None = None
+    profile: TaskProfile | None = None
 
-    def guidance(self) -> str:
-        """Describe only the final verification, independently of later service tests."""
-        if not self.selected:
-            return ""
-        final = next(
+    def final_check(self) -> Candidate | None:
+        """Ignore initial trials and abandoned checks when reporting the chosen method."""
+        if not self.selected or self.result == "Прежний метод без подтверждения":
+            return None
+        return next(
             (
                 c
                 for c in reversed(self.candidates)
@@ -132,7 +134,11 @@ class SelectionReport:
             ),
             None,
         )
-        if final is None or self.result == "Прежний метод без подтверждения":
+
+    def guidance(self) -> str:
+        """Describe only the final verification, independently of later service tests."""
+        final = self.final_check()
+        if final is None:
             return ""
         passed = [t.name for t in final.tasks if t.confirmed]
         failed = [t for t in final.tasks if not t.confirmed]
@@ -143,9 +149,9 @@ class SelectionReport:
         if any(t.last_failure == "ошибка сертификата" for t in failed):
             facts.append("Проверьте дату и время Windows и сертификат сайта.")
         elif not self.services and "Discord" in passed and any(t.name == "YouTube" for t in failed):
-            facts.append(
-                "Для YouTube проверьте сайт и видеосегменты отдельно. Статус звонка неизвестен."
-            )
+            facts.append("Для YouTube проверьте сайт и видеосегменты отдельно.")
+            if not self.profile or self.profile.voice in (OPTIONAL, UNKNOWN):
+                facts.append("Статус звонка неизвестен.")
         return " ".join(facts)
 
     def recommendation(self, priority: str) -> str:
@@ -228,12 +234,13 @@ class SelectionReport:
                 None,
                 (
                     f"{self.timestamp} · {self.result} · {label}",
+                    *(task_lines(self) if self.profile else ()),
                     self.guidance(),
                     self.timeline.summary() if self.timeline else "",
                     self.services.summary() if self.services else "",
                     f"{priority} · {self.recommendation(priority)}",
                     "Выбор метода учитывает только HTTPS."
-                    if self.services
+                    if self.services or self.profile
                     else "Только HTTPS. Видео и голос проверяются отдельно.",
                     *self.skipped,
                     *(c.line() for c in self.candidates),

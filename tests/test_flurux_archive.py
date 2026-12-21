@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from route_manager.flurux_archive import MAX_BYTES, decode, encode, read_report, save_report
 from route_manager.flurux_checks import Measurement, Reading, network_marker
 from route_manager.flurux_review import Candidate, Observation, SelectionReport
-from route_manager.flurux_service_report import ReviewScope
+from route_manager.flurux_service_report import ReviewScope, ServiceRun, ServiceSample
+from route_manager.flurux_tasks import OPTIONAL, UNKNOWN, TaskProfile, defaults, task_lines
 from route_manager.flurux_timeline import MAX_STEPS, Probe, Recorder, Step, Timeline, timed
 
 
@@ -35,6 +36,105 @@ class ArchiveTests(unittest.TestCase):
         self.report = SelectionReport(
             "2026-01-02 12:05:01", "split", "Все сайты ответили", (active, fast, checked), (), True
         )
+
+    def test_task_evidence_is_separate_from_selection_and_network_probes(self) -> None:
+        profile = TaskProfile(("YouTube", "Discord"), UNKNOWN, UNKNOWN, self.report.timestamp)
+        self.assertEqual(defaults(self.report).sites, profile.sites)
+        good = ServiceSample("Сайт · Discord", "IPv4", "Успешно", "", 18, None, None, None)
+        rows = (
+            good,
+            replace(good, task="Видео · превью"),
+            replace(good, task="Видео · сегмент 1/2"),
+            replace(good, task="STUN · голосовой порт", loss10=0),
+            replace(good, task="HTTP/3 · YouTube"),
+            replace(good, task="Сайт · YouTube", status="Сбой", stage="Согласование TLS", ms=None),
+        )
+        measured = replace(
+            self.report, services=ServiceRun("2026-01-02 12:06:02", rows), profile=profile
+        )
+        text = "\n".join(task_lines(measured))
+        self.assertIn("выполнено 1 из 4 · со сбоями 1 · нет данных 2", text)
+        self.assertIn("Согласование TLS", text)
+        self.assertIn("12:06:02", text)
+        self.assertIn("Звонок · нет оценки пользователя", text)
+        self.assertIn("Видео · нет оценки пользователя", text)
+        confirmed = replace(
+            measured, profile=replace(profile, video="Есть остановки", voice="Слышно обоих")
+        )
+        self.assertIn("выполнено 2 из 4 · со сбоями 2 · нет данных 0", task_lines(confirmed)[0])
+        for priority in ("YouTube", "Discord", "Все сайты"):
+            self.assertEqual(
+                confirmed.recommendation(priority), self.report.recommendation(priority)
+            )
+            raw = encode(confirmed, priority)
+            self.assertIn(b"flurux.https-review/4", raw)
+            self.assertEqual(decode(raw), (confirmed, priority))
+            self.assertIn("Звонок · пользователь · Слышно обоих", confirmed.text(priority))
+
+    def test_task_summary_keeps_family_mismatches_and_unknowns_visible(self) -> None:
+        ipv4 = ServiceSample("Сайт · YouTube", "IPv4", "Успешно", "", 12, None, None, None)
+        profile = TaskProfile(("YouTube",), OPTIONAL, OPTIONAL, self.report.timestamp)
+        for result, stage, expected in (
+            ("Пропущено", "", "нет данных 1"),
+            ("Не измерено", "DNS", "нет данных 1"),
+            ("Сбой", "HTTP 429", "нет данных 1"),
+            ("Сбой", "HTTP 403", "со сбоями 1"),
+            ("Успешно", "", "выполнено 1 из 1"),
+        ):
+            with self.subTest(result=result, stage=stage):
+                ipv6 = replace(ipv4, family="IPv6", status=result, stage=stage, ms=None)
+                run = ServiceRun(self.report.timestamp, (ipv4, ipv6))
+                lines = task_lines(replace(self.report, services=run, profile=profile))
+                self.assertIn(expected, lines[0])
+                self.assertIn("IPv4", lines[1])
+                self.assertIn("IPv6", lines[1])
+        self.assertIn("выполнено 2 из 2", task_lines(self.report)[0])
+        missing = replace(self.report, profile=replace(profile, sites=("Свой сайт",)))
+        self.assertIn("нет данных 1", task_lines(missing)[0])
+        self.assertEqual(
+            task_lines(replace(self.report, profile=replace(profile, sites=()))),
+            ["Задачи не выбраны."],
+        )
+
+    def test_dropped_trials_do_not_prove_access(self) -> None:
+        for result, selected in (
+            ("Сеть изменилась. Замеры недействительны", ""),
+            ("Подбор отменён", ""),
+            ("Прежний метод без подтверждения", "split"),
+        ):
+            with self.subTest(result=result):
+                report = replace(self.report, selected=selected, result=result, comparable=False)
+                self.assertIn("нет данных 2", task_lines(report)[0])
+                profile = replace(defaults(report), updated=report.timestamp)
+                with self.assertRaises(ValueError):
+                    encode(replace(report, profile=profile), "Все сайты")
+        skipped = replace(self.report, candidates=(), skipped=("YouTube · HTTP 429",))
+        self.assertIn("HTTP 429", task_lines(skipped)[1])
+
+    def test_task_archive_accepts_only_fixed_choices_and_recomputes_totals(self) -> None:
+        report = replace(
+            self.report,
+            profile=TaskProfile(("Discord",), "Без остановок", "Нет звука", self.report.timestamp),
+            timeline=Timeline("Подключение", 40, (), False),
+        )
+        raw = encode(report, "Discord")
+        self.assertEqual(decode(raw), (report, "Discord"))
+        for key, invalid in (
+            ("voice", "user@example.invalid"),
+            ("video", "https://private.invalid"),
+            ("updated", "not a date"),
+            ("sites", ["YouTube", "YouTube"]),
+            ("sites", ["private.invalid"]),
+            ("sites", [True]),
+            ("voice", {}),
+            ("score", 10),
+        ):
+            doc = json.loads(raw)
+            doc["report"]["profile"][key] = invalid
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                decode(json.dumps(doc).encode())
+        with self.assertRaises(ValueError):
+            decode(raw.replace(b"review/4", b"review/3"))
 
     def test_elapsed_clock_counts_a_parallel_round_once_and_restarts(self) -> None:
         values = [0, 10, 110, 130, 150, 170, 90000, 90010]

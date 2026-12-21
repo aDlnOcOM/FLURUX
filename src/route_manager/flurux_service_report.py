@@ -151,7 +151,7 @@ class ServiceRun:
         if any(row.task.startswith("Видео") for row in self.rows):
             lines.append("Загрузка превью и сегментов не подтверждает воспроизведение.")
         if any(row.task.startswith("STUN") for row in self.rows):
-            lines.append("STUN проверяет UDP. Качество звонка в Discord не измерено.")
+            lines.append("STUN проверяет UDP. По этому замеру нельзя оценить слышимость в Discord.")
         return lines
 
 
