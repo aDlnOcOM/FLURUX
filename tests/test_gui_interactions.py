@@ -833,7 +833,7 @@ class DesktopTests(unittest.TestCase):
         from route_manager.flurux_policy import MODE
         from route_manager.flurux_review import SelectionReport
         from route_manager.flurux_service_report import ReviewScope
-        from route_manager.flurux_timeline import Step, Timeline
+        from route_manager.flurux_timeline import EngineUsage, Step, Timeline
         from route_manager.runtime import Session
 
         app = self.app
@@ -853,7 +853,14 @@ class DesktopTests(unittest.TestCase):
             "Подключение", 105, (Step(1, 92, "Запуск метода", "split", "", ()),), False
         )
         item = SelectionReport(
-            "2026-01-01 12:00:00", "split", "Частичный результат", (), (), False, timeline=timeline
+            "2026-01-01 12:00:00",
+            "split",
+            "Частичный результат",
+            (),
+            (),
+            False,
+            timeline=timeline,
+            engine=(EngineUsage(1, 3500, None, 4096, 14),),
         )
         history.show_report(item, scope)
         panel.open()
@@ -897,6 +904,9 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("Из файла", history._summary())
         history.steps.invoke()
         self.assertIn("Ход попытки", history._summary())
+        self.assertIn("CPU 3.5 мс · пик памяти 4.0 МиБ", history._summary())
+        self.assertIn("CPU 3.5 мс", "\n".join(history._summary().splitlines()[:8]))
+        self.assertIn("вне этапов 13 мс", history._summary())
         self.assertIn("92 мс", history._summary())
         self.assertIn("Из файла", history._summary())
         self.assertNotIn("STUN", history._summary())

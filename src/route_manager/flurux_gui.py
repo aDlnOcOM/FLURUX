@@ -336,10 +336,13 @@ class HistoryPanel(ttk.Frame):
             return prefix + "\n".join(lines)
         if self.section == "timeline" and self.report.timeline:
             timeline = self.report.timeline
-            lines = [timeline.summary()]
+            engine = self.report.engine or ()
+            lines = [timeline.heading(), *timeline.cost_lines(engine)]
+            if deviation := timeline.first_deviation():
+                lines.append(deviation)
             if self.report.history:
                 lines.append(self.report.history.summary())
-            return prefix + "\n".join([*lines, *timeline.lines(), self.report.result])
+            return prefix + "\n".join([*lines, *timeline.lines(engine), self.report.result])
         if self.section == "services" and self.report.services:
             return prefix + "\n".join(
                 [self.report.services.summary(), *self.report.services.lines()]
