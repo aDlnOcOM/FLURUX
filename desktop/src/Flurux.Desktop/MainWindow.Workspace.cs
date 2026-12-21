@@ -75,7 +75,7 @@ public partial class MainWindow
         Editor.Visibility = Visibility.Collapsed;
         Home.Visibility = Visibility.Visible;
         Bottom.Text = "ПОДКЛЮЧЕНИЕ";
-        BottomRight.Text = "FLURUX  /  0.9.2-dev";
+        BottomRight.Text = "FLURUX  /  0.9.3-dev";
         if (IsLoaded)
         {
             Connect.Focus();
