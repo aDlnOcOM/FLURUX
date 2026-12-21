@@ -23,10 +23,12 @@ from route_manager.flurux_service_report import ServiceRun, ServiceSample
 from route_manager.flurux_tasks import SITES, VIDEO, VOICE, TaskProfile
 from route_manager.flurux_timeline import (
     INTERRUPTIONS,
+    LAUNCH_PHASES,
     MAX_MS,
     MAX_STEPS,
     ORIGINS,
     PHASES,
+    EngineUsage,
     Probe,
     Step,
     Timeline,
@@ -38,6 +40,7 @@ _WITH_SERVICES = "flurux.https-review/2"
 _WITH_TIMELINE = "flurux.https-review/3"
 _WITH_PROFILE = "flurux.https-review/4"
 _WITH_HISTORY = "flurux.https-review/5"
+_WITH_ENGINE = "flurux.https-review/6"
 # Each version requires its newest section. Earlier sections may be null.
 _SECTIONS = {
     _FORMAT: (),
@@ -45,6 +48,7 @@ _SECTIONS = {
     _WITH_TIMELINE: ("services", "timeline"),
     _WITH_PROFILE: ("services", "timeline", "profile"),
     _WITH_HISTORY: ("services", "timeline", "profile", "history"),
+    _WITH_ENGINE: ("services", "timeline", "profile", "history", "engine"),
 }
 _SKIPS = {
     f"{site} · {reason}" for site in SITES for reason in ("HTTP 429", "сбой DNS", "цель недоступна")
@@ -206,16 +210,39 @@ def _timeline(value: object) -> Timeline:
         probes = tuple(_probe(p, lookup) for p in _items(data["probes"], len(SITES)))
         if len({p.name for p in probes}) != len(probes):
             raise ValueError
-        if probes and phase in (
-            "Запуск метода",
-            "Запуск выбранного метода",
-            "Возврат к прежнему методу",
-        ):
+        if probes and phase in LAUNCH_PHASES:
             raise ValueError
         if phase == "Другой адрес" and any(p.name != "YouTube" for p in probes):
             raise ValueError
         steps.append(Step(start, length, phase, method, interruption, probes))
     return Timeline(origin, duration, tuple(steps), truncated)
+
+
+def _engine(value: object, timeline: Timeline | None) -> tuple[EngineUsage, ...]:
+    if timeline is None:
+        raise ValueError
+    samples: list[EngineUsage] = []
+    previous = 0
+    for raw in _items(value, len(timeline.steps)):
+        item = _fields(raw, "step start_us work_us peak_kib reads")
+        number = _number(item["step"], previous + 1, len(timeline.steps))
+        step = timeline.steps[number - 1]
+        if step.phase not in LAUNCH_PHASES or step.interruption:
+            raise ValueError
+        previous = number
+        work = item["work_us"]
+        samples.append(
+            EngineUsage(
+                number,
+                _number(item["start_us"], 0, 2**63 - 1),
+                None if work is None else _number(work, 0, 2**63 - 1),
+                _number(item["peak_kib"], 1, 2**32 - 1),
+                _number(item["reads"], 0, 2**64 - 1),
+            )
+        )
+    if not samples:
+        raise ValueError
+    return tuple(samples)
 
 
 def _history(value: object, timeline: Timeline | None, result: str) -> HistoryDecision:
@@ -263,7 +290,10 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
     profile = _profile(item["profile"]) if item.get("profile") is not None else None
     selected = _choice(item["selected"], ("", *SELECTIONS))
     result = _choice(item["result"], _RESULTS)
-    history = _history(item["history"], timeline, result) if "history" in item else None
+    history = (
+        _history(item["history"], timeline, result) if item.get("history") is not None else None
+    )
+    engine = _engine(item["engine"], timeline) if "engine" in item else None
     rows = tuple(_candidate(v) for v in _items(item["candidates"], 24))
     skipped = tuple(_choice(v, _SKIPS) for v in _items(item["skipped"], len(SITES)))
     excluded = {reason.split(" · ")[0] for reason in skipped}
@@ -290,7 +320,17 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
         ):
             raise ValueError
     return SelectionReport(
-        stamp, selected, result, rows, skipped, comparable, services, timeline, profile, history
+        stamp,
+        selected,
+        result,
+        rows,
+        skipped,
+        comparable,
+        services,
+        timeline,
+        profile,
+        history,
+        engine,
     ), priority
 
 

@@ -10,7 +10,7 @@ from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
 from route_manager.flurux_service_report import ServiceRun
 from route_manager.flurux_tasks import OPTIONAL, UNKNOWN, TaskProfile, task_lines
-from route_manager.flurux_timeline import Probe, Recorder, RouteChanged, Timeline
+from route_manager.flurux_timeline import EngineUsage, Probe, Recorder, RouteChanged, Timeline
 
 PRIORITIES = ("Все сайты", "YouTube", "Discord")
 TIMEOUTS = {
@@ -123,6 +123,7 @@ class SelectionReport:
     timeline: Timeline | None = None
     profile: TaskProfile | None = None
     history: HistoryDecision | None = None
+    engine: tuple[EngineUsage, ...] | None = None
 
     def final_check(self) -> Candidate | None:
         """Ignore initial trials and abandoned checks when reporting the chosen method."""
@@ -248,7 +249,8 @@ class SelectionReport:
                     *self.skipped,
                     *(c.line() for c in self.candidates),
                     *(self.services.lines() if self.services else ()),
-                    *(self.timeline.lines() if self.timeline else ()),
+                    *(self.timeline.cost_lines(self.engine or ()) if self.timeline else ()),
+                    *(self.timeline.lines(self.engine or ()) if self.timeline else ()),
                 ),
             )
         )
@@ -284,6 +286,7 @@ class SelectionAttempt:
             return
         self.pending = False
         timeline = self.recorder.finish() if self.recorder else None
+        engine = tuple(self.recorder.engine) if self.recorder and self.recorder.engine else None
         self.recorder = None
         excluded = set(self.unavailable)
         if self.publish:
@@ -310,6 +313,7 @@ class SelectionAttempt:
                     comparable,
                     timeline=timeline,
                     history=self.history,
+                    engine=engine,
                 )
             )
         self.trials.clear()

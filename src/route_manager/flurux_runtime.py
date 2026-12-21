@@ -750,9 +750,16 @@ def run_adaptive(
         raise ValueError("Не задан профиль Zapret-FLURUX.")
     control = recovery or RecoveryControl()
     attempt = SelectionAttempt(review)
+
+    def measure(reading: EngineReading) -> None:
+        if attempt.recorder:
+            attempt.recorder.measure(reading)
+        if metrics:
+            metrics(reading)
+
     with attempt.monitor(), ExitStack() as stack:
         bench = Benchmark(stack)
-        bench.metrics = metrics
+        bench.metrics = measure if review is not None else metrics
         method = p.initial_method
         pace = WatchPace(int(p.interval))
         offset = randbelow(len(METHODS))

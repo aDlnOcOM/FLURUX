@@ -5,7 +5,8 @@ import json
 import sys
 import tempfile
 import threading
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager import windows  # noqa: E402
 from route_manager.config import ZapretConfig  # noqa: E402
+from route_manager.engine_metrics import EngineReading  # noqa: E402
 from route_manager.flurux_archive import decode, encode  # noqa: E402
 from route_manager.flurux_memory import LIFETIME, HistoryDecision, SelectionMemory  # noqa: E402
 from route_manager.flurux_policy import METHODS, SELECTIONS, Policy  # noqa: E402
@@ -533,6 +535,15 @@ class RecoveryTests(TestCase):
                     self.assertEqual(code[5:], self.p.code(incumbent)[5:])
 
     def test_second_series_failure_restores_previous_choice_without_cache_update(self) -> None:
+        @contextmanager
+        def running(cfg: ZapretConfig, stop: threading.Event) -> Iterator[Callable[[], None]]:
+            self.bench.metrics(EngineReading("private.invalid", True, 50, 1, 2048, 2))
+            try:
+                yield lambda: None
+            finally:
+                self.bench.metrics(EngineReading("private.invalid", False, 90, 3, 4096, 10))
+
+        self.bench.running.side_effect = running
         for failure in (ERROR, Reply(429, None), RouteChanged("moved")):
             with self.subTest(failure=failure):
                 self.sites.unavailable.clear()
@@ -552,6 +563,7 @@ class RecoveryTests(TestCase):
 
                 with patch(RUNTIME + "_watch", side_effect=[self.sites, None]):
                     before = len(self.reviews)
+                    metrics = Mock()
                     run_adaptive(
                         self.cfg,
                         stop,
@@ -560,15 +572,28 @@ class RecoveryTests(TestCase):
                         ready,
                         self.outcome,
                         memory=self.memory,
+                        metrics=metrics,
                         review=self.reviews.append,
                     )
                 first, recovery = self.reviews[before:]
+                self.assertEqual(metrics.call_count, 8)
+                assert first.engine and recovery.engine
+                self.assertEqual([e.work_us for e in first.engine], [None])
+                self.assertEqual([e.work_us for e in recovery.engine], [3000, 3000, None])
+                self.assertIn("попыток возврата 1", recovery.text("Discord"))
+                self.assertIn("готово 3 из 3 · перезапусков маршрута 2", recovery.text("Discord"))
+                self.assertIn("CPU 9.0 мс", recovery.text("Discord"))
+                self.assertNotIn(b"private.invalid", encode(recovery, "Discord"))
                 assert first.timeline is not None and recovery.timeline is not None
                 self.assertEqual(first.timeline.origin, "Подключение")
                 self.assertEqual(first.timeline.steps[-1].phase, "Из памяти")
                 self.assertEqual(recovery.timeline.origin, "Восстановление")
                 self.assertEqual(recovery.history, HistoryDecision("recovery"))
                 phases = [step.phase for step in recovery.timeline.steps]
+                self.assertEqual(
+                    [phases[e.step - 1] for e in recovery.engine],
+                    ["Запуск метода", "Запуск выбранного метода", "Возврат к прежнему методу"],
+                )
                 self.assertNotIn("Из памяти", phases)
                 self.assertIn("Проверка YouTube", phases)
                 self.assertEqual(phases[-1], "Возврат к прежнему методу")
@@ -807,6 +832,7 @@ class RecoveryTests(TestCase):
             if p.name == "Discord"
         ]
         self.assertEqual(len(measured), 1)
+        self.assertIn("HTTP 429 — 1", "\n".join(timeline.cost_lines()))
 
     def test_timeline_keeps_first_failure_and_secondary_address_separate(self) -> None:
         self.sites.alternate = "2001:db8::22"
@@ -833,6 +859,7 @@ class RecoveryTests(TestCase):
         self.assertNotIn("2001:db8", repr(report))
         self.assertEqual(timeline.steps[3].phase, "Другой адрес")
         self.assertEqual(timeline.steps[3].probes[0].family, "IPv6")
+        self.assertIn("на другом адресе 1", "\n".join(timeline.cost_lines()))
         self.assertEqual(timeline.steps[-1].phase, "После запуска")
         self.assertEqual(report.result, "Все сайты ответили")
         self.assertEqual(

@@ -10,13 +10,22 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_archive import MAX_BYTES, decode, encode, read_report, save_report
 from route_manager.flurux_checks import Measurement, Reading, network_marker
 from route_manager.flurux_memory import HistoryDecision
 from route_manager.flurux_review import Candidate, Observation, SelectionReport
 from route_manager.flurux_service_report import ReviewScope, ServiceRun, ServiceSample
 from route_manager.flurux_tasks import OPTIONAL, UNKNOWN, TaskProfile, defaults, task_lines
-from route_manager.flurux_timeline import MAX_STEPS, Probe, Recorder, Step, Timeline, timed
+from route_manager.flurux_timeline import (
+    MAX_STEPS,
+    EngineUsage,
+    Probe,
+    Recorder,
+    Step,
+    Timeline,
+    timed,
+)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -187,9 +196,99 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(timeline.steps[0].duration_ms, 100)
         self.assertEqual(timeline.steps[1].start_ms, 130)
         self.assertIn("№2", timeline.summary())
+        cost = "\n".join(timeline.cost_lines())
+        self.assertIn("HTTPS 120 мс · вне этапов 50 мс", cost)
+        self.assertIn("Дольше всего · №1", cost)
+        self.assertIn("успешно 2 из 2", cost)
+        self.assertIn("Прервано этапов 1", cost)
         self.assertNotIn("secret", repr(timeline))
         self.assertEqual(resumed.duration_ms, 10)
         self.assertFalse(resumed.steps)
+        self.assertIn("Нет записанных этапов", resumed.cost_lines()[0])
+
+    def test_engine_samples_follow_ready_launches_and_validate_on_replay(self) -> None:
+        steps = (
+            Step(0, 4, "Поиск адресов", "", "", (Probe("Discord", "IPv4", "", None),)),
+            Step(5, 5, "Запуск метода", "split", "ошибка", ()),
+            Step(11, 20, "Запуск метода", "overlap", "", ()),
+            Step(32, 20, "Запуск выбранного метода", "split", "", ()),
+        )
+        timeline = Timeline("Подключение", 55, steps, False)
+        engine = (EngineUsage(3, 1210, 4000, 5120, 9), EngineUsage(4, 2030, None, 4096, 5))
+        report = replace(self.report, timeline=timeline, engine=engine)
+        raw = encode(report, "Discord")
+        self.assertIn(b"flurux.https-review/6", raw)
+        self.assertEqual(decode(raw), (report, "Discord"))
+        view = report.text("Discord")
+        self.assertIn("DNS 4 мс · запуски 45 мс · вне этапов 6 мс", view)
+        self.assertNotIn("Пробы HTTPS", view)
+        self.assertIn("готово 2 из 3", view)
+        self.assertIn("CPU 7.2 мс · пик памяти 5.0 МиБ · чтений 14", view)
+        self.assertIn("работа нет замера", view)
+        self.assertIn("с замером работы 1", view)
+        self.assertNotIn("пик памяти", replace(report, engine=None).text("Discord"))
+        single = replace(timeline, origin="Восстановление")
+        self.assertIn("готово 2 из 3 · перезапусков маршрута 1", "\n".join(single.cost_lines()))
+        no_route = replace(single, steps=steps[:-1])
+        self.assertIn("готово 1 из 2 · перезапусков маршрута 0", "\n".join(no_route.cost_lines()))
+        for key, invalid in (
+            ("step", 1),
+            ("step", 2),
+            ("step", 4),
+            ("step", 5),
+            ("step", True),
+            ("reads", -1),
+            ("reads", 2**64),
+            ("start_us", None),
+            ("work_us", 0.5),
+            ("peak_kib", 0),
+            ("peak_kib", 2**32),
+            ("pid", 123),
+            ("path", "private.exe"),
+        ):
+            doc = json.loads(raw)
+            doc["report"]["engine"][0][key] = invalid
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                decode(json.dumps(doc).encode())
+        for invalid_report in (
+            replace(report, engine=()),
+            replace(report, timeline=None),
+            replace(report, engine=engine[::-1]),
+        ):
+            with self.assertRaises(ValueError):
+                encode(invalid_report, "Discord")
+
+    def test_missing_and_unrecorded_starts_cannot_receive_stop_counters(self) -> None:
+        recorder = Recorder("Восстановление")
+        start = EngineReading("secret", True, 100, 1.2345, 1024, 4)
+        work = EngineReading("secret", False, 300, 0, 2048, 12)
+        recorder.measure(work)
+        with self.assertRaises(OSError), timed(recorder, "Запуск метода", "split"):
+            recorder.measure(start)
+            raise OSError
+        with timed(recorder, "Запуск метода", "split"):
+            recorder.measure(start)
+        recorder.measure(work)
+        recorder.measure(work)
+        with timed(recorder, "Запуск метода", "split"):
+            pass
+        recorder.measure(work)
+        for _ in range(MAX_STEPS):
+            with timed(recorder, "Запуск метода", "split"):
+                recorder.measure(start)
+            recorder.measure(work)
+        timeline = recorder.finish()
+        self.assertTrue(timeline.truncated)
+        self.assertEqual(len(recorder.engine), MAX_STEPS - 2)
+        self.assertEqual(
+            recorder.engine[0], EngineUsage(2, round(start.cpu_ms * 1000), 0, 2048, 16)
+        )
+        self.assertEqual(recorder.engine[-1].step, MAX_STEPS)
+        report = replace(self.report, timeline=timeline, engine=tuple(recorder.engine))
+        self.assertNotIn("вне этапов", report.text("Discord"))
+        self.assertIn("только записанные этапы", report.text("Discord"))
+        self.assertIn("работа 0.0 мс", report.text("Discord"))
+        self.assertNotIn(b"secret", encode(report, "Discord"))
 
     def test_timeline_archive_rejects_invalid_order_and_private_fields(self) -> None:
         first = Step(0, 10, "Поиск адресов", "", "", (Probe("Свой сайт", "IPv4", "", None),))
