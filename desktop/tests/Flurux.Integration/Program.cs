@@ -118,12 +118,24 @@ internal static class Program
         window.Show();
         await Until(() => model.Online && model.CanAct);
         Check(model.Simple && !model.CanExport, "Dumb-mode");
-        Capture(window, folder, "FLURUX-0.9.2-dev");
-        var run = new ButtonAutomationPeer(window.Run);
-        ((IInvokeProvider)run.GetPattern(PatternInterface.Invoke)!).Invoke();
-        await Until(() => model.Running);
+        Click(window.CoreButton);
+        await Until(() => model.Running && model.CanAct && window.MovingBlocks == 0);
+        window.UpdateLayout();
+        double ratio = window.CoreCard.ActualWidth * window.CoreCard.ActualHeight /
+            (window.Shell.ActualWidth * window.Shell.ActualHeight);
+        Check(window.Home.IsVisible && window.CoreOverlay.IsVisible && ratio is > .11 and < .14 &&
+            window.CoreSteps.Items.Count == 4 && Children<Button>(window.CoreCard).Count() == 1,
+            "compact overlay with four steps and one button");
+        Check(model.Checks[2].State == "active", "live process responses");
+        Capture(window,folder,"core-running");
+        window.DismissCore();
+        Check(window.Home.IsVisible && !window.CoreOverlay.IsVisible && model.Running, "dismiss preserves the test");
+        Click(window.CoreButton);
         await Until(() => model.CanExport);
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
+        await Until(() => window.MovingBlocks == 0);
+        Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
+        Capture(window, folder, "FLURUX-0.9.1-dev");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -132,18 +144,22 @@ internal static class Program
         ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
         Check(!model.Simple, "full mode");
         model.Simulate = true;
-        await model.ActAsync();
+        Click(window.Run);
+        await Until(() => model.Running);
         await Until(() => model.CanExport);
         Check(model.Progress == 3 && model.Result == "Код 42", "controlled failure");
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-0.9.2-dev-detail");
-        var edge = window.Options.TranslatePoint(new Point(0, window.Options.ActualHeight), window.Shell);
-        Check(edge.Y <= window.Shell.ActualHeight - 42, "options visible at 800x590");
-        await model.ActAsync();
-        await model.ActAsync();
-        Check(model.Result == "Отменено", "UI cancel");
+        Capture(window, folder, "FLURUX-0.9.1-dev-detail");
+        var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
+        Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
+            window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");
+        Click(window.Run);
+        await Until(() => model.Running && model.CanAct);
+        Click(window.Run);
+        await Until(() => model.CanExport);
+        Check(model.Result == "Отменено" && model.Outcome == "Проверка отменена", "UI cancel");
         window.Close();
         await Until(() => !window.IsVisible);
     }
@@ -183,13 +199,19 @@ internal static class Program
             Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
             Check(state!.Simple && !state.Active && state.Status == "Отключено", "real workspace ready");
             Capture(window,folder,"home");
+            Click(window.CoreButton);
+            await Until(() => window.CoreOverlay.IsVisible && model.CanExport && window.MovingBlocks == 0);
+            Check(window.Home.IsVisible && window.CoreSteps.Items.Count == 4 && window.Run.IsEnabled &&
+                model.Progress == 4 && !state.Active, "core test keeps the current connection page");
+            Capture(window,folder,"core-popup");
+            window.DismissCore();
             Click(window.Toolbar.Children.OfType<Button>().First());
             await Until(() => window.Editor.IsVisible && state.Editor?.Key == "simple");
             if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
                 Check(window.MovingBlocks >= 4, "staggered editor entrance");
             await Until(() => window.MovingBlocks == 0);
             Capture(window,folder,"preferences");
-            Check(!window.Home.IsVisible && !window.LocalPanel.IsVisible && !window.Rotor.Moving, "only editor is visible");
+            Check(!window.Home.IsVisible && !window.CoreOverlay.IsVisible && !window.Rotor.Moving, "only editor is visible");
             var choice = Children<ComboBox>(window.EditorBody).First();
             choice.SelectedIndex = 1;
             await Until(() => state.Bridge == (string)choice.SelectedItem);

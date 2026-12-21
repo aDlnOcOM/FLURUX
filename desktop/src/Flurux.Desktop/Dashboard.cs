@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace Flurux.Desktop;
 
+internal sealed record CoreCheck(string Name, string Value, string State = "waiting");
+
 internal sealed class Dashboard : INotifyPropertyChanged, IDisposable
 {
     private readonly CoreClient client = new();
@@ -30,10 +32,52 @@ internal sealed class Dashboard : INotifyPropertyChanged, IDisposable
         set { if (simple == value) return; simple = value; Notify(); }
     }
     public string Mode => simple ? "Простой режим" : "Полный режим";
-    public string Scenario => simulate ? "Контрольный сбой" : "Штатный запуск";
-    public string Button => busy ? "Ожидание…" : !online ? "Подключить ядро" :
-        Running ? "Отменить проверку" : current?.OperationId == null ? "Начать проверку" : "Повторить проверку";
-    public string Link => online ? "На связи" : busy ? "Запуск…" : "Нет связи";
+    public string Button => busy ? "Ожидание…" : Running ? "Отменить" :
+        online && current?.OperationId == null ? "Проверить" : "Повторить";
+
+    public CoreCheck[] Checks
+    {
+        get
+        {
+            var items = new CoreCheck[] {
+                new("Связь с ядром", online ? "На связи" : busy ? "Подключение" : "Нет связи",
+                    online ? "ok" : busy ? "active" : "error"),
+                new("Запуск процесса", "Ожидание"),
+                new("Ответы процесса", "Ожидание"),
+                new("Завершение", "Ожидание")
+            };
+            if (!online || current?.OperationId == null) return items;
+            if (current.ReasonId == "spawn_failed")
+            {
+                items[1] = new("Запуск процесса", Result, "error");
+                return items;
+            }
+            items[1] = new("Запуск процесса", "Запущен", "ok");
+            bool complete = current.Step == 4;
+            items[2] = new("Ответы процесса", Stage, complete ? "ok" : Running ? "active" :
+                current.Status == "cancelled" ? "waiting" : "error");
+            if (Running && !complete) return items;
+            items[3] = new("Завершение", Result, current.Status switch
+            {
+                "running" => "active",
+                "succeeded" => "ok",
+                "cancelled" => "waiting",
+                _ => "error"
+            });
+            return items;
+        }
+    }
+
+    public string Outcome => failure ?? (current?.Status switch
+    {
+        "succeeded" => "Проверка пройдена",
+        "failed" when current.Step == 3 && current.ExitCode == 42 => "Сбой на этапе 3 · код 42",
+        "failed" when current.Step == 0 => "Сбой до первого ответа",
+        "failed" => $"Сбой после этапа {current.Step}",
+        "timeout" => $"Нет ответа · {Stage}",
+        "cancelled" => "Проверка отменена",
+        _ => Status
+    });
     public string Status => !online ? busy ? "Запуск ядра" : "Связь потеряна" : current?.Status switch
     {
         "running" => "Идёт проверка",
@@ -43,17 +87,6 @@ internal sealed class Dashboard : INotifyPropertyChanged, IDisposable
         "timeout" => "Время истекло",
         _ => "Готово к проверке"
     };
-    public string Hint => failure ?? (current?.Status switch
-    {
-        "running" => "Ядро следит за тестовым процессом. Проверку можно отменить.",
-        "succeeded" => "Процесс прошёл четыре этапа. Можно сохранить локальный отчёт.",
-        "cancelled" => "Ядро остановило тестовый процесс. Проверку можно запустить снова.",
-        "failed" => current.ExitCode == 42 ? "Контрольный сбой на третьем этапе. Ядро получило код 42." :
-            "Не удалось выполнить проверку. Сохраните отчёт с кодом ошибки.",
-        "timeout" => "Нет ответа от тестового процесса. Ядро завершило его.",
-        _ => simulate ? "Процесс завершится на третьем этапе с тестовым кодом 42." :
-            "Проверьте запуск и остановку тестового процесса. Настройки сети останутся прежними."
-    });
     public string Stage => !online || current?.OperationId == null ? "Ожидает запуска" :
         $"{current.Step} из 4";
     public int Progress => online ? current?.Step ?? 0 : 0;
@@ -92,13 +125,21 @@ internal sealed class Dashboard : INotifyPropertyChanged, IDisposable
         if (closing) return;
         online = false;
         failure = File.Exists(binary)
-            ? "Проверьте связь с ядром. Повторное подключение запросит состояние операции."
-            : "Файл FLURUX.Core.exe отсутствует. Распакуйте весь комплект в одну папку.";
+            ? "Потеряна связь с ядром"
+            : "Файл FLURUX.Core.exe не найден";
         Notify();
     }
 
     public Task ConnectAsync() => ExecuteAsync(true);
-    public Task ActAsync() => ExecuteAsync(!online);
+    public async Task ActAsync()
+    {
+        if (!online)
+        {
+            await ConnectAsync();
+            if (!online || Running) return;
+        }
+        await ExecuteAsync(false);
+    }
     private async Task ExecuteAsync(bool connect)
     {
         if (busy || closing) return;
