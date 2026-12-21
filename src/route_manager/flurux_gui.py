@@ -14,7 +14,7 @@ from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
 from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_archive import read_report, save_report
-from route_manager.flurux_memory import FILENAME, SavedChoice, SelectionMemory
+from route_manager.flurux_memory import FILENAME, LIFETIME, SavedChoice, SelectionMemory
 from route_manager.flurux_policy import (
     CHOICES,
     INTERVALS,
@@ -219,9 +219,8 @@ class HistoryPanel(ttk.Frame):
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
         scroll.pack(side="right", fill="y", before=self.text)
         self.text.configure(yscrollcommand=scroll.set)
-        ttk.Label(self, text="Сохранённые методы · 24 часа", style="Muted.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(6, 3)
-        )
+        self.expiry = ttk.Label(self, text="Сохранённые методы · 24 часа", style="Muted.TLabel")
+        self.expiry.grid(row=4, column=0, sticky="w", pady=(6, 3))
         actions = ttk.Frame(self)
         actions.grid(row=5, column=0, sticky="ew")
         self.drop = ttk.Button(actions, text="Забыть сеть", command=self._forget, state="disabled")
@@ -337,7 +336,10 @@ class HistoryPanel(ttk.Frame):
             return prefix + "\n".join(lines)
         if self.section == "timeline" and self.report.timeline:
             timeline = self.report.timeline
-            return prefix + "\n".join([timeline.summary(), *timeline.lines(), self.report.result])
+            lines = [timeline.summary()]
+            if self.report.history:
+                lines.append(self.report.history.summary())
+            return prefix + "\n".join([*lines, *timeline.lines(), self.report.result])
         if self.section == "services" and self.report.services:
             return prefix + "\n".join(
                 [self.report.services.summary(), *self.report.services.lines()]
@@ -477,6 +479,11 @@ class HistoryPanel(ttk.Frame):
     def _controls(self, event: object = None) -> None:
         index = self.saved.current()
         valid = 0 <= index < len(self.records)
+        title = "Сохранённые методы · 24 часа"
+        if valid:
+            until = strftime("%d.%m %H:%M:%S", localtime(self.records[index].time + LIFETIME))
+            title = f"Сохранённые методы · локальная запись до {until}"
+        self.expiry.configure(text=title)
         locked = self.preview is not None or self.panel.forget_button.instate(["disabled"])
         self.drop.configure(
             state="normal" if valid and not locked else "disabled",

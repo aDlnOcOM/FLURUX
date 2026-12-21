@@ -137,6 +137,59 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(history.memory.read("a" * 64), "")
         self.assertEqual(history.memory.read("c" * 64), "disorder")
 
+    def test_history_explanation_replays_after_reset_and_expiry_tracks_selection(self) -> None:
+        from time import localtime, strftime
+
+        from route_manager.flurux_memory import LIFETIME, HistoryDecision
+        from route_manager.flurux_review import SelectionReport
+        from route_manager.flurux_timeline import Timeline
+
+        panel = self.app.flurux
+        history = panel.history
+        self.view.execute("mode", "off")
+        self.view.execute("open", "flurux")
+        panel.pages.select(history)
+        self.root.update()
+        with patch("route_manager.flurux_memory.time", return_value=1700000000) as clock:
+            history.memory.save("a" * 64, "split", (b"private-network",))
+            clock.return_value += 3600
+            history.memory.save("b" * 64, "overlap", (b"other-network",))
+            previous = history.memory.path.read_bytes()
+            history.refresh()
+            for index in (0, 1):
+                history.saved.current(index)
+                history.saved.event_generate("<<ComboboxSelected>>")
+                self.root.update()
+                until = strftime(
+                    "%d.%m %H:%M:%S", localtime(history.records[index].time + LIFETIME)
+                )
+                self.assertIn(until, str(history.expiry.cget("text")))
+            self.assertEqual(history.memory.path.read_bytes(), previous)
+        report = SelectionReport(
+            "2026-01-01 12:02:00",
+            "split",
+            "Частичный результат",
+            (),
+            (),
+            False,
+            timeline=Timeline("Подключение", 100, (), False),
+            history=HistoryDecision("conditions", write="partial"),
+        )
+        history.show_report(report)
+        target = Path(os.environ["LOCALAPPDATA"]) / "history.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
+            history.save_file.invoke()
+        self.assertNotIn("private-network", target.read_text("utf-8"))
+        self.assertTrue(history.memory.forget())
+        history.clear_reports()
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(target)):
+            history.open_file.invoke()
+        self.assertIn("Сеть знакома", history._summary())
+        history.steps.invoke()
+        self.assertIn("Сеть знакома", history._summary())
+        self.assertIn("Частичный результат не записан", history._summary())
+        self.assertFalse(history.memory.path.exists())
+
     def test_task_observations_stay_with_the_selected_attempt_and_are_read_only_in_files(
         self,
     ) -> None:
