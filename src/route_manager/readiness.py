@@ -2,6 +2,7 @@
 
 import ctypes as ct
 import hashlib
+import json
 import socket
 import stat
 import struct
@@ -11,7 +12,7 @@ from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
 
-from route_manager import FOLDER, flowseal_install, flurux_policy, game_chat, zapret_bundle
+from route_manager import FOLDER, VERSION, flowseal_install, flurux_policy, game_chat, zapret_bundle
 from route_manager.config import (
     MODES,
     TRANSPORTS,
@@ -28,6 +29,12 @@ from route_manager.tor_bundle import bundle_issues, installed_tor
 
 def desktop_issues(root: Path, system: Path) -> tuple[int, list[str]]:
     """Check the MSI's size and SHA-256 list. Do not follow links outside its roots."""
+    count, bad, _ = _inventory(root, system)
+    return count, bad
+
+
+def _inventory(root: Path, system: Path) -> tuple[int, list[str], bool]:
+    core_verified = False
     inventory = root / "FLURUX-files.bin"
     protected_path(inventory)
     invalid = "Повреждена опись файлов. Восстановите FLURUX через установщик."
@@ -73,6 +80,8 @@ def desktop_issues(root: Path, system: Path) -> tuple[int, list[str]]:
                 with path.open("rb") as source:
                     if hashlib.file_digest(source, "sha256").digest() != digest:
                         bad.append(f"{name} — изменён")
+                    elif rel == Path("FLURUX.Core.exe") and length:
+                        core_verified = True
             except FileNotFoundError:
                 bad.append(f"{name} — отсутствует")
             except OSError:
@@ -82,7 +91,7 @@ def desktop_issues(root: Path, system: Path) -> tuple[int, list[str]]:
             or not {Path("FLURUX.exe"), Path("FLURUX-Components.exe"), Path("run.pyw")} <= seen
         ):
             raise ValueError(invalid)
-    return count, bad
+    return count, bad, core_verified
 
 
 def _port_available(raw: str) -> None:
@@ -106,6 +115,7 @@ class Check:
 
 
 _TITLES = {
+    "core": "Файлы запуска · сверка с ядром Rust",
     "installation": "Установка",
     "bundle": "Комплект Tor",
     "port": "Порт SOCKS5",
@@ -175,7 +185,80 @@ def _service(name: str) -> Check:
         api.CloseServiceHandle(manager)
 
 
-def inspect_route(root: Path, data: Path, settings: Settings) -> tuple[Check, ...]:
+_STARTUP_FILES = (
+    "FLURUX.exe",
+    "FLURUX.Desktop.exe",
+    "FLURUX-Components.exe",
+    "run.pyw",
+    "FLURUX-files.bin",
+)
+
+
+def _file_state(path: Path) -> str:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISREG(
+        info.st_mode
+    ):
+        return "invalid"
+    return "ready" if info.st_size else "empty"
+
+
+def _compare_core(root: Path, verified: bool) -> Check:
+    fallback = Check(
+        "core", "unknown", details=("Сверка недоступна. Использована проверка Python.",)
+    )
+    if not verified:
+        return fallback
+    try:
+        exe = root / "FLURUX.Core.exe"
+        protected_path(exe)
+        files = {name: _file_state(root / name) for name in _STARTUP_FILES}
+        result = subprocess.run(
+            [exe, "--component-status"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=3,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if len(result.stdout) > 2048:
+            return fallback
+        received = json.loads(result.stdout)
+        if not isinstance(received, dict) or received.keys() != {"version", "files"}:
+            return fallback
+        if received["version"] != f"{VERSION}-dev":
+            return fallback
+        actual = received["files"]
+        if not isinstance(actual, dict) or actual.keys() != files.keys():
+            return fallback
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return fallback
+    different = [name for name in files if files[name] != actual[name]]
+    if different:
+        return Check(
+            "core",
+            "unknown",
+            details=(
+                "Результаты различаются. Использована проверка Python.",
+                *different,
+            ),
+        )
+    damaged = [name for name in files if files[name] != "ready"]
+    if damaged:
+        return Check("core", "failed", details=("Обе проверки обнаружили проблемы.", *damaged))
+    return Check("core", "ok", details=(f"Результаты совпали для {len(files)} файлов.",))
+
+
+def inspect_route(
+    root: Path, data: Path, settings: Settings, *, compare_core: bool = False
+) -> tuple[Check, ...]:
     """Collect independent results for one route without connecting or requesting elevation."""
     checks: list[Check] = []
 
@@ -193,8 +276,9 @@ def inspect_route(root: Path, data: Path, settings: Settings) -> tuple[Check, ..
         else:
             checks.append(Check(kind, "ok"))
 
+    core_verified = False
     try:
-        count, bad = desktop_issues(root, program_files() / FOLDER)
+        count, bad, core_verified = _inventory(root, program_files() / FOLDER)
         notes = [f"проверено {count}, отклонений {len(bad)}", *bad[:8]]
         if bad:
             notes.append("Восстановите FLURUX через установщик.")
@@ -208,6 +292,9 @@ def inspect_route(root: Path, data: Path, settings: Settings) -> tuple[Check, ..
                 (f"Опись установки недоступна · {exc}",),
             )
         )
+
+    if compare_core:
+        checks.append(_compare_core(root, core_verified))
 
     try:
         managed = installed_tor(data).parents[1]
@@ -277,6 +364,6 @@ def describe(checks: tuple[Check, ...], settings: Settings) -> str:
     return "\n".join(lines)
 
 
-def report(root: Path, data: Path, settings: Settings) -> str:
+def report(root: Path, data: Path, settings: Settings, *, compare_core: bool = False) -> str:
     """Report independent local failures for the selected route and optional components."""
-    return describe(inspect_route(root, data, settings), settings)
+    return describe(inspect_route(root, data, settings, compare_core=compare_core), settings)

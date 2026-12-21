@@ -763,7 +763,9 @@ class App:
 
         def inspect() -> None:
             try:
-                result = readiness.report(self.entry.parent, self.data, draft)
+                result = readiness.report(
+                    self.entry.parent, self.data, draft, compare_core=self.hosted and not self.admin
+                )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result = f"Не удалось завершить проверку. {exc}"
             self.events.put(Update("app", "inspection", result))

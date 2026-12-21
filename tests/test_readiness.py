@@ -1,7 +1,9 @@
 """Verify that a read-only inventory finds damaged and missing files."""
 
 import hashlib
+import json
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from route_manager import readiness
+from route_manager import VERSION, readiness
 from route_manager.config import Settings
 
 
@@ -44,6 +46,51 @@ class ReadinessTests(unittest.TestCase):
             self.inventory.write_bytes(raw)
             with self.assertRaises(ValueError):
                 readiness.desktop_issues(self.root, self.system)
+
+    def test_only_a_verified_installed_core_can_run_the_comparison(self) -> None:
+        """Protect the existing path when the executable was changed or not listed."""
+        core = self.root / "FLURUX.Core.exe"
+        core.write_bytes(b"abc")
+        with patch.object(readiness.subprocess, "run") as launch:
+            self.assertFalse(readiness._inventory(self.root, self.system)[2])
+            self.assertEqual(readiness._compare_core(self.root, False).state, "unknown")
+            name = core.name.encode()
+            self.inventory.write_bytes(
+                struct.pack("<I", 5)
+                + self.inventory.read_bytes()[4:]
+                + struct.pack("<Q32sH", 3, hashlib.sha256(b"abc").digest(), len(name))
+                + name
+            )
+            self.assertTrue(readiness._inventory(self.root, self.system)[2])
+            with patch.object(readiness, "protected_path", side_effect=ValueError):
+                self.assertEqual(readiness._compare_core(self.root, True).state, "unknown")
+            core.write_bytes(b"bad")
+            self.assertFalse(readiness._inventory(self.root, self.system)[2])
+            launch.assert_not_called()
+
+    def test_core_parity_and_failure_do_not_override_python(self) -> None:
+        files = {name: readiness._file_state(self.root / name) for name in readiness._STARTUP_FILES}
+        with patch.object(readiness.subprocess, "run") as launch:
+
+            def answer() -> str:
+                launch.return_value.stdout = json.dumps(
+                    {"version": f"{VERSION}-dev", "files": files}
+                ).encode()
+                return readiness._compare_core(self.root, True).state
+
+            self.assertEqual(answer(), "failed")
+            (self.root / "FLURUX.Desktop.exe").write_bytes(b"ok")
+            self.assertEqual(answer(), "unknown")
+            files["FLURUX.Desktop.exe"] = "ready"
+            self.assertEqual(answer(), "ok")
+            self.assertEqual(
+                launch.call_args.args[0], [self.root / "FLURUX.Core.exe", "--component-status"]
+            )
+            for raw in (b"{}", b"X" * 2049, b"not json"):
+                launch.return_value.stdout = raw
+                self.assertEqual(readiness._compare_core(self.root, True).state, "unknown")
+            launch.side_effect = subprocess.TimeoutExpired("core", 3)
+            self.assertEqual(readiness._compare_core(self.root, True).state, "unknown")
 
     def test_separate_port_and_tor_failures_without_starting_zapret(self) -> None:
         with (

@@ -5,6 +5,7 @@ import json
 import logging
 import msilib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from check_setup import check_launcher  # noqa: E402
 
-from route_manager import FOLDER, PRODUCT, VERSION  # noqa: E402
+from route_manager import FOLDER, PRODUCT, VERSION, readiness  # noqa: E402
 from route_manager.config import load_settings, save_settings  # noqa: E402
 
 
@@ -130,6 +131,30 @@ def extract(setup: Path, root: Path) -> Path:
     return app
 
 
+def check_components(app: Path, root: Path) -> None:
+    """Run both read-only checks in the extracted app and a deliberately incomplete copy."""
+    partial = root / "Проверка компонентов"
+    partial.mkdir()
+    shutil.copyfile(app / "FLURUX.Core.exe", partial / "FLURUX.Core.exe")
+    (partial / "run.pyw").touch()
+    (partial / "FLURUX.exe").mkdir()
+    for folder in (app, partial):
+        expected = {name: readiness._file_state(folder / name) for name in readiness._STARTUP_FILES}
+        proc = subprocess.run(
+            [folder / "FLURUX.Core.exe", "--component-status"],
+            cwd=root,
+            check=True,
+            timeout=5,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if json.loads(proc.stdout) != {"version": f"{VERSION}-dev", "files": expected}:
+            raise ValueError("Rust/Python startup file mismatch")
+        if folder == app and set(expected.values()) != {"ready"}:
+            raise ValueError("Missing component in preview")
+    logging.info("PASS Rust/Python startup status for installed layout and incomplete copy")
+
+
 def check(setup: Path, root: Path) -> None:
     """Cancel the wizard, then test only an offline user profile."""
     check_launcher(
@@ -137,6 +162,7 @@ def check(setup: Path, root: Path) -> None:
         tuple(f"{label} FLURUX {VERSION}-dev (x64)" for label in ("Установка", "Обслуживание")),
     )
     app = extract(setup, root)
+    check_components(app, root)
     local = root / "profile"
     settings = local / FOLDER / "settings.json"
     save_settings(
