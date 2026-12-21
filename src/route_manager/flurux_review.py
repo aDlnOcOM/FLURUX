@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from time import strftime
 
+from route_manager.flurux_memory import HistoryDecision
 from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
 from route_manager.flurux_service_report import ServiceRun
@@ -121,6 +122,7 @@ class SelectionReport:
     services: ServiceRun | None = None
     timeline: Timeline | None = None
     profile: TaskProfile | None = None
+    history: HistoryDecision | None = None
 
     def final_check(self) -> Candidate | None:
         """Ignore initial trials and abandoned checks when reporting the chosen method."""
@@ -236,6 +238,7 @@ class SelectionReport:
                     f"{self.timestamp} · {self.result} · {label}",
                     *(task_lines(self) if self.profile else ()),
                     self.guidance(),
+                    self.history.summary() if self.history else "",
                     self.timeline.summary() if self.timeline else "",
                     self.services.summary() if self.services else "",
                     f"{priority} · {self.recommendation(priority)}",
@@ -261,10 +264,12 @@ class SelectionAttempt:
     unavailable: dict[str, str] = field(default_factory=dict)
     pending: bool = False
     recorder: Recorder | None = None
+    history: HistoryDecision | None = None
 
     def begin(self, origin: str) -> None:
         """Exclude idle monitoring and earlier connections from a new measurement."""
         self.pending = True
+        self.history = None
         self.recorder = Recorder(origin) if self.publish is not None else None
 
     def check(self, method: str, phase: str) -> list[dict[str, Reply]]:
@@ -304,6 +309,7 @@ class SelectionAttempt:
                     skipped,
                     comparable,
                     timeline=timeline,
+                    history=self.history,
                 )
             )
         self.trials.clear()

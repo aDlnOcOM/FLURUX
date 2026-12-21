@@ -14,7 +14,7 @@ from route_manager.benchmark import Benchmark
 from route_manager.config import Settings, ZapretConfig
 from route_manager.diagnostics import PAGE_TIMEOUT, HttpTrace, cancelled, http_sample, site_types
 from route_manager.engine_metrics import EngineReading
-from route_manager.flurux_memory import SelectionMemory, selection_key
+from route_manager.flurux_memory import HistoryDecision, SelectionMemory, selection_key
 from route_manager.flurux_policy import METHODS, MODE, method_label
 from route_manager.flurux_review import SelectionAttempt, SelectionReport, probe_result
 from route_manager.flurux_selection import Reply, Trial, WatchPace, site_name, worker_limit
@@ -677,6 +677,27 @@ def _watch(
     return None
 
 
+def _lookup_history(
+    cfg: ZapretConfig, sites: Sites, memory: SelectionMemory | None
+) -> tuple[str, str, HistoryDecision]:
+    """Explain selection without exposing the network group or authorizing a partial match."""
+    p = cfg.adaptive
+    assert p is not None
+    if not p.remember:
+        return "", "", HistoryDecision("disabled")
+    if not memory:
+        return "", "", HistoryDecision("unavailable")
+    if not sites.addresses or sites.unavailable:
+        return "", "", HistoryDecision("incomplete")
+    key = sites.memory_key(cfg)
+    saved, reason = memory.lookup(key, tuple(sites.networks.values()))
+    if "+" in saved and not (
+        p.youtube and p.discord and {YOUTUBE, DISCORD} <= sites.addresses.keys()
+    ):
+        return "", "", HistoryDecision("incompatible")
+    return key, saved, HistoryDecision(reason)
+
+
 def _verify_saved(
     sites: Sites,
     stop: threading.Event,
@@ -696,6 +717,8 @@ def _verify_saved(
             and all(answer.retryable for answer in replies.values())
             and all(internet_hint(index) is False for index in sites.networks)
         ):
+            if attempt.history:
+                attempt.history = replace(attempt.history, check="offline")
             raise OSError(
                 "Сайты не ответили, и Windows не подтверждает выход в интернет. "
                 "Метод сохранён. Проверьте сеть и повторите подключение."
@@ -751,15 +774,10 @@ def run_adaptive(
                     if host not in sites.addresses
                 )
             attempt.unavailable = sites.unavailable
+            saved_key, saved, attempt.history = _lookup_history(cfg, sites, memory)
+            log(attempt.history.summary())
             if not sites.addresses:
                 raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
-            if memory and p.remember:
-                saved_key = sites.memory_key(cfg)
-                saved = memory.read(saved_key)
-                if "+" in saved and not (
-                    p.youtube and p.discord and {YOUTUBE, DISCORD} <= sites.addresses.keys()
-                ):
-                    saved = ""
         while not stop.is_set():
             trial = None
             key = (
@@ -774,6 +792,7 @@ def run_adaptive(
                 current_score = video.get(saved.split("+")[-1], 0)
                 alternatives = [m for m in METHODS if video.get(m, 0) > current_score]
                 alternatives.sort(key=lambda name: video.get(name, 0), reverse=True)
+                attempt.history = HistoryDecision("video")
                 log("По замерам плеера проверяем другие методы YouTube при подключении.")
                 trial = _youtube_trials(
                     bench,
@@ -840,11 +859,16 @@ def run_adaptive(
                 if sites and saved and not trial:
                     log("Автоподбор · проверяем сохранённый метод «" + method_label(saved) + "».")
                     if not _verify_saved(sites, stop, alive, attempt, saved):
-                        if memory:
-                            memory.forget(saved_key)
+                        removed = memory and memory.forget(saved_key)
+                        if attempt.history:
+                            attempt.history = replace(
+                                attempt.history, check="rejected" if removed else "remove_failed"
+                            )
                         log("Сохранённый метод не подтвердился. Запускаем полный подбор.")
                         saved = ""
                         continue
+                    if attempt.history:
+                        attempt.history = replace(attempt.history, check="verified")
                     complete = True
                     control.youtube_recovered()
                     report = f"{method_label(saved)} · сохранённый метод · все сайты ответили 2/2."
@@ -906,8 +930,20 @@ def run_adaptive(
                         elif not answers[YOUTUBE].retryable:
                             control.youtube_recovered()
                     cancelled(stop)
-                    if complete and memory and p.remember and p.method == "auto":
-                        memory.save(sites.memory_key(cfg), selected, tuple(sites.networks.values()))
+                    if (
+                        memory
+                        and p.remember
+                        and p.method == "auto"
+                        and attempt.history
+                        and attempt.history.can_save
+                    ):
+                        write = "partial"
+                        if complete:
+                            updated = memory.save(
+                                sites.memory_key(cfg), selected, tuple(sites.networks.values())
+                            )
+                            write = "saved" if updated else "failed"
+                        attempt.history = replace(attempt.history, write=write)
                     report = trial.summary()
                     if trial.fallback:
                         report += (
@@ -960,5 +996,6 @@ def run_adaptive(
                 if sites:
                     cancelled(stop)
                     attempt.begin("Восстановление")
+                    attempt.history = HistoryDecision("recovery")
                     attempt.unavailable = sites.unavailable
                     changing()

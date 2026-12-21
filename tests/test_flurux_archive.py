@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager.flurux_archive import MAX_BYTES, decode, encode, read_report, save_report
 from route_manager.flurux_checks import Measurement, Reading, network_marker
+from route_manager.flurux_memory import HistoryDecision
 from route_manager.flurux_review import Candidate, Observation, SelectionReport
 from route_manager.flurux_service_report import ReviewScope, ServiceRun, ServiceSample
 from route_manager.flurux_tasks import OPTIONAL, UNKNOWN, TaskProfile, defaults, task_lines
@@ -135,6 +136,39 @@ class ArchiveTests(unittest.TestCase):
                 decode(json.dumps(doc).encode())
         with self.assertRaises(ValueError):
             decode(raw.replace(b"review/4", b"review/3"))
+
+    def test_history_explanation_is_portable_and_rejects_private_or_inconsistent_fields(
+        self,
+    ) -> None:
+        report = replace(
+            self.report,
+            history=HistoryDecision("expired", write="saved"),
+            timeline=Timeline("Подключение", 180, (), False),
+        )
+        raw = encode(report, "Все сайты")
+        self.assertIn(b"flurux.https-review/5", raw)
+        self.assertEqual(decode(raw), (report, "Все сайты"))
+        self.assertIn("не менее 24 часов", report.text("Все сайты"))
+        self.assertIsNone(decode(encode(self.report, "Discord"))[0].history)
+        for key, invalid in (
+            ("reason", "network-name"),
+            ("reason", "recovery"),
+            ("reason", "unknown_network"),
+            ("check", "verified"),
+            ("check", "my.domain"),
+            ("check", []),
+            ("write", "partial"),
+            ("write", "secret"),
+            ("key", "a" * 64),
+        ):
+            doc = json.loads(raw)
+            doc["report"]["history"][key] = invalid
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                decode(json.dumps(doc).encode())
+        with self.assertRaises(ValueError):
+            decode(raw.replace(b"review/5", b"review/4"))
+        with self.assertRaises(ValueError):
+            encode(replace(report, timeline=None), "YouTube")
 
     def test_elapsed_clock_counts_a_parallel_round_once_and_restarts(self) -> None:
         values = [0, 10, 110, 130, 150, 170, 90000, 90010]

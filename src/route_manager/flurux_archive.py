@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from route_manager import VERSION, flowseal
+from route_manager.flurux_memory import HistoryDecision
 from route_manager.flurux_policy import SELECTIONS
 from route_manager.flurux_review import (
     FAILURES,
@@ -36,12 +37,14 @@ _FORMAT = "flurux.https-review/1"
 _WITH_SERVICES = "flurux.https-review/2"
 _WITH_TIMELINE = "flurux.https-review/3"
 _WITH_PROFILE = "flurux.https-review/4"
+_WITH_HISTORY = "flurux.https-review/5"
 # Each version requires its newest section. Earlier sections may be null.
 _SECTIONS = {
     _FORMAT: (),
     _WITH_SERVICES: ("services",),
     _WITH_TIMELINE: ("services", "timeline"),
     _WITH_PROFILE: ("services", "timeline", "profile"),
+    _WITH_HISTORY: ("services", "timeline", "profile", "history"),
 }
 _SKIPS = {
     f"{site} · {reason}" for site in SITES for reason in ("HTTP 429", "сбой DNS", "цель недоступна")
@@ -215,6 +218,23 @@ def _timeline(value: object) -> Timeline:
     return Timeline(origin, duration, tuple(steps), truncated)
 
 
+def _history(value: object, timeline: Timeline | None, result: str) -> HistoryDecision:
+    item = _fields(value, "reason check write")
+    if not all(isinstance(v, str) for v in item.values()):
+        raise ValueError
+    decision = HistoryDecision(str(item["reason"]), str(item["check"]), str(item["write"]))
+    if (
+        timeline is None
+        or (decision.reason == "recovery") != (timeline.origin == "Восстановление")
+        or (decision.check == "verified") != (result == "Сохранённый метод подтверждён")
+        or (decision.check == "offline" and result != "Подбор не завершён")
+        or (decision.write in ("saved", "failed") and result != "Все сайты ответили")
+        or (decision.write == "partial" and result != "Частичный результат")
+    ):
+        raise ValueError
+    return decision
+
+
 def decode(raw: bytes) -> tuple[SelectionReport, str]:
     """Rebuild only typed measurements, ignoring no fields and trusting no recommendation."""
     if not raw or len(raw) > MAX_BYTES:
@@ -240,9 +260,10 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
     stamp = _stamp(item["timestamp"])
     services = _services(item["services"]) if item.get("services") is not None else None
     timeline = _timeline(item["timeline"]) if item.get("timeline") is not None else None
-    profile = _profile(item["profile"]) if "profile" in item else None
+    profile = _profile(item["profile"]) if item.get("profile") is not None else None
     selected = _choice(item["selected"], ("", *SELECTIONS))
     result = _choice(item["result"], _RESULTS)
+    history = _history(item["history"], timeline, result) if "history" in item else None
     rows = tuple(_candidate(v) for v in _items(item["candidates"], 24))
     skipped = tuple(_choice(v, _SKIPS) for v in _items(item["skipped"], len(SITES)))
     excluded = {reason.split(" · ")[0] for reason in skipped}
@@ -269,7 +290,7 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
         ):
             raise ValueError
     return SelectionReport(
-        stamp, selected, result, rows, skipped, comparable, services, timeline, profile
+        stamp, selected, result, rows, skipped, comparable, services, timeline, profile, history
     ), priority
 
 

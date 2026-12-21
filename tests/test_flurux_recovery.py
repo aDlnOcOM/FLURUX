@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from route_manager import windows  # noqa: E402
 from route_manager.config import ZapretConfig  # noqa: E402
 from route_manager.flurux_archive import decode, encode  # noqa: E402
-from route_manager.flurux_memory import LIFETIME, SelectionMemory  # noqa: E402
+from route_manager.flurux_memory import LIFETIME, HistoryDecision, SelectionMemory  # noqa: E402
 from route_manager.flurux_policy import METHODS, SELECTIONS, Policy  # noqa: E402
 from route_manager.flurux_review import SelectionAttempt, SelectionReport  # noqa: E402
 from route_manager.flurux_runtime import (  # noqa: E402
@@ -218,6 +218,7 @@ class RecoveryTests(TestCase):
             ],
         )
         self.assertIn("Discord", timeline.summary())
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("video", "verified"))
 
     def test_video_preference_never_changes_the_healthy_discord_method_in_paired_recovery(
         self,
@@ -251,6 +252,7 @@ class RecoveryTests(TestCase):
 
     def test_first_connect_then_same_network_uses_one_lease_and_two_checks(self) -> None:
         self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("empty", write="saved"))
         self.assertEqual(self.sample.call_count, 16)
         self.assertEqual(self.bench.running.call_count, 6)
         remembered = self.memory.read(self.key)
@@ -273,6 +275,89 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.path.read_bytes(), ciphertext)
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertIn("2/2", self.outcome.call_args.args[0])
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("match", "verified"))
+        self.assertIn("Срок не продлён", self.reviews[-1].text("Все сайты"))
+
+    def test_history_diagnoses_context_without_reusing_partial_matches(self) -> None:
+        network = (b"adapter-network",)
+        self.memory.save(self.key, "split", network)
+        before = self.memory.path.read_bytes()
+        for cfg in (
+            replace(self.cfg, ip_family="ipv4"),
+            replace(self.cfg, excluded_ips=("192.0.2.100",)),
+            replace(self.cfg, tcp_ports="443,8443"),
+        ):
+            self.assertEqual(
+                self.memory.lookup(self.sites.memory_key(cfg), network), ("", "conditions")
+            )
+        self.assertEqual(self.memory.lookup("d" * 64, (b"other",)), ("", "other_network"))
+        self.assertEqual(self.memory.lookup("d" * 64, ()), ("", "no_match"))
+        self.assertEqual(self.memory.path.read_bytes(), before)
+        self.connect(replace(self.cfg, ip_family="ipv4"))
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("conditions", write="saved"))
+        self.assertEqual(self.bench.running.call_count, 6)
+        self.assertEqual(self.memory.read(self.key), "split")
+        self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("match", "verified"))
+
+    def test_clock_rollback_preserves_history_and_expiration_is_explained(self) -> None:
+        with patch("route_manager.flurux_memory.time", return_value=1000) as clock:
+            self.memory.save(self.key, "split")
+            original = self.memory.path.read_bytes()
+            clock.return_value = 999
+            self.connect()
+            self.assertEqual(self.reviews[-1].history, HistoryDecision("clock"))
+            self.assertFalse(self.memory.save("b" * 64, "split"))
+            self.assertEqual(self.memory.path.read_bytes(), original)
+            clock.return_value = 1000 + LIFETIME - 1
+            self.connect()
+            self.assertEqual(self.reviews[-1].history, HistoryDecision("match", "verified"))
+            self.assertEqual(self.memory.path.read_bytes(), original)
+            clock.return_value += 1
+            self.assertEqual(self.memory.entries(), [])
+            self.connect()
+            self.assertEqual(self.reviews[-1].history, HistoryDecision("expired", write="saved"))
+            self.assertEqual(self.memory.entries()[0].time, int(clock.return_value))
+            self.assertIn("не менее 24 часов", self.reviews[-1].text("Все сайты"))
+
+    def test_failed_read_is_not_an_empty_cache_or_permission_to_overwrite(self) -> None:
+        self.memory.save(self.key, "split")
+        original = self.memory.path.read_bytes()
+        with patch(
+            "route_manager.flurux_memory.protect", side_effect=FileNotFoundError("private.invalid")
+        ):
+            self.connect()
+            self.assertEqual(self.reviews[-1].history, HistoryDecision("unreadable"))
+            self.assertTrue(self.outcome.call_args.args[1])
+            self.assertEqual(self.memory.path.read_bytes(), original)
+        self.assertEqual(self.memory.read(self.key), "split")
+        self.assertNotIn("private.invalid", str(self.log.call_args_list))
+        for invalid in (
+            b"damaged",
+            b"z" * 8193,
+            protect(b'{"version":3,"entries":[]}'),
+            protect(b'{"version":2,"entries":[{}]}'),
+        ):
+            self.memory.path.write_bytes(invalid)
+            self.assertFalse(self.memory.save("c" * 64, "overlap"))
+            self.assertFalse(self.memory.forget(self.key))
+            self.assertEqual(self.memory.path.read_bytes(), invalid)
+            self.assertEqual(self.memory.lookup(self.key, ()), ("", "unreadable"))
+        self.assertTrue(self.memory.forget())
+        self.assertTrue(self.memory.save(self.key, "split"))
+
+    def test_unidentified_network_never_opens_the_cache(self) -> None:
+        self.network.return_value = b""
+        sites = Sites(self.sites.addresses, "both", 1, {})
+        with (
+            patch(RUNTIME + "resolve_sites", return_value=sites),
+            patch.object(
+                self.memory, "_load", side_effect=AssertionError("unexpected history read")
+            ),
+        ):
+            self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("unknown_network"))
+        self.assertTrue(self.outcome.call_args.args[1])
 
     def test_review_is_offline_task_specific_and_uses_no_private_fields(self) -> None:
         """Replay one comparison without calling the engine, HTTP client or storage."""
@@ -482,6 +567,7 @@ class RecoveryTests(TestCase):
                 self.assertEqual(first.timeline.origin, "Подключение")
                 self.assertEqual(first.timeline.steps[-1].phase, "Из памяти")
                 self.assertEqual(recovery.timeline.origin, "Восстановление")
+                self.assertEqual(recovery.history, HistoryDecision("recovery"))
                 phases = [step.phase for step in recovery.timeline.steps]
                 self.assertNotIn("Из памяти", phases)
                 self.assertIn("Проверка YouTube", phases)
@@ -586,6 +672,7 @@ class RecoveryTests(TestCase):
         self.assertTrue(self.memory.forget())
         with patch("route_manager.flurux_memory.os.replace", side_effect=PermissionError):
             self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("empty", write="failed"))
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertFalse(list(self.directory.iterdir()))
 
@@ -594,6 +681,7 @@ class RecoveryTests(TestCase):
         self.sample.side_effect = [OK, OK, ERROR, OK] + [OK] * 16
         self.connect()
         self.assertEqual(self.sample.call_count, 20)
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("match", "rejected", "saved"))
         self.assertEqual(self.bench.running.call_count, 7)
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertIn(self.memory.read(self.key), METHODS)
@@ -604,6 +692,7 @@ class RecoveryTests(TestCase):
         self.sample.return_value = ERROR
         with self.assertRaisesRegex(OSError, "Проверьте сеть"):
             self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("match", "offline"))
         self.bench.running.assert_called_once()
         self.assertEqual(self.memory.read(self.key), "split")
         self.outcome.assert_not_called()
@@ -685,6 +774,7 @@ class RecoveryTests(TestCase):
     def test_partial_confirmation_and_opt_out_do_not_save(self) -> None:
         self.sample.side_effect = [OK, ERROR] * 8
         self.connect()
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("empty", write="partial"))
         self.assertFalse(self.outcome.call_args.args[1])
         self.assertFalse(self.memory.path.exists())
         self.sample.side_effect = None
@@ -692,6 +782,7 @@ class RecoveryTests(TestCase):
         before = self.memory.path.read_bytes()
         self.bench.reset_mock()
         self.connect(replace(self.cfg, adaptive=replace(self.p, remember=False)))
+        self.assertEqual(self.reviews[-1].history, HistoryDecision("disabled"))
         self.assertEqual(self.bench.running.call_count, 6)
         self.assertEqual(before, self.memory.path.read_bytes())
 
@@ -703,6 +794,7 @@ class RecoveryTests(TestCase):
         self.assertFalse(self.memory.path.exists())
         self.assertFalse(self.outcome.call_args.args[1])
         self.assertIn("Discord · HTTP 429", self.reviews[0].skipped)
+        self.assertEqual(self.reviews[0].history, HistoryDecision("match", "rejected", "partial"))
         timeline = self.reviews[0].timeline
         assert timeline
         self.assertIn("Из памяти", timeline.summary())
