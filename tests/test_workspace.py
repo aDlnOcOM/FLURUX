@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from route_manager.config import load_settings, save_settings  # noqa: E402
+from route_manager.editor_view import Node  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, save_profiles, template  # noqa: E402
 from route_manager.workspace import Workspace, import_previous, parse  # noqa: E402
@@ -102,6 +103,97 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(self.view.snapshot()["simple"])
         self.view.execute("open", "backup")
         self.assertTrue(self.app.backup.winfo_manager())
+
+    def fields(self) -> list[Node]:
+        """Collect all controls exposed by the current form."""
+
+        def flatten(node: Node) -> list[Node]:
+            return [node, *(child for item in node.get("items", []) for child in flatten(item))]
+
+        editor = self.view.snapshot()["editor"]
+        assert isinstance(editor, dict)
+        return flatten(editor["content"])
+
+    def test_hidden_controllers(self) -> None:
+        """Load forms including nested tabs without mapping Tk or losing the active form."""
+        for page in (
+            "simple",
+            "settings",
+            "connection",
+            "mesh",
+            "zapret",
+            "flurux",
+            "cascade",
+            "dns",
+            "tests",
+            "log",
+            "help",
+            "guide",
+            "backup",
+            "incidents",
+        ):
+            with self.subTest(page=page):
+                self.view.execute("open", page)
+                self.root.update()
+                fields = self.fields()
+                self.assertTrue(any(n.get("id") for n in fields))
+                self.assertEqual(self.root.state(), "withdrawn")
+                for dialog in self.view.editor.dialogs:
+                    self.assertEqual(dialog.state(), "withdrawn")
+                for tab in [n for n in fields if n.get("kind") == "tabs"]:
+                    for index in range(len(tab["choices"])):
+                        self.view.execute("pick", f"{tab['id']}:{index}")
+                        self.root.update()
+                        self.assertGreater(len(self.fields()), 2)
+                        json.dumps(self.view.snapshot())
+                self.view.execute("back", "")
+                self.assertIsNone(self.view.snapshot()["editor"])
+
+    def test_service_editor(self) -> None:
+        """Display service diagnostics without opening a connection or running probes."""
+        self.app.running_settings = load_settings(self.app.settings_path)
+        with patch.object(self.app.services, "available", return_value=True):
+            self.view.execute("open", "services_test")
+            self.root.update()
+            self.assertTrue(any(n["kind"] == "button" for n in self.fields()))
+            self.assertEqual(self.root.state(), "withdrawn")
+            self.view.execute("back", "")
+            self.assertIsNone(self.view.snapshot()["editor"])
+
+    def test_inline_dialog(self) -> None:
+        """Reject covered controls and restore the calling page on Back."""
+        self.view.execute("open", "simple")
+        buttons = {n["text"]: str(n["id"]) for n in self.fields() if n["kind"] == "button"}
+        self.view.execute("press", buttons["Диагностика…"])
+        self.root.update()
+        self.assertEqual(len(self.view.editor.dialogs), 1)
+        self.assertFalse(self.view.editor.dialogs[-1].winfo_ismapped())
+        with self.assertRaises(ValueError):
+            self.view.execute("press", buttons["Готово"])
+        self.view.execute("back", "")
+        self.assertIn("Готово", [n.get("text") for n in self.fields()])
+        self.view.execute("press", buttons["Резерв YouTube"])
+        self.assertIn("Открыть YouTube", [n.get("text") for n in self.fields()])
+        self.view.execute("back", "")
+        self.assertIn("Готово", [n.get("text") for n in self.fields()])
+
+    def test_form_actions(self) -> None:
+        """Keep text, enumerated values and password data scoped to their active editor."""
+        self.view.execute("open", "help")
+        entry = next(n for n in self.fields() if n["kind"] == "entry")
+        self.view.execute("edit", str(entry["id"]) + ":Discord")
+        self.assertEqual(self.app.help.query.get(), "Discord")
+        self.view.execute("open", "cascade")
+        tab = next(n for n in self.fields() if n["kind"] == "tabs")
+        with self.assertRaises(ValueError):
+            self.view.execute("edit", str(entry["id"]) + ":unexpected")
+        with self.assertRaises(ValueError):
+            self.view.execute("pick", str(tab["id"]) + ":-1")
+        self.view.execute("pick", str(tab["id"]) + ":1")
+        secret = next(n for n in self.fields() if n["kind"] == "password")
+        self.view.execute("edit", str(secret["id"]) + ":PRIVATE-TEST")
+        self.assertNotIn("PRIVATE-TEST", json.dumps(self.view.snapshot()))
+        self.assertTrue(next(n["filled"] for n in self.fields() if n["kind"] == "password"))
 
     def test_route_lifecycle(self) -> None:
         """Check the same user controls as the shipped window without changing the network."""

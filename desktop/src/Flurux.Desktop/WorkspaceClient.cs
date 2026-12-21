@@ -11,8 +11,8 @@ internal sealed record RouteState(
     string Status, string Hint, string Action, bool Enabled, bool Active, bool Simple,
     string CurrentRoute, string Route, string Services, string Profile, string Region, string Bridge,
     bool Voice, bool Quic, bool Watch, bool Remember, string Motion, bool Tor, bool Rotate,
-    bool Youtube, bool Discord, string Exit, string Recovery, string Notice,
-    string[][] Saved, int Revision, Dictionary<string,string[]>? Choices = null);
+    bool Youtube, bool Discord, string Exit, string Recovery, string Reserve, bool Inspecting, string Notice,
+    string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null);
 
 // The user process owns the editor and its route lifetime. No privileged command channel.
 internal sealed class WorkspaceClient(string folder) : IDisposable
@@ -20,12 +20,13 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        RespectRequiredConstructorParameters = true, MaxDepth = 8
+        RespectRequiredConstructorParameters = true, MaxDepth = 80
     };
     private Process? worker;
     private SafeFileHandle? job;
     private bool closing;
     public event Action<RouteState>? Changed;
+    public event Action<EditorPrompt>? Asked;
     public event Action<string>? Lost;
     public int Sent { get; private set; }
     public bool Connected => worker is { HasExited: false } && !closing;
@@ -72,7 +73,13 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
         {
             while (await child.StandardOutput.ReadLineAsync() is { } line)
             {
-                if (line.Length > 131072) throw new InvalidDataException();
+                if (line.Length > 4 * 1024 * 1024) throw new InvalidDataException();
+                if (line.StartsWith("{\"prompt\"", StringComparison.Ordinal))
+                {
+                    var item = JsonSerializer.Deserialize<PromptEnvelope>(line, Json) ?? throw new InvalidDataException();
+                    if (!closing && child == worker) Asked?.Invoke(item.Prompt);
+                    continue;
+                }
                 var state = JsonSerializer.Deserialize<RouteState>(line, Json) ?? throw new InvalidDataException();
                 if (!closing && child == worker) Changed?.Invoke(state);
             }
@@ -100,7 +107,7 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
         try
         {
             worker!.StandardInput.WriteLine(JsonSerializer.Serialize(new[] { op, value }));
-            Sent++;
+            if (op != "answer") Sent++;
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {

@@ -14,6 +14,9 @@ public partial class MainWindow
 
     private void InitializeWorkspace(WorkspaceClient client)
     {
+        editorSurface = new EditorSurface(EditorBody,client);
+        BuildNavigation();
+        client.Asked += ShowPrompt;
         Back.Visibility = Visibility.Visible;
         SwitchPage(true);
         Motion.IsEnabled = ModeToggle.IsEnabled = false;
@@ -21,11 +24,15 @@ public partial class MainWindow
         client.Lost += message =>
         {
             routeState = null;
+            prompt = null;
+            Question.Visibility = Visibility.Collapsed;
+            Home.IsEnabled = LocalPanel.IsEnabled = Editor.IsEnabled = true;
+            SwitchPage(true);
             HomeStatus.Text = "Нет связи";
             HomeHint.Text = message;
             Controls.IsEnabled = Toolbar.IsEnabled = Tools.IsEnabled = false;
             Motion.IsEnabled = ModeToggle.IsEnabled = false;
-            Recovery.Visibility = Notice.Visibility = Browser.Visibility = Visibility.Collapsed;
+            Reserve.Visibility = Recovery.Visibility = Notice.Visibility = Browser.Visibility = Visibility.Collapsed;
             Rotor.Running = false;
             Connect.Content = "Повторить запуск";
             Connect.IsEnabled = true;
@@ -33,6 +40,7 @@ public partial class MainWindow
         void ModeChanged(object sender, RoutedEventArgs e)
         {
             if (rendering) return;
+            if (Editor.IsVisible) LeaveEditor();
             client.Send("mode", ModeToggle.IsChecked == true ? "on" : "off");
             Tools.Visibility = ShowIf(ModeToggle.IsChecked != true);
         }
@@ -40,7 +48,24 @@ public partial class MainWindow
         ModeToggle.Unchecked += ModeChanged;
         PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.F1 && client.Connected) { client.Send("open", "help"); e.Handled = true; }
+            if (e.Key == Key.Escape && e.OriginalSource is ComboBox { IsDropDownOpen:true }) return;
+            if (prompt != null)
+            {
+                if (e.Key == Key.Escape) { Answer(false); e.Handled = true; }
+                return;
+            }
+            if (e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && EditorNav.IsVisible)
+            {
+                CycleTab(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.F1 && client.Connected && ModeToggle.IsEnabled)
+            {
+                editorSurface.Flush();
+                client.Send("open", "help");
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape && Editor.IsVisible) { LeaveEditor(); e.Handled = true; }
             else if (e.Key == Key.Escape && LocalPanel.IsVisible) { SwitchPage(true); e.Handled = true; }
         };
         Loaded += (_, _) => client.Start();
@@ -50,11 +75,17 @@ public partial class MainWindow
     private void ShowHome(object sender, RoutedEventArgs e) => SwitchPage(true);
     private void SwitchPage(bool home)
     {
+        editorSurface?.Clear();
+        Editor.Visibility = Visibility.Collapsed;
         Home.Visibility = ShowIf(home);
         LocalPanel.Visibility = ShowIf(!home);
         Bottom.Text = home ? "ПОДКЛЮЧЕНИЕ" : "БЕЗ СЕТИ";
-        BottomRight.Text = home ? "FLURUX  /  0.9.1-dev" : "ЛОКАЛЬНАЯ ПРОВЕРКА";
-        if (IsLoaded) (home ? Connect : Run).Focus();
+        BottomRight.Text = home ? "FLURUX  /  0.9.2-dev" : "ЛОКАЛЬНАЯ ПРОВЕРКА";
+        if (IsLoaded)
+        {
+            (home ? Connect : Run).Focus();
+            AnimatePage(home ? [HomeBar,MainHero,Controls,Tools,Notice] : [Heading,Hero,Summary,Options]);
+        }
     }
 
     private void Display(RouteState state)
@@ -111,10 +142,16 @@ public partial class MainWindow
             ExitText.Text = state.Exit;
             Notice.Text = state.Notice;
             Notice.Visibility = ShowIf(state.Notice.Length > 0);
+            Components.IsEnabled = !state.Inspecting;
+            Components.Content = state.Inspecting ? "Идёт проверка…" : "Проверить компоненты";
+            ReserveText.Text = state.Reserve;
+            Reserve.Visibility = ShowIf(state.Reserve.Length > 0);
             RecoveryText.Text = state.Recovery;
             Recovery.Visibility = ShowIf(state.Recovery.Length > 0);
             Rotor.Running = state.Active;
-            Rotor.Preference = state.Motion;
+            Rotor.Preference = CoreRotor.Preference = state.Motion;
+            if (state.Motion == "off") transition.Stop();
+            if (state.Revision >= workspace.Sent) DisplayEditor(state);
             var active = Rotor.MotionEnabled;
             Motion.Content = active ? "\uE769" : "\uE768";
             Motion.ToolTip = active ? "Пауза анимации" : "Включить анимацию";
@@ -149,6 +186,7 @@ public partial class MainWindow
     }
     private void Page(object sender, RoutedEventArgs e)
     {
+        editorSurface?.Flush();
         var page = (string)((Button)sender).Tag;
         workspace?.Send("open", page == "preferences" ? model.Simple ? "simple" : "settings" : page);
     }

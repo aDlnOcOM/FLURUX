@@ -10,13 +10,14 @@ from route_manager import startup, support_report
 from route_manager.accessibility import named
 from route_manager.component_incident import Incident
 from route_manager.config import load_settings, save_settings
+from route_manager.editor_view import EditorDialog
 from route_manager.theme import BG
 
 if TYPE_CHECKING:
     from route_manager.gui import App
 
 
-class IncidentDialog(tk.Toplevel):
+class IncidentDialog(EditorDialog):
     """Show exactly the text the user can copy or save."""
 
     def __init__(self, app: "App") -> None:
@@ -258,7 +259,7 @@ class IncidentDialog(tk.Toplevel):
             self.select_attempt("")
 
 
-class ReportPreview(tk.Toplevel):
+class ReportPreview(EditorDialog):
     """Freeze one selected snapshot while the live history continues to update."""
 
     def __init__(self, parent: IncidentDialog, item: Incident, *, compare: bool) -> None:

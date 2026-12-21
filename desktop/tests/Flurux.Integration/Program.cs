@@ -5,6 +5,8 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Automation.Provider;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -66,6 +68,13 @@ internal static class Program
         Check(ended.Status == "cancelled", "no replay after cancellation");
         await client.ShutdownAsync();
         Check(process.HasExited && client.ExitCode == 0, "clean shutdown");
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            using var fast = new CoreClient();
+            await fast.ConnectAsync(core);
+            await fast.ShutdownAsync();
+            Check(fast.ExitCode == 0, "shutdown acknowledgement " + (attempt + 1));
+        }
         using var crash = new CoreClient();
         await crash.ConnectAsync(core);
         using var child = Process.GetProcessById(crash.ProcessId);
@@ -109,7 +118,7 @@ internal static class Program
         window.Show();
         await Until(() => model.Online && model.CanAct);
         Check(model.Simple && !model.CanExport, "Dumb-mode");
-        Capture(window, folder, "FLURUX-0.9.1-dev");
+        Capture(window, folder, "FLURUX-0.9.2-dev");
         var run = new ButtonAutomationPeer(window.Run);
         ((IInvokeProvider)run.GetPattern(PatternInterface.Invoke)!).Invoke();
         await Until(() => model.Running);
@@ -129,7 +138,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-0.9.1-dev-detail");
+        Capture(window, folder, "FLURUX-0.9.2-dev-detail");
         var edge = window.Options.TranslatePoint(new Point(0, window.Options.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42, "options visible at 800x590");
         await model.ActAsync();
@@ -137,6 +146,22 @@ internal static class Program
         Check(model.Result == "Отменено", "UI cancel");
         window.Close();
         await Until(() => !window.IsVisible);
+    }
+
+    private static IEnumerable<T> Children<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (int i=0; i<VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent,i);
+            if (child is T found) yield return found;
+            foreach (var item in Children<T>(child)) yield return item;
+        }
+    }
+
+    private static void Click(Button button)
+    {
+        if (!button.IsEnabled) throw new InvalidOperationException("disabled button " + button.Content);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
     private static async Task WorkspaceAsync(string core, string folder, string workspace)
@@ -158,6 +183,41 @@ internal static class Program
             Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
             Check(state!.Simple && !state.Active && state.Status == "Отключено", "real workspace ready");
             Capture(window,folder,"home");
+            Click(window.Toolbar.Children.OfType<Button>().First());
+            await Until(() => window.Editor.IsVisible && state.Editor?.Key == "simple");
+            if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
+                Check(window.MovingBlocks >= 4, "staggered editor entrance");
+            await Until(() => window.MovingBlocks == 0);
+            Capture(window,folder,"preferences");
+            Check(!window.Home.IsVisible && !window.LocalPanel.IsVisible && !window.Rotor.Moving, "only editor is visible");
+            var choice = Children<ComboBox>(window.EditorBody).First();
+            choice.SelectedIndex = 1;
+            await Until(() => state.Bridge == (string)choice.SelectedItem);
+            Click(Children<Button>(window.EditorBody).First(b => b.Content is TextBlock { Text: "Готово" }));
+            await Until(() => window.Home.IsVisible && window.Bridge.SelectedIndex == 1);
+            Check(true,"preferences applied in place");
+            foreach (var key in new[] {"incidents","guide","backup","settings","connection","zapret","flurux","cascade","mesh","dns","log","tests","help"})
+            {
+                backend.Send("open",key);
+                await Until(() => window.Editor.IsVisible && state.Editor?.Key == (key == "incidents" ? "dialog1" : key));
+                await Until(() => window.MovingBlocks == 0);
+                Check(state.Editor!.Content.Kind.Length > 0 && window.EditorBody.Children.Count > 0, "inline " + key);
+                Capture(window,folder,key);
+                if (key=="help")
+                {
+                    var query = Children<TextBox>(window.EditorBody).First(b => !b.IsReadOnly);
+                    query.Text = "Discord";
+                    await Until(() => Children<ListBox>(window.EditorBody).Single().Items.Count is >0 and <40);
+                    Check(query.Text == "Discord", "help search survives refresh");
+                }
+                Click(window.EditorBack);
+                await Until(() => window.Home.IsVisible);
+            }
+            backend.Send("system");
+            await Until(() => window.Question.IsVisible);
+            Click(window.AnswerNo);
+            await Until(() => !window.Question.IsVisible && window.Home.IsEnabled);
+            Check(true, "administrator prompt dismissed in place");
             window.Country.SelectedIndex = 1;
             await Until(() => state.Region == (string)window.Country.Items[1]);
             window.Route.SelectedIndex = 1;
@@ -168,6 +228,26 @@ internal static class Program
             ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
             await Until(() => !state.Simple && window.Tools.IsVisible);
             Capture(window,folder,"full");
+            backend.Send("open","cascade");
+            await Until(() => window.EditorNav.IsVisible);
+            await Until(() => window.MovingBlocks == 0);
+            Capture(window,folder,"navigation");
+            var nested = Children<Button>(window.EditorBody).First(b => b.Content is string label && label.StartsWith("Вход"));
+            string path = state.Editor!.Path;
+            Click(nested);
+            await Until(() => state.Editor?.Path != path);
+            Check(window.Editor.IsVisible && Children<PasswordBox>(window.EditorBody).Any(), "nested route tab and masked password");
+            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "dns"));
+            await Until(() => state.Editor?.Key == "dns");
+            Check(Children<ComboBox>(window.EditorBody).Any(b=>b.Items.Count>3), "DNS loaded without native window");
+            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "settings"));
+            await Until(() => state.Editor?.Key == "settings");
+            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "zapret"));
+            await Until(() => state.Editor?.Key == "zapret");
+            await Until(() => window.MovingBlocks == 0);
+            Check(window.EditorHead.Opacity == 1 && window.EditorBody.Opacity == 1, "rapid navigation settles");
+            Click(window.EditorBack);
+            await Until(() => window.Home.IsVisible);
             window.Route.SelectedIndex = 2;
             await Until(() => window.Dual.IsVisible);
             window.Width = 800;
@@ -185,6 +265,11 @@ internal static class Program
             frames = window.Rotor.Frames;
             await Task.Delay(280);
             Check(window.Rotor.Frames == frames, "pause stops frame work");
+            backend.Send("open","settings");
+            await Until(() => window.Editor.IsVisible);
+            Check(window.MovingBlocks == 0 && window.EditorHead.Opacity == 1, "reduced motion");
+            Click(window.EditorBack);
+            await Until(() => window.Home.IsVisible);
             backend.Send("motion","on");
             await Until(() => window.Rotor.Moving);
             window.WindowState = WindowState.Minimized;

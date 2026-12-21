@@ -10,6 +10,11 @@ from weakref import WeakKeyDictionary
 _names: WeakKeyDictionary[tk.Misc, str] = WeakKeyDictionary()
 
 
+def control_name(widget: tk.Misc) -> str:
+    """Return the spoken label for the same field in the WPF window."""
+    return _names.get(widget, "")
+
+
 def named[W: tk.Misc](widget: W, label: str) -> W:
     """Associate a field, icon or navigation control with its spoken label."""
     _names[widget] = label

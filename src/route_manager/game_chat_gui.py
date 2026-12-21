@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from route_manager.accessibility import named
 from route_manager.config import Settings
+from route_manager.editor_view import EditorDialog
 from route_manager.game_chat import (
     CHANNEL_LABELS,
     CHANNEL_SETS,
@@ -295,7 +296,7 @@ class ChatPanel(ttk.Frame):
             self.result.set(str(exc))
 
 
-class ChannelPortsDialog(tk.Toplevel):
+class ChannelPortsDialog(EditorDialog):
     """Edit the active transports of one channel as a single draft change."""
 
     def __init__(self, chat: ChatPanel, role: str) -> None:
@@ -377,7 +378,7 @@ class ChannelPortsDialog(tk.Toplevel):
         self.destroy()
 
 
-class PortExceptionDialog(tk.Toplevel):
+class PortExceptionDialog(EditorDialog):
     """Collect a transport, destination and ports for the direct list."""
 
     def __init__(self, chat: ChatPanel) -> None:

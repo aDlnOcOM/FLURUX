@@ -39,6 +39,7 @@ public partial class MainWindow : Window
         };
         StateChanged += (_, _) =>
         {
+            if (WindowState == WindowState.Minimized) transition.Stop();
             bool maximized = WindowState == WindowState.Maximized;
             Zoom.Content = maximized ? "\uE923" : "\uE922";
             AutomationProperties.SetName(Zoom, maximized ? "Восстановить размер" : "Развернуть");
@@ -61,7 +62,7 @@ public partial class MainWindow : Window
         try { await File.WriteAllTextAsync(dialog.FileName, snapshot); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, "Не удалось сохранить отчёт. Выберите другую папку.", "FLURUX");
+            ShowPrompt(new EditorPrompt(0, "Сохранение отчёта", "Не удалось сохранить отчёт. Выберите другую папку.", "ok", true));
         }
     }
     protected override async void OnClosing(CancelEventArgs e)
@@ -71,6 +72,8 @@ public partial class MainWindow : Window
             e.Cancel = true;
             if (closing) return;
             closing = true;
+            transition.Stop();
+            editorSurface?.Clear();
             IsEnabled = false;
             await Task.Yield();
             await Task.WhenAll(model.CloseAsync(), workspace?.CloseAsync() ?? Task.CompletedTask);

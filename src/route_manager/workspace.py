@@ -8,13 +8,15 @@ import threading
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
+from time import monotonic
 from tkinter import messagebox
 from typing import TYPE_CHECKING
 
 from route_manager import FOLDER
 from route_manager.config import load_settings, read_settings_file, save_settings
 from route_manager.countries import REGIONS
+from route_manager.editor_view import MAX_TEXT, EditorView, enable_inline
 from route_manager.private_files import private_directory
 from route_manager.profiles import load_profiles, save_profiles
 from route_manager.setup_guide import validate_preferences
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from route_manager.gui import App
 
 LIMIT = 2048
+EDIT_LIMIT = MAX_TEXT * 12 + 256
 CHOICES = {
     "route": tuple(ROUTES.values()),
     "services": tuple(SERVICES.values()),
@@ -104,68 +107,178 @@ def offer_import(root: tk.Tk) -> None:
 
 def parse(data: bytes) -> tuple[str, str]:
     """Accept only bounded, plain string requests on inherited stdin."""
-    if len(data) > LIMIT or not data.endswith(b"\n"):
+    if len(data) > EDIT_LIMIT or not data.endswith(b"\n"):
         raise ValueError("Invalid message")
     body = json.loads(data.decode("utf-8"))
     if not isinstance(body, list) or len(body) != 2 or not all(isinstance(s, str) for s in body):
         raise ValueError("Invalid fields")
+    if len(data) > LIMIT and body[0] != "edit":
+        raise ValueError("Invalid message")
     return body[0], body[1]
+
+
+class DesktopChannel:
+    """Read bounded requests and translate modal questions into inline prompts."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        enable_inline(root)
+        self.inbox: Queue[tuple[str, str]] = Queue(maxsize=64)
+        self.answer = threading.Event()
+        self.closed = False
+        self.confirmed = False
+        self.question = 0
+        root.tk.createcommand("tk_messageBox", self._prompt)
+        threading.Thread(target=self._read, daemon=True, name="workspace-input").start()
+
+    def _prompt(self, *args: str) -> str:
+        options = dict(zip(args[::2], args[1::2], strict=True))
+        kind = options.get("-type", "ok")
+        self.question += 1
+        self.confirmed = False
+        self.answer.clear()
+        if not self.closed:
+            payload = {
+                "prompt": {
+                    "id": self.question,
+                    "kind": kind,
+                    "title": options.get("-title", "FLURUX"),
+                    "text": options.get("-message", ""),
+                    "error": options.get("-icon") == "error",
+                }
+            }
+            sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+            sys.stdout.buffer.flush()
+            self.answer.wait()
+        if kind == "yesno":
+            return "yes" if self.confirmed else "no"
+        return "ok" if kind == "ok" or self.confirmed else "cancel"
+
+    def _read(self) -> None:
+        try:
+            while data := sys.stdin.buffer.readline(EDIT_LIMIT + 1):
+                command = parse(data)
+                if command[0] == "close":
+                    break
+                if command[0] == "answer":
+                    if command[1] in (f"{self.question}:yes", f"{self.question}:no"):
+                        self.confirmed = command[1].endswith(":yes")
+                        self.answer.set()
+                else:
+                    self.inbox.put_nowait(command)
+        except (OSError, ValueError, RecursionError, Full):
+            pass
+        finally:
+            self.closed = True
+            self.answer.set()
+            self.inbox.put(("close", ""))
 
 
 class Workspace:
     """Own one route controller. All widget and route operations run on the Tk thread."""
 
-    def __init__(self, app: "App") -> None:
+    def __init__(self, app: "App", channel: DesktopChannel | None = None) -> None:
         if app.admin:
             raise PermissionError("The desktop channel is restricted to the ordinary user")
         self.app = app
-        self.inbox: Queue[tuple[str, str]] = Queue(maxsize=32)
+        self.channel = channel
+        self.inbox: Queue[tuple[str, str]] = channel.inbox if channel else Queue(maxsize=32)
         self.last: dict[str, object] = {}
         self.guide = False
         self.revision = 0
         self.fault = ""
+        self.next_refresh = 0.0
+        self.editor = EditorView(app.root)
+        self.page = ""
+        self.pages = {
+            **app.user_tabs,
+            "cascade": app.advanced.page,
+            "dns": app.advanced.dns_page,
+            "tests": app.diagnostics,
+            "log": app.journal_page,
+            "help": app.help.frame,
+        }
 
     def start(self) -> None:
-        """Start the command reader and schedule asynchronous state updates."""
-        self.app.root.title("FLURUX Dev · Инструменты")
+        """Keep all visual surfaces in the WPF host, including first-run setup."""
         self.guide = bool(self.app.guide.winfo_manager())
-        if self.guide:
-            self.app.root.deiconify()
-        threading.Thread(target=self._read, daemon=True, name="workspace-input").start()
         self._poll()
 
-    def _read(self) -> None:
-        try:
-            while data := sys.stdin.buffer.readline(LIMIT + 1):
-                command = parse(data)
-                if command[0] == "close":
-                    break
-                self.inbox.put(command)
-        except (OSError, ValueError, RecursionError):
-            pass
-        finally:
-            self.inbox.put(("close", ""))
+    def _back(self) -> None:
+        app = self.app
+        if self.editor.dialogs:
+            self.editor.dialogs[-1].destroy()
+        elif app.guide.winfo_manager():
+            app.guide.close()
+        elif app.backup.winfo_manager():
+            app.backup.back()
+        elif app.services.winfo_manager():
+            app.services.back()
+        else:
+            if self.page == "simple":
+                app.simple.save_options()
+            self.page = ""
+            app.dumb_mode.set(app.dashboard_simple)
+            app._show_mode()
+        self.editor.clear()
+
+    def _form(self) -> dict[str, object] | None:
+        app = self.app
+        field: tk.Misc
+        if self.editor.dialogs:
+            dialog = self.editor.dialogs[-1]
+            key = "dialog" + str(len(self.editor.dialogs))
+            title = dialog.title().replace("FLURUX · ", "").replace(" · FLURUX", "")
+            field = dialog
+        elif app.guide.winfo_manager():
+            key, title, field = "guide", "Помощник настройки", app.guide
+        elif app.backup.winfo_manager():
+            key, title, field = "backup", "Резерв YouTube", app.backup
+        elif app.services.winfo_manager():
+            key, title, field = "services_test", "Проверки сервисов", app.services
+        elif self.page == "simple" and str(app.simple.select()) == str(app.simple.settings):  # type: ignore[no-untyped-call]
+            key, title, field = "simple", "Параметры подключения", app.simple.settings
+        elif self.page in self.pages:
+            tabs = app.help.tabs
+            active = str(tabs.select())  # type: ignore[no-untyped-call]
+            key = next((name for name, tab in self.pages.items() if str(tab) == active), self.page)
+            self.page = key
+            field = self.pages[key]
+            title = str(tabs.tab(field, "text"))  # type: ignore[no-untyped-call]
+        else:
+            self.page = ""
+            self.editor.clear()
+            return None
+        content = self.editor.render(field, title)
+        return {"key": key, "title": title, "path": str(self.editor.tabs), "content": content}
 
     def _open(self, page: str) -> None:
         app = self.app
         if page not in PAGES:
             raise ValueError("Unknown page")
-        app.root.deiconify()
-        app.root.lift()
-        if app.guide.winfo_manager() or app.root.tk.call("grab", "current", app.root):
+        if app.guide.winfo_manager() or self.editor.dialogs:
             return
-        app.dumb_mode.set(page == "simple" or page == "guide" and app.dashboard_simple)
+        self.editor.clear()
+        if page in self.pages or page == "simple":
+            self.page = page
+        if page == "incidents":
+            app.show_incidents()
+            return
+        app.dumb_mode.set(
+            page == "simple"
+            or page in ("guide", "backup", "services_test")
+            and app.dashboard_simple
+        )
         app._show_mode()
         if page in app.user_tabs:
             app.show_full_tab(page)
+        elif page == "dns":
+            app.advanced.open_dns()
         elif page == "simple":
             app.simple.show_settings()
         elif page == "help":
             app.help.show()
         elif page == "guide":
             app.guide.open()
-        elif page == "incidents":
-            app.show_incidents()
         elif page == "backup":
             app.backup.open()
         elif page == "services_test":
@@ -175,27 +288,29 @@ class Workspace:
         else:
             tabs = {
                 "cascade": app.advanced.page,
-                "dns": app.advanced.dns_page,
                 "tests": app.diagnostics,
                 "log": app.journal_page,
             }
             app.help.tabs.select(tabs[page])  # type: ignore[no-untyped-call]
-        app.root.focus_force()
 
     def _active(self) -> bool:
         app = self.app
         return bool(app.pending or app.downloading or app.simple.request)
 
     def execute(self, op: str, value: str) -> None:
-        """Dispatch only fixed actions. Never accept paths, command lines or arbitrary fields."""
+        """Dispatch dashboard commands and input addressed to a visible form control."""
         app = self.app
         panel = app.simple
         if op == "open":
             self._open(value)
             return
-        if app.guide.winfo_manager() or app.root.tk.call("grab", "current", app.root):
-            app.root.deiconify()
-            app.root.lift()
+        if op == "back":
+            self._back()
+            return
+        if op in ("press", "edit", "pick", "activate"):
+            self.editor.act(op, value)
+            return
+        if app.guide.winfo_manager() or self.editor.dialogs:
             return
         active = self._active()
         if op == "mode" and value in ("on", "off"):
@@ -203,6 +318,8 @@ class Workspace:
                 app.settings_path, replace(load_settings(app.settings_path), dumb_mode=value)
             )
             app.dashboard_simple = value == "on"
+            app.dumb_mode.set(app.dashboard_simple)
+            app._show_mode()
         elif op == "motion" and value in ("on", "off", "system"):
             save_settings(
                 app.settings_path, replace(load_settings(app.settings_path), motion=value)
@@ -249,6 +366,8 @@ class Workspace:
             app.open_system_vpn()
         elif op == "components":
             app.inspect_route()
+        elif op == "reserve" and value in ("allow", "deny") and app.backup.prompt is not None:
+            (app.backup.accept if value == "allow" else app.backup.reject).invoke()
         elif op == "recovery" and value in ("allow", "deny") and app.restart_request:
             (app.allow_restart if value == "allow" else app.keep_connection).invoke()
         elif op == "saved" and not active and not app.advanced.busy:
@@ -262,7 +381,7 @@ class Workspace:
             raise ValueError("Unknown or unavailable command")
 
     def snapshot(self) -> dict[str, object]:
-        """Send display fields only, omitting credentials, files, logs and raw profile data."""
+        """Send dashboard state and the requested form without exporting stored passwords."""
         app = self.app
         p = app.simple
         advanced = app.advanced.busy and not self._active()
@@ -299,9 +418,13 @@ class Workspace:
             "discord": bool(test and policy and policy.discord),
             "exit": p.current.get() if app.tor_ready else "",
             "recovery": app.recovery_text.cget("text") if app.restart_request else "",
+            "reserve": str(app.backup.question.cget("text")) if app.backup.prompt else "",
+            "inspecting": app.inspecting,
             "notice": self.fault or p.message.get()[:260],
             "saved": [[v["id"], v["name"][:80]] for v in app.advanced.saved[:128]],
             "revision": self.revision,
+            "editor": self._form(),
+            "fault": self.fault,
         }
 
     def _poll(self) -> None:
@@ -309,11 +432,11 @@ class Workspace:
         if app.closing:
             return
         try:
-            if self.guide and not app.guide.winfo_manager():
-                app.dashboard_simple = app.dumb_mode.get()
-                app.root.withdraw()
-            self.guide = bool(app.guide.winfo_manager())
-            changed = False
+            # Poll the lightweight queue frequently. Only traverse idle forms five times per second.
+            changed = bool(app.editor_request)
+            if app.editor_request:
+                self._open(app.editor_request)
+                app.editor_request = ""
             for _ in range(8):
                 try:
                     op, value = self.inbox.get_nowait()
@@ -329,8 +452,14 @@ class Workspace:
                 except (OSError, ValueError, tk.TclError):
                     self.fault = "Действие недоступно. Проверьте настройки и журнал."
                 changed = True
+            if self.guide and not app.guide.winfo_manager():
+                app.dashboard_simple = app.dumb_mode.get()
+            self.guide = bool(app.guide.winfo_manager())
             if changed or not self.last:
                 app.simple.refresh()
+            elif monotonic() < self.next_refresh:
+                return
+            self.next_refresh = monotonic() + (0.06 if changed else 0.20)
             state = self.snapshot()
             if state != self.last:
                 payload = dict(state)
@@ -345,4 +474,4 @@ class Workspace:
             app.close()
         finally:
             if not app.closing:
-                app.root.after(100, self._poll)
+                app.root.after(30, self._poll)

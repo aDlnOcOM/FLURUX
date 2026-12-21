@@ -5,6 +5,7 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from route_manager.accessibility import named
+from route_manager.editor_view import EditorDialog
 from route_manager.noise import TOR_PADDING, Noise
 
 
@@ -19,7 +20,7 @@ def edit_noise(
     save: Callable[[Noise], None],
 ) -> None:
     """Show the options supported by the selected engines."""
-    win = tk.Toplevel(parent)
+    win = EditorDialog(parent)
     win.title("Настройки шума · FLURUX")
     win.transient(parent.winfo_toplevel())
     frame = ttk.Frame(win, padding=14)

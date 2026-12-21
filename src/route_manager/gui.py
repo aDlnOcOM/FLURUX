@@ -204,6 +204,7 @@ class App:
             min(round(590 * scale), max(590, root.winfo_screenheight() - 60)),
         )
         self.hosted = False
+        self.editor_request = ""
         self.dashboard_simple = self.dumb_mode.get()
         root.protocol("WM_DELETE_WINDOW", self.dismiss)
         apply_style(root)
@@ -488,6 +489,14 @@ class App:
 
     def open_system_vpn(self) -> None:
         """Open the installed, protected system VPN workspace."""
+        if self.hosted and not messagebox.askokcancel(
+            "Системный VPN",
+            "Для управления системным VPN Windows запросит права администратора. "
+            "Защищённое окно откроется отдельно. Текущее подключение сохранится. Продолжить?",
+            parent=self.root,
+            default="cancel",
+        ):
+            return
         exe = self.entry.parent / "FLURUX.exe"
         try:
             subprocess.Popen([str(exe), "/system"], cwd=exe.parent)
@@ -674,8 +683,9 @@ class App:
         if not self.incident_dialog or not self.incident_dialog.winfo_exists():
             self.incident_dialog = IncidentDialog(self)
         self.incident_dialog.select_attempt(operation)
-        self.incident_dialog.deiconify()
-        self.incident_dialog.lift()
+        if not self.hosted:
+            self.incident_dialog.deiconify()
+            self.incident_dialog.lift()
         self.incident_dialog.picker.focus_set()
 
     def _journal(self, parent: ttk.Frame) -> None:
@@ -1370,6 +1380,10 @@ class App:
     def _activate_window(self, tab: str) -> None:
         if self.closing:
             return
+        if self.hosted:
+            if tab in self.user_tabs:
+                self.editor_request = tab
+            return
         dialog = self.root.grab_current()  # type: ignore[no-untyped-call]  # Tk stubs
         if self.root.state() in ("iconic", "withdrawn"):
             self.root.deiconify()
@@ -1605,9 +1619,10 @@ def run_window(
     root = tk.Tk()
     startup.attach(root)
     if hosted:
-        from route_manager.workspace import offer_import
+        from route_manager.workspace import DesktopChannel, offer_import
 
         root.withdraw()
+        channel = DesktopChannel(root)
         offer_import(root)
     while True:
         startup.advance(startup.Step.SETTINGS)
@@ -1624,6 +1639,37 @@ def run_window(
                 )
                 root.destroy()
                 return
+            if hosted:
+                from route_manager.setup_guide import restore_copy
+
+                if messagebox.askyesno(
+                    "Не удалось прочитать настройки",
+                    "Выбрать сохранённую копию? FLURUX сохранит исходный файл рядом. "
+                    "Чтобы повторить чтение без замены, нажмите «Нет».",
+                    parent=root,
+                    default="no",
+                ):
+                    source = filedialog.askopenfilename(
+                        parent=root,
+                        title="Выберите копию настроек FLURUX",
+                        filetypes=[("Настройки", "*.json *.bak"), ("Все файлы", "*.*")],
+                    )
+                    if source:
+                        try:
+                            restore_copy(exc.path, Path(source))
+                        except (ValueError, OSError, TypeError, RecursionError):
+                            messagebox.showerror(
+                                "Восстановление",
+                                "Проверьте файл и учётную запись Windows.",
+                                parent=root,
+                            )
+                    continue
+                if not messagebox.askokcancel(
+                    "Настройки", "Повторить чтение настроек?", parent=root, default="cancel"
+                ):
+                    root.destroy()
+                    return
+                continue
             apply_style(root)
             root.deiconify()
             if not recover_settings(root, exc.path):
@@ -1637,7 +1683,7 @@ def run_window(
     if hosted:
         from route_manager.workspace import Workspace
 
-        Workspace(app).start()
+        Workspace(app, channel).start()
     app.zapret.schedule_updates()
 
     def ready() -> None:

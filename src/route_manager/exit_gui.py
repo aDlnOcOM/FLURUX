@@ -6,6 +6,7 @@ from tkinter import ttk
 
 from route_manager.accessibility import named
 from route_manager.countries import REGIONS
+from route_manager.editor_view import EditorDialog
 from route_manager.exits import ExitIP, country
 
 
@@ -18,7 +19,7 @@ def edit_exit(
     apply: Callable[[str, bool], None],
 ) -> None:
     """Choose a country and explicitly reconnect an active route."""
-    win = tk.Toplevel(parent)
+    win = EditorDialog(parent)
     win.title("Выходной IP · FLURUX")
     win.transient(parent.winfo_toplevel())
     body = ttk.Frame(win, padding=14)
