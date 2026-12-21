@@ -3,6 +3,7 @@
 import tkinter as tk
 from collections.abc import Callable
 from functools import partial
+from time import localtime, strftime
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
@@ -10,7 +11,7 @@ from route_manager import flowseal_install as packages
 from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
 from route_manager.engine_metrics import EngineReading
-from route_manager.flurux_memory import FILENAME, SelectionMemory
+from route_manager.flurux_memory import FILENAME, SavedChoice, SelectionMemory
 from route_manager.flurux_policy import (
     CHOICES,
     INTERVALS,
@@ -20,7 +21,9 @@ from route_manager.flurux_policy import (
     VOICE_PORTS,
     WORKERS,
     Policy,
+    method_label,
 )
+from route_manager.flurux_review import PRIORITIES, SelectionReport
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.theme import HERO, NeonFrame
 from route_manager.zapret_presets import FAMILIES
@@ -105,6 +108,112 @@ class EnginePanel(ttk.Frame):
             self.detail.set(self.reports[self.table.index(selection[0])])
 
 
+class HistoryPanel(ttk.Frame):
+    """Replay the latest HTTPS comparison locally and manage saved networks."""
+
+    def __init__(self, parent: ttk.Notebook, panel: "FluruxPanel") -> None:
+        super().__init__(parent, padding=(6, 7))
+        self.panel = panel
+        self.report: SelectionReport | None = None
+        self.records: list[SavedChoice] = []
+        self.memory = SelectionMemory(panel.app.data, panel.panel.notice.set)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        bar = ttk.Frame(self)
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(bar, text="Приоритет").pack(side="left", padx=(0, 6))
+        self.priority = named(
+            ttk.Combobox(bar, values=PRIORITIES, state="readonly", width=12),
+            "Приоритет сравнения без смены маршрута",
+        )
+        self.priority.current(0)
+        self.priority.pack(side="left")
+        self.priority.bind("<<ComboboxSelected>>", self._render)
+        self.copy = ttk.Button(bar, text="Копировать", command=self._copy)
+        self.copy.pack(side="right")
+        body = ttk.Frame(self)
+        body.grid(row=1, column=0, sticky="nsew")
+        self.text = named(panel.app._text(body, 7, expand=True), "Итог подбора HTTPS")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
+        scroll.pack(side="right", fill="y", before=self.text)
+        self.text.configure(yscrollcommand=scroll.set)
+        ttk.Label(self, text="Сохранённые методы · 24 часа", style="Muted.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(6, 3)
+        )
+        actions = ttk.Frame(self)
+        actions.grid(row=3, column=0, sticky="ew")
+        self.drop = ttk.Button(actions, text="Забыть сеть", command=self._forget, state="disabled")
+        self.drop.pack(side="right", padx=(5, 0))
+        self.saved = named(
+            ttk.Combobox(actions, state="readonly", width=12), "Сеть и время подтверждения метода"
+        )
+        self.saved.pack(side="left", fill="x", expand=True)
+        self.saved.bind("<<ComboboxSelected>>", self._controls)
+        parent.bind("<<NotebookTabChanged>>", self.refresh, add="+")
+        self._render()
+
+    def _render(self, event: object = None) -> None:
+        self.copy.configure(state="normal" if self.report else "disabled")
+        self.priority.configure(state="readonly" if self.report else "disabled")
+        content = (
+            self.report.text(self.priority.get())
+            if self.report
+            else (
+                "После автоподбора здесь появятся результаты HTTPS. "
+                "Выберите приоритет, чтобы сравнить методы по тем же замерам без переподключения."
+            )
+        )
+        self.text.configure(state="normal")
+        self.text.replace("1.0", "end", content)
+        self.text.configure(state="disabled")
+
+    def _copy(self) -> None:
+        if self.report:
+            self.panel.app._copy(self.report.text(self.priority.get()))
+
+    def show_report(self, report: SelectionReport | None) -> None:
+        """Replace the in-memory report and refresh any visible network list."""
+        self.report = report
+        self._render()
+        self.refresh()
+
+    def refresh(self, event: object = None) -> None:
+        """Read protected choices only on opening the page or when the result changes."""
+        selected = self.panel.pages.select()  # type: ignore[no-untyped-call]
+        if str(selected) != str(self) or self.panel.app.admin:
+            return
+        self.records = self.memory.entries()
+        groups: dict[str, int] = {}
+        options = []
+        for index, record in enumerate(self.records, 1):
+            group = groups.setdefault(record.network or record.key, len(groups) + 1)
+            label = f"Сеть {group}" if record.network else "Прежняя запись"
+            stamp = strftime("%d.%m %H:%M", localtime(record.time))
+            options.append(f"{index}. {label} · {stamp} · {method_label(record.method)}")
+        self.saved.configure(values=options, state="readonly" if options else "disabled")
+        self.saved.set(options[0] if options else "Нет сохранённых методов")
+        self._controls()
+
+    def _controls(self, event: object = None) -> None:
+        index = self.saved.current()
+        valid = 0 <= index < len(self.records)
+        locked = self.panel.forget_button.instate(["disabled"])
+        self.drop.configure(
+            state="normal" if valid and not locked else "disabled",
+            text="Забыть запись" if valid and not self.records[index].network else "Забыть сеть",
+        )
+
+    def _forget(self) -> None:
+        index = self.saved.current()
+        if self.panel.forget_button.instate(["disabled"]) or not 0 <= index < len(self.records):
+            return
+        if self.memory.forget(self.records[index].key, whole_network=True):
+            self.panel.app.backup.feedback.clear()
+            self.panel.panel.notice.set("Выбранные методы удалены из памяти.")
+        self.refresh()
+        self.panel.controls()
+
+
 class FluruxPanel(ttk.Frame):
     """Keep editing independent from the running connection."""
 
@@ -160,6 +269,8 @@ class FluruxPanel(ttk.Frame):
             page.columnconfigure(1, weight=1)
         self.engine = EnginePanel(self.pages, lambda text: self.app._copy(text))
         self.pages.add(self.engine, text="Нагрузка")
+        self.history = HistoryPanel(self.pages, self)
+        self.pages.add(self.history, text="Итог")
 
         def field(
             page: ttk.Frame, row: int, label: str, var: tk.StringVar, choices: tuple[str, ...] = ()
@@ -248,7 +359,7 @@ class FluruxPanel(ttk.Frame):
             memory, text="Запоминать метод на сутки", variable=self.remember
         )
         self.remember_box.pack(side="left")
-        self.forget_button = ttk.Button(memory, text="Забыть метод", command=self.forget)
+        self.forget_button = ttk.Button(memory, text="Забыть все", command=self.forget)
         self.forget_button.pack(side="right")
         self.recovery_box = field(
             health, 6, "Восстановление", self.app.recovery_mode, tuple(RECOVERY_MODES.values())
@@ -401,12 +512,15 @@ class FluruxPanel(ttk.Frame):
         )
 
     def forget(self) -> None:
-        """Drop the one shared saved choice when the application is idle."""
+        """Clear all saved choices while the application is idle."""
         if self.app.pending or self.app.admin:
             return
         if SelectionMemory(self.app.data, self.panel.notice.set).forget():
             self.app.backup.feedback.clear()
-            self.panel.notice.set("Метод забыт. При следующем автоподборе проверим все варианты.")
+            self.panel.notice.set(
+                "Методы всех сетей забыты. При следующем запуске пройдёт полный подбор."
+            )
+            self.history.refresh()
             self.controls()
 
     def retry(self) -> None:
@@ -491,6 +605,7 @@ class FluruxPanel(ttk.Frame):
             if locked or active or not (self.app.data / FILENAME).is_file()
             else "normal"
         )
+        self.history._controls()
         running = self.app.running_settings
         watching = (
             not locked

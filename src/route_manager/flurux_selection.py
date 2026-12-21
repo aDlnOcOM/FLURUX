@@ -27,6 +27,7 @@ class Reply:
     ms: float | None
     detail: str = ""
     observation: str = ""
+    timeout_stage: str = ""
 
     @property
     def ok(self) -> bool:

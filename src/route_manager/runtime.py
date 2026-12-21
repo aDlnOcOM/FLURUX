@@ -20,6 +20,7 @@ from route_manager.config import (
 )
 from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory
+from route_manager.flurux_review import SelectionReport
 from route_manager.flurux_runtime import run_adaptive
 from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise
@@ -114,6 +115,7 @@ class Update:
     ready: bool = False
     measurement: EngineReading | None = None
     operation: str = ""
+    review: SelectionReport | None = None
 
     @classmethod
     def performance(cls, reading: EngineReading) -> "Update":
@@ -279,6 +281,7 @@ class Session:
                 recovery=self.recovery,
                 feedback=self.video_feedback,
                 metrics=metrics,
+                review=lambda item: self.events.put(Update("zapret", "review", "", review=item)),
             )
             return
         with (

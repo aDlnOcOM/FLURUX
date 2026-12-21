@@ -16,6 +16,7 @@ from route_manager.diagnostics import PAGE_TIMEOUT, HttpTrace, cancelled, http_s
 from route_manager.engine_metrics import EngineReading
 from route_manager.flurux_memory import SelectionMemory, selection_key
 from route_manager.flurux_policy import METHODS, MODE, method_label
+from route_manager.flurux_review import SelectionAttempt, SelectionReport
 from route_manager.flurux_selection import Reply, Trial, WatchPace, site_name, worker_limit
 from route_manager.probe_scope import DNS_TIMEOUT, ProbeCache, covered_address
 from route_manager.recovery import RecoveryControl
@@ -82,10 +83,12 @@ def _probe(url: str, address: str, family: str, stop: threading.Event, timeout: 
     except (OSError, subprocess.SubprocessError):
         return Reply(0, None)
     observation = ""
+    stage = ""
     if detail == "curl 28":
         ip = "IPv6" if ":" in address else "IPv4"
-        observation = f"Тайм-аут · {trace.timeout_stage()} · {ip} · лимит {timeout} с"
-    return Reply(code, ms, detail, observation)
+        stage = trace.timeout_stage()
+        observation = f"Тайм-аут · {stage} · {ip} · лимит {timeout} с"
+    return Reply(code, ms, detail, observation, stage)
 
 
 class YouTubeUnavailable(OSError):
@@ -255,6 +258,7 @@ def _youtube_trials(
     candidates: list[str],
     required: set[str],
     deadline: float,
+    attempt: SelectionAttempt | None = None,
 ) -> Trial | None:
     """Change only YouTube. A single missed required site disqualifies this candidate."""
     p = cfg.adaptive
@@ -270,6 +274,8 @@ def _youtube_trials(
             break
         selection = candidate if not p.discord or candidate == base else f"{base}+{candidate}"
         trial = Trial(selection, fallback=incumbent)
+        if attempt:
+            attempt.trials.append(trial)
         try:
             with bench.running(replace(cfg, strategy=p.code(selection)), stop) as alive:
                 for _ in range(3):
@@ -307,6 +313,7 @@ def choose(
     *,
     offset: int = 0,
     video: dict[str, int] | None = None,
+    attempt: SelectionAttempt | None = None,
 ) -> Trial | None:
     """Screen all methods, then repeat the best two without overlapping driver leases."""
     p = cfg.adaptive
@@ -316,6 +323,8 @@ def choose(
     trials = [Trial(key) for key in METHODS]
     offset %= len(trials)
     trials = trials[offset:] + trials[:offset]
+    if attempt:
+        attempt.trials.extend(trials)
     priorities = (
         video
         if video and p.youtube and YOUTUBE in sites.addresses and not sites.unavailable
@@ -355,6 +364,7 @@ def choose(
             ],
             {YOUTUBE, *sites.working},
             monotonic() + SEARCH_SECONDS,
+            attempt,
         )
     # Do not spend the comparison budget waiting for the first UAC prompt.
     deadline: float | None = None
@@ -459,6 +469,7 @@ def choose(
                 [t.method for t in ranked],
                 {YOUTUBE, DISCORD, *best.confirmed(), *baseline.confirmed()},
                 deadline,
+                attempt,
             )
             if paired:
                 return paired
@@ -630,10 +641,13 @@ def _watch(
     return None
 
 
-def _verify_saved(sites: Sites, stop: threading.Event, alive: Callable[[], None]) -> bool:
+def _verify_saved(
+    sites: Sites, stop: threading.Event, alive: Callable[[], None], rounds: list[dict[str, Reply]]
+) -> bool:
     """Keep the same engine running only after two complete, successful rounds."""
     for _ in range(2):
         replies = sites.measure(stop)
+        rounds.append(replies)
         alive()
         cancelled(stop)
         if (
@@ -663,28 +677,34 @@ def run_adaptive(
     recovery: RecoveryControl | None = None,
     feedback: VideoFeedback | None = None,
     metrics: Callable[[EngineReading], None] | None = None,
+    review: Callable[[SelectionReport], None] | None = None,
 ) -> None:
     """Select a method, verify it after activation and watch each site independently."""
     p = cfg.adaptive
     if p is None:
         raise ValueError("Не задан профиль Zapret-FLURUX.")
     control = recovery or RecoveryControl()
-    with ExitStack() as stack:
+    attempt = SelectionAttempt(review)
+    with attempt.monitor(), ExitStack() as stack:
         bench = Benchmark(stack)
         bench.metrics = metrics
         method = p.initial_method
         pace = WatchPace(int(p.interval))
         offset = randbelow(len(METHODS))
         saved = ""
+        saved_key = ""
         sites = None
         rollback = False
         if method == "auto":
+            attempt.pending = True
             changing()
             sites = resolve_sites(cfg, stop, log)
+            attempt.unavailable = sites.unavailable
             if not sites.addresses:
                 raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
             if memory and p.remember:
-                saved = memory.read(sites.memory_key(cfg))
+                saved_key = sites.memory_key(cfg)
+                saved = memory.read(saved_key)
                 if "+" in saved and not (
                     p.youtube and p.discord and {YOUTUBE, DISCORD} <= sites.addresses.keys()
                 ):
@@ -714,6 +734,7 @@ def run_adaptive(
                     alternatives,
                     set(sites.addresses),
                     monotonic() + SEARCH_SECONDS,
+                    attempt,
                 )
             if sites and not rollback and not saved:
                 try:
@@ -726,13 +747,16 @@ def run_adaptive(
                         method if method != "auto" else "",
                         offset=offset,
                         video=video,
+                        attempt=attempt,
                     )
                     offset = (offset + 1) % len(METHODS)
                 except YouTubeUnavailable:
+                    attempt.finish("YouTube не ответил")
                     # Never activate or remember a failed method just to keep a browser prompt alive.
                     control.youtube_failed(sites.youtube_still_failing, failed_start=True)
                     raise
                 except RouteChanged:
+                    attempt.finish("Сеть изменилась. Замеры недействительны")
                     if method == "auto":
                         raise
                     log("Сетевой интерфейс изменился при подборе. Возвращаем прежний метод.")
@@ -757,9 +781,9 @@ def run_adaptive(
                 complete = False
                 if sites and saved and not trial:
                     log("Автоподбор · проверяем сохранённый метод «" + method_label(saved) + "».")
-                    if not _verify_saved(sites, stop, alive):
+                    if not _verify_saved(sites, stop, alive, attempt.check(saved, "Из памяти")):
                         if memory:
-                            memory.forget()
+                            memory.forget(saved_key)
                         log("Сохранённый метод не подтвердился. Запускаем полный подбор.")
                         saved = ""
                         continue
@@ -769,9 +793,11 @@ def run_adaptive(
                     saved = ""
                 elif sites and trial:
                     confirmed = trial.confirmed()
+                    checks = attempt.check(selected, "После запуска")
                     try:
                         for _ in range(3 if trial.fallback else 1):
                             answers = sites.measure(stop)
+                            checks.append(answers)
                             alive()
                             cancelled(stop)
                             passed = {host for host, reply in answers.items() if reply.ok}
@@ -821,7 +847,7 @@ def run_adaptive(
                             control.youtube_recovered()
                     cancelled(stop)
                     if complete and memory and p.remember and p.method == "auto":
-                        memory.save(sites.memory_key(cfg), selected)
+                        memory.save(sites.memory_key(cfg), selected, tuple(sites.networks.values()))
                     report = trial.summary()
                     if trial.fallback:
                         report += (
@@ -836,6 +862,17 @@ def run_adaptive(
                         control.youtube_failed(sites.youtube_still_failing)
                     report = "Сохранён прежний метод. Доступность сайтов не подтверждена."
                 method = selected
+                if sites:
+                    result = (
+                        "Сохранённый метод подтверждён"
+                        if complete and not trial
+                        else "Все сайты ответили"
+                        if complete
+                        else "Частичный результат"
+                        if trial
+                        else "Прежний метод без подтверждения"
+                    )
+                    attempt.finish(result, selected, comparable=complete and trial is not None)
                 saved = ""
                 rollback = False
                 cancelled(stop)
@@ -860,4 +897,6 @@ def run_adaptive(
                 )
                 if sites:
                     cancelled(stop)
+                    attempt.pending = True
+                    attempt.unavailable = sites.unavailable
                     changing()

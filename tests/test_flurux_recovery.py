@@ -18,6 +18,7 @@ from route_manager import windows  # noqa: E402
 from route_manager.config import ZapretConfig  # noqa: E402
 from route_manager.flurux_memory import LIFETIME, SelectionMemory  # noqa: E402
 from route_manager.flurux_policy import METHODS, SELECTIONS, Policy  # noqa: E402
+from route_manager.flurux_review import SelectionAttempt, SelectionReport  # noqa: E402
 from route_manager.flurux_runtime import (  # noqa: E402
     RouteChanged,
     Sites,
@@ -60,6 +61,7 @@ class RecoveryTests(TestCase):
         self.bench = self.enterContext(patch(RUNTIME + "Benchmark")).return_value
         self.bench.running.side_effect = lambda cfg, stop: nullcontext(lambda: None)
         self.outcome = Mock()
+        self.reviews: list[SelectionReport] = []
 
     def connect(
         self, cfg: ZapretConfig | None = None, *, recovery: RecoveryControl | None = None
@@ -75,6 +77,7 @@ class RecoveryTests(TestCase):
             self.outcome,
             memory=self.memory,
             recovery=recovery,
+            review=self.reviews.append,
         )
 
     def test_playback_is_a_tiebreaker_after_service_coverage_and_https_success(self) -> None:
@@ -228,7 +231,10 @@ class RecoveryTests(TestCase):
         self.assertIn(remembered, METHODS)
         ciphertext = self.memory.path.read_bytes()
         fields = json.loads(protect(ciphertext, decrypt=True))
-        self.assertEqual(set(fields), {"key", "method", "time"})
+        self.assertEqual(set(fields), {"version", "entries"})
+        self.assertEqual(fields["version"], 2)
+        self.assertEqual(len(fields["entries"]), 1)
+        self.assertEqual(set(fields["entries"][0]), {"key", "method", "time", "network"})
         self.assertNotIn(remembered.encode(), ciphertext)
         for private in (YT, CHAT, "192.0.2", "adapter-network"):
             self.assertNotIn(private, str(fields))
@@ -241,6 +247,68 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.path.read_bytes(), ciphertext)
         self.assertTrue(self.outcome.call_args.args[1])
         self.assertIn("2/2", self.outcome.call_args.args[0])
+
+    def test_review_is_offline_task_specific_and_uses_no_private_fields(self) -> None:
+        """Replay one comparison without calling the engine, HTTP client or storage."""
+
+        def reply(host: str, *_: object) -> Reply:
+            strategy = self.bench.running.call_args.args[0].strategy
+            method = SELECTIONS[self.p.selection_id(strategy)]
+            times = {"split": (5, 60), "disorder": (55, 20), "overlap": (150, 150)}
+            return Reply(200, times[method][int(host == CHAT)], "sensitive", "test-token")
+
+        self.sample.side_effect = reply
+        self.connect()
+        self.assertEqual(len(self.reviews), 1)
+        report = self.reviews[0]
+        self.assertTrue(report.comparable)
+        self.assertEqual(report.selected, "split")
+        self.assertIn("оставить", report.recommendation("YouTube"))
+        self.assertIn("Перестановка", report.recommendation("Discord"))
+        self.assertIn("После запуска", report.text("Все сайты"))
+        for private in (
+            "sensitive",
+            "test-token",
+            CHAT,
+            YT,
+            "adapter-network",
+            "192.0.2",
+            self.key,
+        ):
+            self.assertNotIn(private, repr(report))
+        self.assertEqual(self.bench.running.call_count, 6)
+        self.assertEqual(self.sample.call_count, 16)
+        self.assertEqual(self.memory.read(self.key), "split")
+        self.connect()
+        self.assertEqual(len(self.reviews), 2)
+        self.assertIn("Из памяти", self.reviews[-1].text("Все сайты"))
+        self.assertFalse(self.reviews[-1].comparable)
+
+    def test_legacy_cache_bounded_history_network_forget_and_expiry(self) -> None:
+        """Migrate in place on next write without renewing other entries."""
+        legacy = {"key": self.key, "method": "split", "time": 500}
+        self.memory.path.write_bytes(protect(json.dumps(legacy).encode()))
+        other = "a" * 64
+        with patch("route_manager.flurux_memory.time", return_value=510):
+            self.assertEqual(self.memory.read(self.key), "split")
+            self.memory.save(other, "disorder", (b"first",))
+            self.memory.save("b" * 64, "overlap", (b"first", b"first"))
+            self.memory.save("c" * 64, "split", (b"second",))
+            self.assertEqual(len(self.memory.entries()), 4)
+            self.assertTrue(self.memory.forget(other, whole_network=True))
+            self.assertEqual([v.key for v in self.memory.entries()], ["c" * 64, self.key])
+        with patch("route_manager.flurux_memory.time", return_value=500 + LIFETIME):
+            self.assertEqual(self.memory.read(self.key), "")
+            self.assertEqual(self.memory.read("c" * 64), "split")
+            for i in range(10):
+                self.memory.save(f"{i:064x}", "disorder", (str(i).encode(),))
+            self.assertEqual(
+                [v.key for v in self.memory.entries()], [f"{i:064x}" for i in range(9, 1, -1)]
+            )
+            before = self.memory.path.read_bytes()
+            with patch("route_manager.flurux_memory.os.replace", side_effect=PermissionError):
+                self.assertFalse(self.memory.forget(f"{9:064x}"))
+            self.assertEqual(self.memory.path.read_bytes(), before)
 
     def test_independent_startup_requires_two_series_then_reuses_the_pair(self) -> None:
         # No common method serves both sites. Only the split+disorder pair works.
@@ -496,12 +564,40 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.memory.read(self.key), "split")
         self.outcome.assert_not_called()
 
+    def test_review_only_exports_known_failure_labels(self) -> None:
+        """Expose the last failed stage even when the final retry succeeded."""
+        attempt = SelectionAttempt(self.reviews.append, pending=True)
+        attempt.unavailable["private.site"] = "Ошибка DNS · private.net"
+        rows = attempt.check("split", "После запуска")
+        rows.extend(
+            [
+                {YT: Reply(503, None), CHAT: Reply(403, None, "private")},
+                {YT: Reply(0, None, "curl 28", "private", "Согласование TLS"), CHAT: OK},
+                {YT: OK, CHAT: OK, "private.net": ERROR},
+            ]
+        )
+        attempt.check("split", "Из памяти").append(
+            {"private.net": Reply(0, None, "curl 28", "private", "private")}
+        )
+        attempt.finish("Проверка")
+        text = self.reviews[0].text("Все сайты")
+        self.assertIn("YouTube 1/3", text)
+        self.assertIn("тайм-аут (согласование TLS)", text)
+        self.assertIn("HTTP 403", text)
+        self.assertNotIn("HTTP 503", text)
+        self.assertIn("Свой сайт · сбой DNS", text)
+        self.assertNotIn("private", repr(self.reviews[0]))
+
     def test_discord_three_of_three_and_youtube_zero_offer_only_one_backup(self) -> None:
         control = RecoveryControl("protect")
         self.sample.side_effect = lambda host, *args: ERROR if host == YT else OK
         self.connect(recovery=control)
         self.assertIn("YouTube 0/3", self.outcome.call_args.args[0])
         self.assertIn("Discord 3/3", self.outcome.call_args.args[0])
+        self.assertEqual(self.reviews[0].result, "Частичный результат")
+        self.assertIn("YouTube 0/3", self.reviews[0].text("YouTube"))
+        self.assertIn("последний сбой — тайм-аут", self.reviews[0].text("YouTube"))
+        self.assertFalse(self.reviews[0].comparable)
         self.assertFalse(self.outcome.call_args.args[1])
         self.assertFalse(self.memory.path.exists())
         token = control.youtube_outage()
@@ -559,6 +655,15 @@ class RecoveryTests(TestCase):
         self.assertEqual([c.args[0] for c in self.sample.call_args_list].count(CHAT), 1)
         self.assertFalse(self.memory.path.exists())
         self.assertFalse(self.outcome.call_args.args[1])
+        self.assertIn("Discord · HTTP 429", self.reviews[0].skipped)
+
+    def test_one_cache_miss_does_not_erase_another_network(self) -> None:
+        self.memory.save("d" * 64, "disorder", (b"other",))
+        self.memory.save(self.key, "split", (b"adapter-network",))
+        self.sample.side_effect = [OK, Reply(429, None)] + [OK] * 8
+        self.connect()
+        self.assertEqual(self.memory.read(self.key), "")
+        self.assertEqual(self.memory.read("d" * 64), "disorder")
 
     def test_cancellation_during_saved_check_keeps_cache_and_never_starts_selection(self) -> None:
         self.memory.save(self.key, "overlap")
@@ -568,6 +673,7 @@ class RecoveryTests(TestCase):
         self.outcome.assert_not_called()
         self.bench.running.assert_called_once()
         self.assertEqual(self.memory.read(self.key), "overlap")
+        self.assertEqual(self.reviews[0].result, "Подбор отменён")
 
     def test_rotation_changes_opening_method_and_respects_incumbent(self) -> None:
         for i, method in enumerate(METHODS):
@@ -758,7 +864,15 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.bench.running.call_count, 6)
         second = Sites(self.sites.addresses, "both", 1, {})
         self.assertIn(self.memory.read(second.memory_key(self.cfg)), METHODS)
-        self.assertEqual(self.memory.read(self.key), "")
+        self.assertEqual(self.memory.read(self.key), "split")
+        # Returning to the original network revalidates its own choice.
+        self.network.return_value = b"adapter-network"
+        self.bench.reset_mock()
+        self.sample.reset_mock()
+        self.connect()
+        self.assertEqual(self.bench.running.call_count, 1)
+        self.assertEqual(self.sample.call_count, 4)
+        self.assertEqual(self.bench.running.call_args.args[0].strategy, self.p.code("split"))
 
     def test_recovery_cannot_trade_one_site_for_another_or_leave_failure_unresolved(self) -> None:
         sites = self.watch([(OK, ERROR)] * 2, WatchPace(60))

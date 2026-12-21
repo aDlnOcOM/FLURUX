@@ -110,6 +110,33 @@ class DashboardTests(unittest.TestCase):
             self.root.after_cancel(task)
         self.root.destroy()
 
+    def test_network_history_and_review(self) -> None:
+        """Use the visible summary controls to forget a group and replay a report."""
+        from route_manager.flurux_review import SelectionReport
+
+        panel = self.app.flurux
+        history = panel.history
+        history.memory.save("a" * 64, "split", (b"home",))
+        history.memory.save("b" * 64, "overlap", (b"home",))
+        history.memory.save("c" * 64, "disorder", (b"away",))
+        self.view.execute("mode", "off")
+        self.view.execute("open", "flurux")
+        panel.pages.select(history)
+        self.root.update()
+        panel.controls()
+        self.assertEqual(len(history.records), 3)
+        history.show_report(SelectionReport("12:00", "split", "Проверка", (), (), False))
+        history.priority.current(2)
+        history.priority.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertIn("Discord", history.text.get("1.0", "end"))
+        self.assertIn("Проверка", history.text.get("1.0", "end"))
+        history.saved.current(1)
+        history.drop.invoke()
+        self.assertEqual([entry.key for entry in history.records], ["c" * 64])
+        self.assertEqual(history.memory.read("a" * 64), "")
+        self.assertEqual(history.memory.read("c" * 64), "disorder")
+
     def test_editor_navigation(self) -> None:
         """Reach each underlying page and return without disconnecting."""
         self.view.execute("mode", "off")

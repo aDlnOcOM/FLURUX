@@ -1208,6 +1208,7 @@ class App:
         self.running_settings = settings
         if zapret and zapret.adaptive:
             self.flurux.engine.reset()
+            self.flurux.history.show_report(None)
         self.session = Session(self.data, self.entry, self.events)
         self.session.history = self.incidents
         self.session.simple = self.dumb_mode.get()
@@ -1413,6 +1414,9 @@ class App:
                 self.inspection_label.set("Проверить компоненты")
                 if not self.closing:
                     messagebox.showinfo("Проверка компонентов", event.message, parent=self.root)
+                continue
+            elif event.kind == "review" and event.review is not None:
+                self.flurux.history.show_report(event.review)
                 continue
             elif event.kind == "performance" and event.measurement is not None:
                 self.flurux.engine.record(event.measurement)

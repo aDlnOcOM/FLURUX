@@ -1,0 +1,213 @@
+"""Compare recorded HTTPS trials offline, without a handle to the route controller."""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from time import strftime
+
+from route_manager.flurux_policy import method_label
+from route_manager.flurux_selection import Reply, Trial, site_name
+
+PRIORITIES = ("Все сайты", "YouTube", "Discord")
+
+
+def _failure(reply: Reply) -> str:
+    """Use fixed labels only. Raw errors and observations can contain private data."""
+    if reply.detail == "curl 28":
+        stages = {
+            "Подключение TCP": "подключение TCP",
+            "Согласование TLS": "согласование TLS",
+            "Ожидание первого байта": "ожидание первого байта",
+            "Загрузка ответа": "загрузка ответа",
+        }
+        stage = stages.get(reply.timeout_stage)
+        return f"тайм-аут ({stage})" if stage else "тайм-аут"
+    if 300 <= reply.status <= 599:
+        return f"HTTP {reply.status}"
+    if reply.status:
+        return "неполный ответ HTTPS"
+    return {
+        "curl 7": "нет подключения",
+        "curl 35": "ошибка TLS",
+        "curl 60": "ошибка сертификата",
+    }.get(reply.detail, "нет ответа HTTPS")
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """Keep counts, timings and a sanitized label for the most recent failed probe."""
+
+    name: str
+    passed: int
+    total: int
+    slowest_ms: int
+    last_failure: str
+
+    @property
+    def confirmed(self) -> bool:
+        """Require a strict majority of the comparable probes."""
+        return self.passed * 2 > self.total
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A summary of one phase of one method, without URLs or response bodies."""
+
+    method: str
+    phase: str
+    tasks: tuple[Observation, ...]
+
+    @classmethod
+    def summarize(cls, trial: Trial, phase: str, excluded: set[str]) -> "Candidate":
+        """Drop unavailable targets for every candidate, including earlier rounds."""
+        tasks = []
+        for host in trial.rounds[0]:
+            if host in excluded:
+                continue
+            replies = [row[host] for row in trial.rounds if host in row]
+            times = [r.ms for r in replies if r.ok and r.ms is not None]
+            failure = next((_failure(r) for r in reversed(replies) if not r.ok), "")
+            tasks.append(
+                Observation(
+                    site_name(host), len(times), len(replies), round(max(times, default=0)), failure
+                )
+            )
+        return cls(trial.method, phase, tuple(tasks))
+
+    def line(self) -> str:
+        """Describe all counts using the same values as the recommendation."""
+        details = " · ".join(
+            f"{v.name} {v.passed}/{v.total}"
+            + (f" до {v.slowest_ms} мс" if v.passed else "")
+            + (f", последний сбой — {v.last_failure}" if v.last_failure else "")
+            for v in self.tasks
+        )
+        return f"{self.phase} · {method_label(self.method)} — {details or 'нет сравнимых проб'}"
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionReport:
+    """The last selection in memory. An offline priority never changes a live method."""
+
+    timestamp: str
+    selected: str
+    result: str
+    candidates: tuple[Candidate, ...]
+    skipped: tuple[str, ...]
+    comparable: bool
+
+    def recommendation(self, priority: str) -> str:
+        """Compare equally tested finalists without sacrificing confirmed tasks."""
+        if (
+            self.selected
+            and self.candidates
+            and all(c.phase == "Из памяти" for c in self.candidates)
+        ):
+            return "Проверен только сохранённый метод. Других замеров нет."
+        if not self.comparable or self.skipped:
+            return "Сравнение недоступно для неполной серии."
+        options = [
+            c
+            for c in self.candidates
+            if c.phase == "Подбор" and c.tasks and all(t.total == 3 for t in c.tasks)
+        ]
+        active = next((c for c in options if c.method == self.selected), None)
+        if active is None or len(options) < 2:
+            return "Для сравнения нужны два финалиста с тремя пробами."
+        protected = {i for i, t in enumerate(active.tasks) if t.confirmed}
+        if priority != PRIORITIES[0] and not any(t.name == priority for t in active.tasks):
+            return f"{priority} не проверялся."
+        eligible = [
+            c
+            for c in options
+            if tuple(t.name for t in c.tasks) == tuple(t.name for t in active.tasks)
+            and all(c.tasks[i].confirmed for i in protected)
+        ]
+
+        def score(c: Candidate) -> tuple[int, int, int, int, bool]:
+            focus = [t for t in c.tasks if priority == PRIORITIES[0] or t.name == priority]
+            return (
+                min(t.passed for t in focus),
+                sum(t.passed for t in c.tasks),
+                -max(t.slowest_ms for t in focus),
+                -max(t.slowest_ms for t in c.tasks),
+                c.method == self.selected,
+            )
+
+        winner = max(eligible, key=score)
+        if winner.method == self.selected:
+            return "Сравнение — оставить текущий выбор."
+        return f"Для следующей проверки — {method_label(winner.method)}. Маршрут не изменён."
+
+    def text(self, priority: str) -> str:
+        """Render the same local review for the editor and the clipboard."""
+        label = method_label(self.selected) if self.selected else "не выбран"
+        return "\n".join(
+            (
+                f"{self.timestamp} · {self.result} · {label}",
+                f"{priority} · {self.recommendation(priority)}",
+                "Только HTTPS. Видео и голос проверяются отдельно.",
+                *self.skipped,
+                *(c.line() for c in self.candidates),
+            )
+        )
+
+
+@dataclass(slots=True)
+class SelectionAttempt:
+    """Collect references only until completion, then discard all private probe data."""
+
+    publish: Callable[[SelectionReport], None] | None
+    trials: list[Trial] = field(default_factory=list)
+    checks: list[tuple[str, Trial]] = field(default_factory=list)
+    unavailable: dict[str, str] = field(default_factory=dict)
+    pending: bool = False
+
+    def check(self, method: str, phase: str) -> list[dict[str, Reply]]:
+        """Keep saved and post-activation results separate from screening scores."""
+        trial = Trial(method)
+        self.checks.append((phase, trial))
+        return trial.rounds
+
+    def finish(self, result: str, method: str = "", *, comparable: bool = False) -> None:
+        """Publish once even if startup failed, without carrying the candidate list into monitoring."""
+        if not self.pending:
+            return
+        self.pending = False
+        excluded = set(self.unavailable)
+        if self.publish:
+            phases = [("Подбор", trial) for trial in self.trials] + self.checks
+            rows = tuple(Candidate.summarize(t, phase, excluded) for phase, t in phases if t.rounds)
+            skipped = tuple(
+                f"{site_name(host)} · "
+                + (
+                    "HTTP 429"
+                    if reason == "HTTP 429"
+                    else "сбой DNS"
+                    if "DNS" in reason
+                    else "цель недоступна"
+                )
+                for host, reason in self.unavailable.items()
+            )
+            self.publish(
+                SelectionReport(
+                    strftime("%d.%m %H:%M:%S"), method, result, rows, skipped, comparable
+                )
+            )
+        self.trials.clear()
+        self.checks.clear()
+        self.unavailable = {}
+
+    @contextmanager
+    def monitor(self) -> Iterator[None]:
+        """Report interrupted selections without copying exception messages."""
+        try:
+            yield
+        except InterruptedError:
+            self.finish("Подбор отменён")
+            raise
+        except TimeoutError:
+            self.finish("Истекло время подбора")
+            raise
+        finally:
+            self.finish("Подбор не завершён")
