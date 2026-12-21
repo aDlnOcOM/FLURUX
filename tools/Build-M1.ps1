@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch] $TestInstaller)
-if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.1-dev.' }
+if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.2-dev.' }
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $repo 'artifacts\dev'
