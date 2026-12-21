@@ -1,5 +1,6 @@
 """Compatibility between the Dev dashboard and the live Windows editors."""
 
+import io
 import json
 import os
 import sys
@@ -8,7 +9,7 @@ import tkinter as tk
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -17,7 +18,7 @@ from route_manager.config import load_settings, save_settings  # noqa: E402
 from route_manager.editor_view import Node  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, save_profiles, template  # noqa: E402
-from route_manager.workspace import Workspace, import_previous, parse  # noqa: E402
+from route_manager.workspace import DesktopChannel, Workspace, import_previous, parse  # noqa: E402
 
 
 class MigrationTests(unittest.TestCase):
@@ -56,6 +57,39 @@ class MigrationTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 parse(data)
+
+    def test_overload_acknowledges_refused_commands_and_resumes(self) -> None:
+        """A burst must not impersonate a client shutdown or delay a question response."""
+        for count in (64, 65, 256):
+            with (
+                self.subTest(count=count),
+                patch("route_manager.workspace.enable_inline"),
+                patch("route_manager.workspace.threading.Thread"),
+            ):
+                channel = DesktopChannel(Mock())
+                channel.question = 1
+                incoming = io.BytesIO(b'["open","help"]\n' * count + b'["answer","1:yes"]\n')
+
+                def consume(size: int) -> bytes:
+                    data = incoming.readline(size)
+                    if data:
+                        return data
+                    self.assertFalse(channel.closed)
+                    self.assertTrue(channel.confirmed)
+                    self.assertEqual(channel.take_rejections(), 0)
+                    for _ in range(64):
+                        self.assertEqual(channel.inbox.get_nowait(), ("open", "help"))
+                    self.assertEqual(channel.take_rejections(), count - 64)
+                    self.assertEqual(channel.take_rejections(), 0)
+                    channel._enqueue(("open", "dns"))
+                    self.assertEqual(channel.inbox.get_nowait(), ("open", "dns"))
+                    return b""
+
+                with patch("sys.stdin") as source:
+                    source.buffer.readline.side_effect = consume
+                    channel._read()
+                self.assertTrue(channel.closed)
+                self.assertEqual(channel.inbox.get_nowait(), ("close", ""))
 
 
 class DashboardTests(unittest.TestCase):

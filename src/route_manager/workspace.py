@@ -123,6 +123,8 @@ class DesktopChannel:
     def __init__(self, root: tk.Tk) -> None:
         enable_inline(root)
         self.inbox: Queue[tuple[str, str]] = Queue(maxsize=64)
+        self._admission = threading.Lock()
+        self._rejected = 0
         self.answer = threading.Event()
         self.closed = False
         self.confirmed = False
@@ -153,6 +155,26 @@ class DesktopChannel:
             return "yes" if self.confirmed else "no"
         return "ok" if kind == "ok" or self.confirmed else "cancel"
 
+    def _enqueue(self, command: tuple[str, str]) -> None:
+        # Once an edit is refused, do not execute a dependent save/start behind it.
+        # Keep consuming input so prompt answers and EOF still reach the owner.
+        with self._admission:
+            if not self._rejected:
+                try:
+                    self.inbox.put_nowait(command)
+                    return
+                except Full:
+                    pass
+            self._rejected += 1
+
+    def take_rejections(self) -> int:
+        """Acknowledge rejected commands in order after processing the admitted prefix."""
+        with self._admission:
+            if not self._rejected or not self.inbox.empty():
+                return 0
+            rejected, self._rejected = self._rejected, 0
+            return rejected
+
     def _read(self) -> None:
         try:
             while data := sys.stdin.buffer.readline(EDIT_LIMIT + 1):
@@ -164,8 +186,8 @@ class DesktopChannel:
                         self.confirmed = command[1].endswith(":yes")
                         self.answer.set()
                 else:
-                    self.inbox.put_nowait(command)
-        except (OSError, ValueError, RecursionError, Full):
+                    self._enqueue(command)
+        except (OSError, ValueError, RecursionError):
             pass
         finally:
             self.closed = True
@@ -451,6 +473,13 @@ class Workspace:
                     self.execute(op, value)
                 except (OSError, ValueError, tk.TclError):
                     self.fault = "Действие недоступно. Проверьте настройки и журнал."
+                changed = True
+            if self.channel and (rejected := self.channel.take_rejections()):
+                self.revision += rejected
+                self.fault = (
+                    f"Очередь занята. Отклонено команд — {rejected}. "
+                    "Проверьте введённые данные и повторите действие."
+                )
                 changed = True
             if self.guide and not app.guide.winfo_manager():
                 app.dashboard_simple = app.dumb_mode.get()
