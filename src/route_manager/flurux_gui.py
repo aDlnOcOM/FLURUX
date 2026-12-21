@@ -150,9 +150,15 @@ class HistoryPanel(ttk.Frame):
         self.priority.bind("<<ComboboxSelected>>", self._render)
         self.copy = ttk.Button(bar, text="Копировать", command=self._copy)
         self.copy.pack(side="right")
-        self.measures_only = False
-        self.measures = ttk.Button(bar, text="Замеры", command=self._toggle_measures)
+        self.section = ""
+        self.measures = ttk.Button(
+            bar, text="Замеры", command=partial(self._toggle_section, "services")
+        )
         self.measures.pack(side="right", padx=(5, 5))
+        self.steps = ttk.Button(
+            bar, text="Этапы", command=partial(self._toggle_section, "timeline")
+        )
+        self.steps.pack(side="right", padx=(5, 0))
         body = ttk.Frame(self)
         body.grid(row=2, column=0, sticky="nsew")
         self.text = named(panel.app._text(body, 7, expand=True), "Итог подбора HTTPS")
@@ -174,10 +180,9 @@ class HistoryPanel(ttk.Frame):
         parent.bind("<<NotebookTabChanged>>", self.refresh, add="+")
         self._update_list()
 
-    def _toggle_measures(self) -> None:
-        if self.report and self.report.services:
-            self.measures_only = not self.measures_only
-            self._render()
+    def _toggle_section(self, section: str) -> None:
+        self.section = "" if self.section == section else section
+        self._render()
 
     def _render(self, event: object = None) -> None:
         admin = self.panel.app.admin
@@ -192,16 +197,24 @@ class HistoryPanel(ttk.Frame):
             state="normal" if self.report and not self.preview and not admin else "disabled"
         )
         self.copy.configure(state="normal" if self.report else "disabled")
-        if not self.report or not self.report.services:
-            self.measures_only = False
+        if (
+            not self.report
+            or (self.section == "services" and not self.report.services)
+            or (self.section == "timeline" and not self.report.timeline)
+        ):
+            self.section = ""
         self.measures.configure(
-            text="Весь итог" if self.measures_only else "Замеры",
+            text="Весь итог" if self.section == "services" else "Замеры",
             state="normal" if self.report and self.report.services else "disabled",
         )
-        self.priority.configure(
-            state="readonly" if self.report and not self.measures_only else "disabled"
+        self.steps.configure(
+            text="Весь итог" if self.section == "timeline" else "Этапы",
+            state="normal" if self.report and self.report.timeline else "disabled",
         )
-        if self.measures_only:
+        self.priority.configure(
+            state="readonly" if self.report and not self.section else "disabled"
+        )
+        if self.section:
             self.save_file.configure(state="disabled")
         content = (
             self._summary()
@@ -220,7 +233,10 @@ class HistoryPanel(ttk.Frame):
         if not self.report:
             return ""
         prefix = "Из файла · данные не проверялись на этом устройстве.\n" if self.preview else ""
-        if self.measures_only and self.report.services:
+        if self.section == "timeline" and self.report.timeline:
+            timeline = self.report.timeline
+            return prefix + "\n".join([timeline.summary(), *timeline.lines(), self.report.result])
+        if self.section == "services" and self.report.services:
             return prefix + "\n".join(
                 [self.report.services.summary(), *self.report.services.lines()]
             )
@@ -234,11 +250,11 @@ class HistoryPanel(ttk.Frame):
         index = self.attempts.current()
         if not self.preview and 0 <= index < len(self.recent):
             self.report = self.recent[index]
-            self.measures_only = False
+            self.section = ""
             self._render()
 
     def _save_file(self) -> None:
-        if self.panel.app.admin or self.preview or self.measures_only or not self.report:
+        if self.panel.app.admin or self.preview or self.section or not self.report:
             return
         report, priority = self.report, self.priority.get()
         target = filedialog.asksaveasfilename(
@@ -285,7 +301,7 @@ class HistoryPanel(ttk.Frame):
             self.priority.set(priority)
             self.report = self.preview
             self.panel.panel.notice.set("Просмотр файла. Подключение и настройки не изменены.")
-        self.measures_only = False
+        self.section = ""
         self._update_list()
         self._controls()
 
@@ -320,7 +336,7 @@ class HistoryPanel(ttk.Frame):
             self.recent.insert(0, report)
             del self.recent[8:]
         if not self.preview:
-            self.measures_only = False
+            self.section = ""
             self.report = report
         self._update_list()
         self.refresh()

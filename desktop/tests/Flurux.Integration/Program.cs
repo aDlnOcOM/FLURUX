@@ -239,6 +239,8 @@ internal static class Program
                         "review import available and export waits for a report");
                     Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Замеры" } && !b.IsEnabled),
                         "service measurements wait for a matching diagnostic run");
+                    Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Этапы" } && !b.IsEnabled),
+                        "timeline waits for a recorded attempt");
                     Capture(window, folder, "selection-review");
                 }
                 if (key=="help")

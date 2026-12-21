@@ -833,6 +833,7 @@ class DesktopTests(unittest.TestCase):
         from route_manager.flurux_policy import MODE
         from route_manager.flurux_review import SelectionReport
         from route_manager.flurux_service_report import ReviewScope
+        from route_manager.flurux_timeline import Step, Timeline
         from route_manager.runtime import Session
 
         app = self.app
@@ -848,7 +849,12 @@ class DesktopTests(unittest.TestCase):
         scope = ReviewScope.for_networks((b"same network",))
         assert scope
         session.review_scope = scope
-        item = SelectionReport("2026-01-01 12:00:00", "split", "Частичный результат", (), (), False)
+        timeline = Timeline(
+            "Подключение", 105, (Step(1, 92, "Запуск метода", "split", "", ()),), False
+        )
+        item = SelectionReport(
+            "2026-01-01 12:00:00", "split", "Частичный результат", (), (), False, timeline=timeline
+        )
         history.show_report(item, scope)
         panel.open()
         row = Reading(
@@ -889,12 +895,18 @@ class DesktopTests(unittest.TestCase):
         preview = history.preview
         self.assertIsNotNone(preview)
         self.assertIn("Из файла", history._summary())
+        history.steps.invoke()
+        self.assertIn("Ход попытки", history._summary())
+        self.assertIn("92 мс", history._summary())
+        self.assertIn("Из файла", history._summary())
+        self.assertNotIn("STUN", history._summary())
+        self.assertTrue(history.priority.instate(["disabled"]))
         history.measures.invoke()
         self.assertIn("Из файла", history._summary())
         self.assertIn("потери 0%", history._summary())
         history.show_report(item, scope)
         self.assertIs(history.report, preview)
-        self.assertTrue(history.measures_only)
+        self.assertEqual(history.section, "services")
         history.open_file.invoke()
         self.assertIs(history.report, item)
         self.assertTrue(history.measures.instate(["disabled"]))
