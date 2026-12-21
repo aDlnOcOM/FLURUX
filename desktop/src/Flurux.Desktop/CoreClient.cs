@@ -168,10 +168,14 @@ internal sealed class CoreClient : IDisposable
         pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime!.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        // Complete the same task for replies and cancellation. EOF after Core.Shutdown
+        // must not cancel a second awaiter before the acknowledged reply is consumed.
+        var reply = pending;
+        using var cancelled = timeout.Token.Register(() => reply.TrySetCanceled(timeout.Token));
         try
         {
             await pipe.WriteAsync(bytes, timeout.Token);
-            return await pending.Task.WaitAsync(timeout.Token);
+            return await reply.Task;
         }
         catch
         {
