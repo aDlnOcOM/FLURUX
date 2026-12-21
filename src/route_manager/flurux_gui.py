@@ -28,6 +28,7 @@ from route_manager.flurux_policy import (
 )
 from route_manager.flurux_review import PRIORITIES, SelectionReport
 from route_manager.flurux_service_report import ReviewScope, ServiceRun
+from route_manager.flurux_tasks import SITES, VIDEO, VOICE, TaskProfile, defaults, task_lines
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.theme import HERO, NeonFrame
 from route_manager.zapret_presets import FAMILIES
@@ -112,6 +113,54 @@ class EnginePanel(ttk.Frame):
             self.detail.set(self.reports[self.table.index(selection[0])])
 
 
+class TaskEditor(ttk.Frame):
+    """Collect only fixed choices for the displayed local attempt."""
+
+    def __init__(self, parent: "HistoryPanel") -> None:
+        super().__init__(parent)
+        self.sites = {name: tk.BooleanVar(self) for name in SITES}
+        sites = ttk.Frame(self)
+        sites.pack(fill="x")
+        ttk.Label(sites, text="Сайты").pack(side="left")
+        for name, value in self.sites.items():
+            ttk.Checkbutton(sites, text=name, variable=value, command=parent.edit_tasks).pack(
+                side="left", padx=(8, 0)
+            )
+        ttk.Button(sites, text="Сбросить оценки", command=parent.reset_tasks).pack(side="right")
+        feedback = ttk.Frame(self)
+        feedback.pack(fill="x", pady=(4, 0))
+
+        def choice(label: str, values: tuple[str, ...]) -> ttk.Combobox:
+            ttk.Label(feedback, text=label).pack(side="left", padx=(0, 5))
+            field = named(
+                ttk.Combobox(feedback, values=values, state="readonly", width=17),
+                label + " · оценка пользователя за выбранную попытку",
+            )
+            field.pack(side="left", padx=(0, 8))
+            field.bind("<<ComboboxSelected>>", parent.edit_tasks)
+            return field
+
+        self.video = choice("Видео", VIDEO)
+        self.voice = choice("Звонок", VOICE)
+
+    def display(self, report: SelectionReport) -> None:
+        """Never carry an observation across attempts."""
+        profile = report.profile or defaults(report)
+        for name, value in self.sites.items():
+            value.set(name in profile.sites)
+        self.video.set(profile.video)
+        self.voice.set(profile.voice)
+
+    def snapshot(self) -> TaskProfile:
+        """Capture the latest explicit edit, separately from measurement timestamps."""
+        return TaskProfile(
+            tuple(name for name, value in self.sites.items() if value.get()),
+            self.video.get(),
+            self.voice.get(),
+            strftime("%Y-%m-%d %H:%M:%S"),
+        )
+
+
 class HistoryPanel(ttk.Frame):
     """Keep session attempts, an external preview and reusable network choices separate."""
 
@@ -126,7 +175,7 @@ class HistoryPanel(ttk.Frame):
         self.records: list[SavedChoice] = []
         self.memory = SelectionMemory(panel.app.data, panel.panel.notice.set)
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
         files = ttk.Frame(self)
         files.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         self.attempts = named(
@@ -138,6 +187,10 @@ class HistoryPanel(ttk.Frame):
         self.open_file.pack(side="left", padx=(5, 0))
         self.save_file = ttk.Button(files, text="Сохранить JSON…", command=self._save_file)
         self.save_file.pack(side="left", padx=(5, 0))
+        self.tasks = ttk.Button(
+            files, text="Задачи", command=partial(self._toggle_section, "tasks")
+        )
+        self.tasks.pack(side="left", padx=(5, 0))
         bar = ttk.Frame(self)
         bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(bar, text="Приоритет").pack(side="left", padx=(0, 6))
@@ -159,17 +212,18 @@ class HistoryPanel(ttk.Frame):
             bar, text="Этапы", command=partial(self._toggle_section, "timeline")
         )
         self.steps.pack(side="right", padx=(5, 0))
+        self.task_editor = TaskEditor(self)
         body = ttk.Frame(self)
-        body.grid(row=2, column=0, sticky="nsew")
+        body.grid(row=3, column=0, sticky="nsew")
         self.text = named(panel.app._text(body, 7, expand=True), "Итог подбора HTTPS")
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
         scroll.pack(side="right", fill="y", before=self.text)
         self.text.configure(yscrollcommand=scroll.set)
         ttk.Label(self, text="Сохранённые методы · 24 часа", style="Muted.TLabel").grid(
-            row=3, column=0, sticky="w", pady=(6, 3)
+            row=4, column=0, sticky="w", pady=(6, 3)
         )
         actions = ttk.Frame(self)
-        actions.grid(row=4, column=0, sticky="ew")
+        actions.grid(row=5, column=0, sticky="ew")
         self.drop = ttk.Button(actions, text="Забыть сеть", command=self._forget, state="disabled")
         self.drop.pack(side="right", padx=(5, 0))
         self.saved = named(
@@ -183,6 +237,36 @@ class HistoryPanel(ttk.Frame):
     def _toggle_section(self, section: str) -> None:
         self.section = "" if self.section == section else section
         self._render()
+
+    def _local_index(self) -> int | None:
+        return next((i for i, item in enumerate(self.recent) if item is self.report), None)
+
+    def _can_edit_tasks(self) -> bool:
+        return bool(
+            self.section == "tasks"
+            and self.report
+            and not self.preview
+            and self.report.selected
+            and self.report.result != "Прежний метод без подтверждения"
+            and self._local_index() is not None
+        )
+
+    def edit_tasks(self, event: object = None) -> None:
+        """Change only the selected snapshot, never the connection or its policy."""
+        if self._can_edit_tasks():
+            self._set_tasks(self.task_editor.snapshot())
+
+    def reset_tasks(self) -> None:
+        """Remove the profile without removing any measurements."""
+        if self._can_edit_tasks():
+            self._set_tasks(None)
+
+    def _set_tasks(self, profile: TaskProfile | None) -> None:
+        index = self._local_index()
+        if index is None or not self.report:
+            return
+        self.report = self.recent[index] = replace(self.report, profile=profile)
+        self._update_list()
 
     def _render(self, event: object = None) -> None:
         admin = self.panel.app.admin
@@ -203,6 +287,15 @@ class HistoryPanel(ttk.Frame):
             or (self.section == "timeline" and not self.report.timeline)
         ):
             self.section = ""
+        self.tasks.configure(
+            text="Весь итог" if self.section == "tasks" else "Задачи",
+            state="normal" if self.report else "disabled",
+        )
+        if self._can_edit_tasks() and self.report:
+            self.task_editor.display(self.report)
+            self.task_editor.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        else:
+            self.task_editor.grid_remove()
         self.measures.configure(
             text="Весь итог" if self.section == "services" else "Замеры",
             state="normal" if self.report and self.report.services else "disabled",
@@ -233,6 +326,15 @@ class HistoryPanel(ttk.Frame):
         if not self.report:
             return ""
         prefix = "Из файла · данные не проверялись на этом устройстве.\n" if self.preview else ""
+        if self.section == "tasks":
+            lines = task_lines(self.report)
+            if self._can_edit_tasks():
+                lines.append("Оценка действует только для этой попытки.")
+                if not self.panel.app.admin:
+                    lines.append("Чтобы сохранить отчёт, нажмите «Весь итог» и «Сохранить JSON…».")
+            elif not self.preview:
+                lines.append("Нет подтверждённого маршрута для оценки видео и звонка.")
+            return prefix + "\n".join(lines)
         if self.section == "timeline" and self.report.timeline:
             timeline = self.report.timeline
             return prefix + "\n".join([timeline.summary(), *timeline.lines(), self.report.result])
@@ -309,13 +411,14 @@ class HistoryPanel(ttk.Frame):
         options = [
             f"{i}. {record.timestamp[11:]} · {record.result}"
             + (" · Диагностика" if record.services else "")
+            + (" · Задачи" if record.profile else "")
             for i, record in enumerate(self.recent, 1)
         ]
         self.attempts.configure(values=options)
         if self.preview:
             self.attempts.set("Отчёт из файла")
-        elif self.report and self.report in self.recent:
-            self.attempts.current(self.recent.index(self.report))
+        elif (index := self._local_index()) is not None:
+            self.attempts.current(index)
         else:
             self.attempts.set("Выберите попытку" if options else "Нет попыток")
         self._render()
@@ -335,7 +438,9 @@ class HistoryPanel(ttk.Frame):
         if report:
             self.recent.insert(0, report)
             del self.recent[8:]
-        if not self.preview:
+        # Do not reassign an in-progress rating to a background recovery.
+        pinned = self.section == "tasks" and self._local_index() is not None
+        if not self.preview and not pinned:
             self.section = ""
             self.report = report
         self._update_list()

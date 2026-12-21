@@ -137,6 +137,85 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(history.memory.read("a" * 64), "")
         self.assertEqual(history.memory.read("c" * 64), "disorder")
 
+    def test_task_observations_stay_with_the_selected_attempt_and_are_read_only_in_files(
+        self,
+    ) -> None:
+        from route_manager.flurux_review import Candidate, Observation, SelectionReport
+        from route_manager.flurux_service_report import ReviewScope, ServiceRun, ServiceSample
+
+        history = self.app.flurux.history
+        self.view.execute("mode", "off")
+        self.view.execute("open", "flurux")
+        self.app.flurux.pages.select(history)
+        self.root.update()
+        self.assertTrue(history.tasks.instate(["disabled"]))
+        checked = Candidate(
+            "split",
+            "После запуска",
+            (
+                Observation("YouTube", 0, 1, 0, "тайм-аут"),
+                Observation("Discord", 1, 1, 12, ""),
+            ),
+        )
+        item = SelectionReport(
+            "2026-01-01 12:00:00", "split", "Частичный результат", (checked,), (), False
+        )
+        scope = ReviewScope.for_networks((b"adapter",))
+        assert scope
+        history.show_report(item, scope)
+        history.tasks.invoke()
+        editor = history.task_editor
+        self.assertEqual(editor.winfo_manager(), "grid")
+        self.assertIn("выполнено 1 из 2", history._summary())
+        self.assertTrue(history.save_file.instate(["disabled"]))
+        editor.sites["YouTube"].set(False)
+        editor.video.set("Есть остановки")
+        editor.video.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertIn("выполнено 1 из 2 · со сбоями 1", history._summary())
+        self.assertNotIn("YouTube", history._summary())
+        row = ServiceSample("Сайт · Discord", "IPv4", "Успешно", "", 20, None, None, None)
+        self.assertTrue(history.attach_services(scope, ServiceRun(item.timestamp, (row,))))
+        self.assertEqual(editor.video.get(), "Есть остановки")
+        previous = history.report
+        assert previous
+        # Two identical records within one second must remain separately editable.
+        incoming = replace(previous)
+        history.show_report(incoming)
+        self.assertIs(history.report, previous)
+        self.assertEqual(history.attempts.current(), 1)
+        editor.voice.set("Слышно обоих")
+        editor.voice.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertIs(history.recent[0], incoming)
+        self.assertIs(history.recent[1], history.report)
+        self.assertIn("выполнено 2 из 3", history._summary())
+        history.tasks.invoke()
+        self.assertFalse(editor.winfo_manager())
+        self.assertIn("пользователь · Слышно обоих", history._summary())
+        target = Path(os.environ["LOCALAPPDATA"]) / "tasks.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
+            history.save_file.invoke()
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(target)):
+            history.open_file.invoke()
+        history.tasks.invoke()
+        self.assertFalse(editor.winfo_manager())
+        self.assertIn("Из файла", history._summary())
+        self.assertIn("пользователь · Слышно обоих", history._summary())
+        snapshot = history.report
+        history.reset_tasks()
+        self.assertIs(history.report, snapshot)
+        history.open_file.invoke()
+        history.tasks.invoke()
+        history.reset_tasks()
+        self.assertIsNone(history.recent[0].profile)
+        self.assertIsNotNone(history.recent[1].profile)
+        self.assertIsNotNone(history.recent[0].services)
+        self.assertTrue(editor.sites["YouTube"].get())
+        history.clear_reports()
+        self.assertFalse(editor.winfo_manager())
+        self.assertFalse(self.app.session)
+
     def test_review_file_never_replaces_local_attempts_or_settings(self) -> None:
         """Incoming measurements leave the preview and its priority intact."""
         from route_manager.flurux_review import SelectionReport

@@ -241,6 +241,8 @@ internal static class Program
                         "service measurements wait for a matching diagnostic run");
                     Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Этапы" } && !b.IsEnabled),
                         "timeline waits for a recorded attempt");
+                    Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Задачи" } && !b.IsEnabled),
+                        "task review waits for a recorded attempt");
                     Capture(window, folder, "selection-review");
                 }
                 if (key=="help")
