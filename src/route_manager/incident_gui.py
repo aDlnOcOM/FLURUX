@@ -251,6 +251,7 @@ class IncidentDialog(EditorDialog):
             and not self.app.zapret.busy
         ):
             self.history.clear(memory_only=self.app.admin)
+            self.app.flurux.history.clear_reports()
             try:
                 if not self.app.admin:
                     startup.clear()

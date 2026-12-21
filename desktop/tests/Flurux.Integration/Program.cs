@@ -234,6 +234,9 @@ internal static class Program
                     Check(window.Editor.IsVisible && !window.Home.IsVisible &&
                         Children<ComboBox>(window.EditorBody).Any(box => box.Items.Count == 3),
                         "offline selection review in current window");
+                    Check(Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Открыть JSON…" } && b.IsEnabled)
+                        && Children<Button>(window.EditorBody).Any(b => b.Content is TextBlock { Text: "Сохранить JSON…" } && !b.IsEnabled),
+                        "review import available and export waits for a report");
                     Capture(window, folder, "selection-review");
                 }
                 if (key=="help")

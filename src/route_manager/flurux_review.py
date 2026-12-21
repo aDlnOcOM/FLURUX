@@ -9,28 +9,29 @@ from route_manager.flurux_policy import method_label
 from route_manager.flurux_selection import Reply, Trial, site_name
 
 PRIORITIES = ("Все сайты", "YouTube", "Discord")
+TIMEOUTS = {
+    "Подключение TCP": "подключение TCP",
+    "Согласование TLS": "согласование TLS",
+    "Ожидание первого байта": "ожидание первого байта",
+    "Загрузка ответа": "загрузка ответа",
+}
+FAILURES = {
+    "curl 7": "нет подключения",
+    "curl 35": "ошибка TLS",
+    "curl 60": "ошибка сертификата",
+}
 
 
 def _failure(reply: Reply) -> str:
     """Use fixed labels only. Raw errors and observations can contain private data."""
     if reply.detail == "curl 28":
-        stages = {
-            "Подключение TCP": "подключение TCP",
-            "Согласование TLS": "согласование TLS",
-            "Ожидание первого байта": "ожидание первого байта",
-            "Загрузка ответа": "загрузка ответа",
-        }
-        stage = stages.get(reply.timeout_stage)
+        stage = TIMEOUTS.get(reply.timeout_stage)
         return f"тайм-аут ({stage})" if stage else "тайм-аут"
     if 300 <= reply.status <= 599:
         return f"HTTP {reply.status}"
     if reply.status:
         return "неполный ответ HTTPS"
-    return {
-        "curl 7": "нет подключения",
-        "curl 35": "ошибка TLS",
-        "curl 60": "ошибка сертификата",
-    }.get(reply.detail, "нет ответа HTTPS")
+    return FAILURES.get(reply.detail, "нет ответа HTTPS")
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +88,7 @@ class Candidate:
 
 @dataclass(frozen=True, slots=True)
 class SelectionReport:
-    """The last selection in memory. An offline priority never changes a live method."""
+    """One local snapshot. An offline priority never changes a live method."""
 
     timestamp: str
     selected: str
@@ -98,6 +99,8 @@ class SelectionReport:
 
     def recommendation(self, priority: str) -> str:
         """Compare equally tested finalists without sacrificing confirmed tasks."""
+        if priority not in PRIORITIES:
+            raise ValueError("Неизвестный приоритет.")
         if (
             self.selected
             and self.candidates
@@ -114,15 +117,26 @@ class SelectionReport:
         active = next((c for c in options if c.method == self.selected), None)
         if active is None or len(options) < 2:
             return "Для сравнения нужны два финалиста с тремя пробами."
-        protected = {i for i, t in enumerate(active.tasks) if t.confirmed}
+        required = {t.name for t in active.tasks if t.confirmed}
         if priority != PRIORITIES[0] and not any(t.name == priority for t in active.tasks):
             return f"{priority} не проверялся."
-        eligible = [
-            c
-            for c in options
-            if tuple(t.name for t in c.tasks) == tuple(t.name for t in active.tasks)
-            and all(c.tasks[i].confirmed for i in protected)
-        ]
+        eligible: list[Candidate] = []
+        rejected = []
+        for candidate in options:
+            if {t.name for t in candidate.tasks} != {t.name for t in active.tasks}:
+                rejected.append("Разные наборы сайтов.")
+                continue
+            lost = required - {t.name for t in candidate.tasks if t.confirmed}
+            if lost:
+                rejected.append(
+                    f"{method_label(candidate.method)} — нет большинства успешных проб для "
+                    + ", ".join(sorted(lost))
+                    + "."
+                )
+                continue
+            eligible.append(candidate)
+        if len(eligible) < 2:
+            return "Остался один подходящий метод. " + " ".join(rejected)
 
         def score(c: Candidate) -> tuple[int, int, int, int, bool]:
             focus = [t for t in c.tasks if priority == PRIORITIES[0] or t.name == priority]
@@ -134,10 +148,26 @@ class SelectionReport:
                 c.method == self.selected,
             )
 
-        winner = max(eligible, key=score)
-        if winner.method == self.selected:
-            return "Сравнение — оставить текущий выбор."
-        return f"Для следующей проверки — {method_label(winner.method)}. Маршрут не изменён."
+        ranked = sorted(eligible, key=score, reverse=True)
+        winner = ranked[0]
+        other = ranked[1] if winner.method == self.selected else active
+        first, second = score(winner), score(other)
+        reasons = (
+            f"Минимум успешных проб по приоритету — {first[0]}/3 против {second[0]}/3.",
+            f"Всего успешных проб — {first[1]} против {second[1]}.",
+            f"По приоритету первый байт получен максимум за {-first[2]} мс против {-second[2]} мс.",
+            f"По всем сайтам первый байт получен максимум за {-first[3]} мс против {-second[3]} мс.",
+        )
+        reason = next(
+            (why for i, why in enumerate(reasons) if first[i] != second[i]),
+            "При равных результатах сохраняется выбор из отчёта.",
+        )
+        decision = (
+            "Сравнение — оставить выбор из отчёта."
+            if winner.method == self.selected
+            else f"Для следующей проверки — {method_label(winner.method)}. Маршрут не изменён."
+        )
+        return "\n".join((decision, reason, *rejected))
 
     def text(self, priority: str) -> str:
         """Render the same local review for the editor and the clipboard."""
@@ -191,7 +221,7 @@ class SelectionAttempt:
             )
             self.publish(
                 SelectionReport(
-                    strftime("%d.%m %H:%M:%S"), method, result, rows, skipped, comparable
+                    strftime("%Y-%m-%d %H:%M:%S"), method, result, rows, skipped, comparable
                 )
             )
         self.trials.clear()

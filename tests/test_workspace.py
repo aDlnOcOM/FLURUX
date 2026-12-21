@@ -137,6 +137,51 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(history.memory.read("a" * 64), "")
         self.assertEqual(history.memory.read("c" * 64), "disorder")
 
+    def test_review_file_never_replaces_local_attempts_or_settings(self) -> None:
+        """Incoming measurements leave the preview and its priority intact."""
+        from route_manager.flurux_review import SelectionReport
+
+        panel = self.app.flurux.history
+        first = SelectionReport("2026-01-01 12:00:00", "", "Подбор отменён", (), (), False)
+        panel.show_report(first)
+        panel.priority.current(1)
+        target = Path(os.environ["LOCALAPPDATA"]) / "trial.json"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
+            panel.save_file.invoke()
+        self.assertTrue(target.exists())
+        panel.priority.current(2)
+        panel.show_report(None)
+        self.assertEqual(panel.recent, [first])
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(target)):
+            panel.open_file.invoke()
+        self.assertEqual(panel.preview, first)
+        self.assertIn("Из файла", panel.text.get("1.0", "end"))
+        self.assertTrue(panel.drop.instate(["disabled"]))
+        self.assertTrue(panel.save_file.instate(["disabled"]))
+        for i in range(1, 10):
+            panel.show_report(replace(first, timestamp=f"2026-01-01 12:00:0{i}"))
+        self.assertEqual(panel.report, first)
+        self.assertEqual(panel.priority.get(), "YouTube")
+        self.assertEqual(len(panel.recent), 8)
+        panel.open_file.invoke()
+        self.assertIsNone(panel.preview)
+        self.assertEqual(panel.report, panel.recent[0])
+        self.assertEqual(panel.priority.get(), "Discord")
+        panel.attempts.current(2)
+        panel.attempts.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(panel.report, panel.recent[2])
+        target.write_text("{}", encoding="utf-8")
+        with patch("tkinter.filedialog.askopenfilename", return_value=str(target)):
+            panel.open_file.invoke()
+        self.assertEqual(panel.report, panel.recent[2])
+        self.assertIsNone(panel.preview)
+        panel.clear_reports()
+        self.assertIsNone(panel.report)
+        self.assertEqual(panel.recent, [])
+        self.assertTrue(target.exists())
+        self.assertFalse(self.app.session)
+
     def test_editor_navigation(self) -> None:
         """Reach each underlying page and return without disconnecting."""
         self.view.execute("mode", "off")

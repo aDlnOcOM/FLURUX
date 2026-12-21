@@ -3,14 +3,16 @@
 import tkinter as tk
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from time import localtime, strftime
-from tkinter import ttk
+from tkinter import filedialog, ttk
 from typing import TYPE_CHECKING
 
 from route_manager import flowseal_install as packages
 from route_manager.accessibility import named
 from route_manager.config import Settings, parse_domains, port_list
 from route_manager.engine_metrics import EngineReading
+from route_manager.flurux_archive import read_report, save_report
 from route_manager.flurux_memory import FILENAME, SavedChoice, SelectionMemory
 from route_manager.flurux_policy import (
     CHOICES,
@@ -109,18 +111,32 @@ class EnginePanel(ttk.Frame):
 
 
 class HistoryPanel(ttk.Frame):
-    """Replay the latest HTTPS comparison locally and manage saved networks."""
+    """Keep session attempts, an external preview and reusable network choices separate."""
 
     def __init__(self, parent: ttk.Notebook, panel: "FluruxPanel") -> None:
         super().__init__(parent, padding=(6, 7))
         self.panel = panel
         self.report: SelectionReport | None = None
+        self.recent: list[SelectionReport] = []
+        self.preview: SelectionReport | None = None
+        self.local_priority = PRIORITIES[0]
         self.records: list[SavedChoice] = []
         self.memory = SelectionMemory(panel.app.data, panel.panel.notice.set)
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(2, weight=1)
+        files = ttk.Frame(self)
+        files.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self.attempts = named(
+            ttk.Combobox(files, width=17, state="disabled"), "Попытки за этот запуск FLURUX"
+        )
+        self.attempts.pack(side="left", expand=True, fill="x")
+        self.attempts.bind("<<ComboboxSelected>>", self._select)
+        self.open_file = ttk.Button(files, text="Открыть JSON…", command=self._open_file)
+        self.open_file.pack(side="left", padx=(5, 0))
+        self.save_file = ttk.Button(files, text="Сохранить JSON…", command=self._save_file)
+        self.save_file.pack(side="left", padx=(5, 0))
         bar = ttk.Frame(self)
-        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(bar, text="Приоритет").pack(side="left", padx=(0, 6))
         self.priority = named(
             ttk.Combobox(bar, values=PRIORITIES, state="readonly", width=12),
@@ -132,16 +148,16 @@ class HistoryPanel(ttk.Frame):
         self.copy = ttk.Button(bar, text="Копировать", command=self._copy)
         self.copy.pack(side="right")
         body = ttk.Frame(self)
-        body.grid(row=1, column=0, sticky="nsew")
+        body.grid(row=2, column=0, sticky="nsew")
         self.text = named(panel.app._text(body, 7, expand=True), "Итог подбора HTTPS")
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
         scroll.pack(side="right", fill="y", before=self.text)
         self.text.configure(yscrollcommand=scroll.set)
         ttk.Label(self, text="Сохранённые методы · 24 часа", style="Muted.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(6, 3)
+            row=3, column=0, sticky="w", pady=(6, 3)
         )
         actions = ttk.Frame(self)
-        actions.grid(row=3, column=0, sticky="ew")
+        actions.grid(row=4, column=0, sticky="ew")
         self.drop = ttk.Button(actions, text="Забыть сеть", command=self._forget, state="disabled")
         self.drop.pack(side="right", padx=(5, 0))
         self.saved = named(
@@ -150,13 +166,24 @@ class HistoryPanel(ttk.Frame):
         self.saved.pack(side="left", fill="x", expand=True)
         self.saved.bind("<<ComboboxSelected>>", self._controls)
         parent.bind("<<NotebookTabChanged>>", self.refresh, add="+")
-        self._render()
+        self._update_list()
 
     def _render(self, event: object = None) -> None:
+        admin = self.panel.app.admin
+        self.attempts.configure(
+            state="readonly" if self.recent and not self.preview else "disabled"
+        )
+        self.open_file.configure(
+            text="Закрыть файл" if self.preview else "Открыть JSON…",
+            state="disabled" if admin else "normal",
+        )
+        self.save_file.configure(
+            state="normal" if self.report and not self.preview and not admin else "disabled"
+        )
         self.copy.configure(state="normal" if self.report else "disabled")
         self.priority.configure(state="readonly" if self.report else "disabled")
         content = (
-            self.report.text(self.priority.get())
+            self._summary()
             if self.report
             else (
                 "После автоподбора здесь появятся результаты HTTPS. "
@@ -167,14 +194,103 @@ class HistoryPanel(ttk.Frame):
         self.text.replace("1.0", "end", content)
         self.text.configure(state="disabled")
 
+    def _summary(self) -> str:
+        if not self.report:
+            return ""
+        prefix = "Из файла · данные не проверялись на этом устройстве.\n" if self.preview else ""
+        return prefix + self.report.text(self.priority.get())
+
     def _copy(self) -> None:
         if self.report:
-            self.panel.app._copy(self.report.text(self.priority.get()))
+            self.panel.app._copy(self._summary())
+
+    def _select(self, event: object = None) -> None:
+        index = self.attempts.current()
+        if not self.preview and 0 <= index < len(self.recent):
+            self.report = self.recent[index]
+            self._render()
+
+    def _save_file(self) -> None:
+        if self.panel.app.admin or self.preview or not self.report:
+            return
+        report, priority = self.report, self.priority.get()
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Сохранить показанную попытку",
+            initialfile="FLURUX-HTTPS-" + report.timestamp.replace(":", "-") + ".json",
+            defaultextension=".json",
+            filetypes=[("Отчёт FLURUX", "*.json")],
+        )
+        if target:
+            try:
+                save_report(Path(target), report, priority)
+            except (OSError, ValueError):
+                self.panel.panel.notice.set(
+                    "Не удалось сохранить JSON. Проверьте папку и имя файла."
+                )
+            else:
+                self.panel.panel.notice.set("Обезличенный отчёт сохранён.")
+
+    def _open_file(self) -> None:
+        if self.panel.app.admin:
+            return
+        if self.preview:
+            self.preview = None
+            self.priority.set(self.local_priority)
+            self.report = self.recent[0] if self.recent else None
+            self.panel.panel.notice.set("Показаны результаты текущего запуска.")
+        else:
+            target = filedialog.askopenfilename(
+                parent=self,
+                title="Открыть попытку для сравнения без подключения",
+                filetypes=[("Отчёт FLURUX", "*.json")],
+            )
+            if not target:
+                return
+            try:
+                self.preview, priority = read_report(Path(target))
+            except (OSError, ValueError):
+                self.panel.panel.notice.set(
+                    "Не удалось открыть отчёт. Нужен JSON этой версии до 64 КБ."
+                )
+                return
+            self.local_priority = self.priority.get()
+            self.priority.set(priority)
+            self.report = self.preview
+            self.panel.panel.notice.set("Просмотр файла. Подключение и настройки не изменены.")
+        self._update_list()
+        self._controls()
+
+    def _update_list(self) -> None:
+        options = [
+            f"{i}. {record.timestamp[11:]} · {record.result}"
+            for i, record in enumerate(self.recent, 1)
+        ]
+        self.attempts.configure(values=options)
+        if self.preview:
+            self.attempts.set("Отчёт из файла")
+        elif self.report and self.report in self.recent:
+            self.attempts.current(self.recent.index(self.report))
+        else:
+            self.attempts.set("Выберите попытку" if options else "Нет попыток")
+        self._render()
+
+    def clear_reports(self) -> None:
+        """Clear session summaries without touching saved methods or exported files."""
+        self.recent.clear()
+        self.preview = self.report = None
+        self.priority.current(0)
+        self._update_list()
+        self._controls()
 
     def show_report(self, report: SelectionReport | None) -> None:
-        """Replace the in-memory report and refresh any visible network list."""
-        self.report = report
-        self._render()
+        """New measurements cannot replace an open file or erase previous attempts."""
+        if report:
+            self.recent.insert(0, report)
+            del self.recent[8:]
+        if not self.preview:
+            self.report = report
+        self._update_list()
         self.refresh()
 
     def refresh(self, event: object = None) -> None:
@@ -197,7 +313,7 @@ class HistoryPanel(ttk.Frame):
     def _controls(self, event: object = None) -> None:
         index = self.saved.current()
         valid = 0 <= index < len(self.records)
-        locked = self.panel.forget_button.instate(["disabled"])
+        locked = self.preview is not None or self.panel.forget_button.instate(["disabled"])
         self.drop.configure(
             state="normal" if valid and not locked else "disabled",
             text="Забыть запись" if valid and not self.records[index].network else "Забыть сеть",
@@ -205,7 +321,11 @@ class HistoryPanel(ttk.Frame):
 
     def _forget(self) -> None:
         index = self.saved.current()
-        if self.panel.forget_button.instate(["disabled"]) or not 0 <= index < len(self.records):
+        if (
+            self.preview
+            or self.panel.forget_button.instate(["disabled"])
+            or not 0 <= index < len(self.records)
+        ):
             return
         if self.memory.forget(self.records[index].key, whole_network=True):
             self.panel.app.backup.feedback.clear()

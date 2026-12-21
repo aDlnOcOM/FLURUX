@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from route_manager import windows  # noqa: E402
 from route_manager.config import ZapretConfig  # noqa: E402
+from route_manager.flurux_archive import decode, encode  # noqa: E402
 from route_manager.flurux_memory import LIFETIME, SelectionMemory  # noqa: E402
 from route_manager.flurux_policy import METHODS, SELECTIONS, Policy  # noqa: E402
 from route_manager.flurux_review import SelectionAttempt, SelectionReport  # noqa: E402
@@ -62,6 +63,17 @@ class RecoveryTests(TestCase):
         self.bench.running.side_effect = lambda cfg, stop: nullcontext(lambda: None)
         self.outcome = Mock()
         self.reviews: list[SelectionReport] = []
+        self.addCleanup(self.verify_exports)
+
+    def verify_exports(self) -> None:
+        """Replay every completed, cancelled or partial attempt covered by this suite."""
+        for report in self.reviews:
+            for focus in ("Все сайты", "YouTube", "Discord"):
+                raw = encode(report, focus)
+                restored, priority = decode(raw)
+                self.assertEqual(restored.text(priority), report.text(focus))
+                for secret in (YT, CHAT, "adapter-network", "192.0.2", self.key):
+                    self.assertNotIn(secret.encode(), raw)
 
     def connect(
         self, cfg: ZapretConfig | None = None, *, recovery: RecoveryControl | None = None
@@ -265,6 +277,7 @@ class RecoveryTests(TestCase):
         self.assertEqual(report.selected, "split")
         self.assertIn("оставить", report.recommendation("YouTube"))
         self.assertIn("Перестановка", report.recommendation("Discord"))
+        self.assertIn("20 мс против 60 мс", report.recommendation("Discord"))
         self.assertIn("После запуска", report.text("Все сайты"))
         for private in (
             "sensitive",
@@ -577,9 +590,9 @@ class RecoveryTests(TestCase):
             ]
         )
         attempt.check("split", "Из памяти").append(
-            {"private.net": Reply(0, None, "curl 28", "private", "private")}
+            {YT: Reply(0, None, "curl 28", "private", "private")}
         )
-        attempt.finish("Проверка")
+        attempt.finish("Подбор не завершён")
         text = self.reviews[0].text("Все сайты")
         self.assertIn("YouTube 1/3", text)
         self.assertIn("тайм-аут (согласование TLS)", text)
