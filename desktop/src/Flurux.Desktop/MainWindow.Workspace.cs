@@ -17,8 +17,6 @@ public partial class MainWindow
         editorSurface = new EditorSurface(EditorBody,client);
         BuildNavigation();
         client.Asked += ShowPrompt;
-        Back.Visibility = Visibility.Visible;
-        SwitchPage(true);
         Motion.IsEnabled = ModeToggle.IsEnabled = false;
         client.Changed += Display;
         client.Lost += message =>
@@ -26,8 +24,8 @@ public partial class MainWindow
             routeState = null;
             prompt = null;
             Question.Visibility = Visibility.Collapsed;
-            Home.IsEnabled = LocalPanel.IsEnabled = Editor.IsEnabled = true;
-            SwitchPage(true);
+            Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = true;
+            ShowHome();
             HomeStatus.Text = "Нет связи";
             HomeHint.Text = message;
             Controls.IsEnabled = Toolbar.IsEnabled = Tools.IsEnabled = false;
@@ -66,25 +64,22 @@ public partial class MainWindow
                 e.Handled = true;
             }
             else if (e.Key == Key.Escape && Editor.IsVisible) { LeaveEditor(); e.Handled = true; }
-            else if (e.Key == Key.Escape && LocalPanel.IsVisible) { SwitchPage(true); e.Handled = true; }
         };
         Loaded += (_, _) => client.Start();
     }
 
-    private void ShowTest(object sender, RoutedEventArgs e) => SwitchPage(false);
-    private void ShowHome(object sender, RoutedEventArgs e) => SwitchPage(true);
-    private void SwitchPage(bool home)
+    private void ShowHome()
     {
+        DismissCore();
         editorSurface?.Clear();
         Editor.Visibility = Visibility.Collapsed;
-        Home.Visibility = ShowIf(home);
-        LocalPanel.Visibility = ShowIf(!home);
-        Bottom.Text = home ? "ПОДКЛЮЧЕНИЕ" : "БЕЗ СЕТИ";
-        BottomRight.Text = home ? "FLURUX  /  0.9.2-dev" : "ЛОКАЛЬНАЯ ПРОВЕРКА";
+        Home.Visibility = Visibility.Visible;
+        Bottom.Text = "ПОДКЛЮЧЕНИЕ";
+        BottomRight.Text = "FLURUX  /  0.9.2-dev";
         if (IsLoaded)
         {
-            (home ? Connect : Run).Focus();
-            AnimatePage(home ? [HomeBar,MainHero,Controls,Tools,Notice] : [Heading,Hero,Summary,Options]);
+            Connect.Focus();
+            AnimatePage([HomeBar,MainHero,Controls,Tools,Notice]);
         }
     }
 
@@ -149,7 +144,7 @@ public partial class MainWindow
             RecoveryText.Text = state.Recovery;
             Recovery.Visibility = ShowIf(state.Recovery.Length > 0);
             Rotor.Running = state.Active;
-            Rotor.Preference = CoreRotor.Preference = state.Motion;
+            Rotor.Preference = state.Motion;
             if (state.Motion == "off") transition.Stop();
             if (state.Revision >= workspace.Sent) DisplayEditor(state);
             var active = Rotor.MotionEnabled;

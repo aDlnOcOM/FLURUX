@@ -68,10 +68,11 @@ public partial class MainWindow
         ModeToggle.IsEnabled = prompt is null && page?.Key != "guide" && page?.Key.StartsWith("dialog") != true;
         if (page == null)
         {
-            if (Editor.Visibility == Visibility.Visible) SwitchPage(true);
+            if (Editor.Visibility == Visibility.Visible) ShowHome();
             return;
         }
-        Home.Visibility = LocalPanel.Visibility = Visibility.Collapsed;
+        DismissCore();
+        Home.Visibility = Visibility.Collapsed;
         Editor.Visibility = Visibility.Visible;
         EditorTitle.Text = page.Title;
         EditorError.Text = state.Fault;
@@ -100,6 +101,7 @@ public partial class MainWindow
 
     private void ShowPrompt(EditorPrompt item)
     {
+        DismissCore();
         previousFocus = Keyboard.FocusedElement;
         prompt = item;
         QuestionTitle.Text = item.Title;
@@ -108,7 +110,7 @@ public partial class MainWindow
         AnswerNo.Visibility = ShowIf(ask);
         AnswerYes.Content = item.Kind == "yesno" ? "Да" : "ОК";
         AnswerNo.Content = item.Kind == "yesno" ? "Нет" : "Отмена";
-        Alerts.IsEnabled = Home.IsEnabled = LocalPanel.IsEnabled = Editor.IsEnabled = ModeToggle.IsEnabled = false;
+        Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = ModeToggle.IsEnabled = false;
         Question.Visibility = Visibility.Visible;
         (ask ? AnswerNo : AnswerYes).Focus();
         AnimatePage([QuestionCard]);
@@ -122,7 +124,7 @@ public partial class MainWindow
         prompt = null;
         transition.Stop();
         Question.Visibility = Visibility.Collapsed;
-        Alerts.IsEnabled = Home.IsEnabled = LocalPanel.IsEnabled = Editor.IsEnabled = true;
+        Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = true;
         ModeToggle.IsEnabled = routeState != null && routeState.Editor?.Key != "guide" &&
             routeState.Editor?.Key.StartsWith("dialog") != true;
         if (previousFocus is UIElement { IsVisible: true } control) control.Focus();

@@ -221,7 +221,7 @@
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel x:Name="HomeBar" Margin="0,0,0,12">
-          <Button DockPanel.Dock="Right" Content="Проверка ядра" Click="ShowTest" Style="{StaticResource Nav}"/>
+          <Button x:Name="CoreButton" IsEnabled="{Binding CanAct}" DockPanel.Dock="Right" Content="Проверка ядра" Click="ShowTest" Style="{StaticResource Nav}"/>
           <WrapPanel x:Name="Toolbar" IsEnabled="False">
             <WrapPanel.Resources><Style TargetType="Button" BasedOn="{StaticResource Nav}"/></WrapPanel.Resources>
             <Button Content="Параметры" Tag="preferences" Click="Page"/>
@@ -325,84 +325,6 @@
         <TextBlock x:Name="Notice" Grid.Row="5" Foreground="{StaticResource Gold}" Margin="2,10,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
       </Grid>
     </ScrollViewer>
-    <ScrollViewer x:Name="LocalPanel" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
-      <Grid x:Name="ContentGrid" Margin="30,23,30,18">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <DockPanel x:Name="Heading" Margin="0,0,0,18">
-          <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Gold}" Style="{StaticResource Code}" Text="M1   /   ЛОКАЛЬНЫЙ СТЕНД"/>
-          <Button x:Name="Back" DockPanel.Dock="Left" Click="ShowHome" Content="← Подключение" Style="{StaticResource Nav}" Visibility="Collapsed"/>
-          <TextBlock Text="Проверка ядра" VerticalAlignment="Center" FontSize="21" FontWeight="SemiBold"/>
-        </DockPanel>
-        <Border x:Name="Hero" Grid.Row="1" CornerRadius="9" MinHeight="268" Background="#17191D" BorderThickness="1" BorderBrush="#4A4335">
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="55*"/><ColumnDefinition Width="45*"/></Grid.ColumnDefinitions>
-            <StackPanel x:Name="Intro" Margin="28,24,0,24" VerticalAlignment="Center">
-              <StackPanel Orientation="Horizontal">
-                <Path Fill="{StaticResource Gold}" Data="M0,0 H3 V12 H0 Z M6,0 H9 V12 H6 Z" VerticalAlignment="Center"/>
-                <TextBlock Foreground="{StaticResource Gold}" Style="{StaticResource Code}" Margin="10,0,0,0" Text="{Binding Scenario}"/>
-              </StackPanel>
-              <TextBlock x:Name="Headline" AutomationProperties.LiveSetting="Polite" Text="{Binding Status}" TextWrapping="Wrap"
-                         FontSize="34" FontWeight="SemiBold" Margin="0,9,0,8"/>
-              <TextBlock Style="{StaticResource Label}" Text="{Binding Hint}" TextWrapping="Wrap" LineHeight="21" MaxWidth="412" HorizontalAlignment="Left"/>
-              <Button x:Name="Run" AutomationProperties.Name="{Binding Button}" IsEnabled="{Binding CanAct}" Foreground="#191711" Background="{StaticResource Gold}"
-                      HorizontalAlignment="Left" Margin="0,20,0,0" Click="RunTest" Padding="19,11">
-                <StackPanel Orientation="Horizontal"><TextBlock Text="{Binding Button}"/><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72A;" Margin="18,4,0,0"/></StackPanel>
-              </Button>
-            </StackPanel>
-            <local:Rings x:Name="CoreRotor" Grid.Column="1" Margin="0,0,10,0" Running="{Binding Running}" IsHitTestVisible="False" ClipToBounds="True"/>
-          </Grid>
-        </Border>
-        <Border x:Name="Summary" Grid.Row="2" Background="#191C21" CornerRadius="8" Margin="0,16,0,0" Padding="22,17,22,15">
-          <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Grid x:Name="Metrics" Margin="0,0,0,18">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition/><ColumnDefinition Width="1"/><ColumnDefinition/>
-              </Grid.ColumnDefinitions>
-              <StackPanel>
-                <TextBlock Text="Ядро Rust" Style="{StaticResource Label}"/>
-                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                  <Ellipse Width="8" Height="8" Margin="0,2,9,0">
-                    <Ellipse.Style><Style TargetType="Ellipse"><Setter Property="Fill" Value="#979DAC"/>
-                      <Style.Triggers><DataTrigger Binding="{Binding Online}" Value="True"><Setter Property="Fill" Value="{StaticResource Gold}"/></DataTrigger></Style.Triggers>
-                    </Style></Ellipse.Style>
-                  </Ellipse>
-                  <TextBlock Text="{Binding Link}" FontSize="18" FontWeight="SemiBold"/>
-                </StackPanel>
-              </StackPanel>
-              <Border Grid.Column="1" Background="#353941"/>
-              <StackPanel Grid.Column="2" Margin="22,0,20,0">
-                <TextBlock Text="Этапы проверки" Style="{StaticResource Label}"/>
-                <TextBlock Text="{Binding Stage}" FontSize="18" FontWeight="SemiBold" Margin="0,6,0,0"/>
-                <ProgressBar AutomationProperties.Name="Пройдено этапов" Minimum="0" Maximum="4" Value="{Binding Progress, Mode=OneWay}"
-                     Margin="0,9,0,0" Height="3" BorderThickness="0" Background="#393D43" Foreground="{StaticResource Gold}"/>
-              </StackPanel>
-              <Border Grid.Column="3" Background="#353941"/>
-              <StackPanel Grid.Column="4" Margin="22,0,0,0">
-                <TextBlock Text="Результат" Style="{StaticResource Label}"/>
-                <TextBlock Text="{Binding Result}" FontSize="18" FontWeight="SemiBold" Margin="0,6,0,0"/>
-              </StackPanel>
-            </Grid>
-            <Border x:Name="ReportRow" Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#32353B" Padding="0,14,0,0">
-              <DockPanel>
-                <Button DockPanel.Dock="Right" Content="Сохранить отчёт…" Click="Save" IsEnabled="{Binding CanExport}"/>
-                <TextBlock Style="{StaticResource Label}" Text="Отчёт содержит только результат локальной проверки." VerticalAlignment="Center"
-                           Margin="0,0,20,0" TextWrapping="Wrap"/>
-              </DockPanel>
-            </Border>
-          </Grid>
-        </Border>
-        <Border x:Name="Options" Grid.Row="3" Margin="0,14,0,0" Background="#191C21" CornerRadius="8" Padding="16,12">
-          <Border.Style><Style TargetType="Border"><Style.Triggers>
-            <DataTrigger Binding="{Binding Simple}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-          </Style.Triggers></Style></Border.Style>
-          <DockPanel LastChildFill="False">
-            <CheckBox Style="{StaticResource Switch}" Content="Имитировать сбой на этапе 3" IsChecked="{Binding Simulate}" IsEnabled="{Binding CanSelect}"/>
-            <Button DockPanel.Dock="Right" Click="Reconnect" Content="Восстановить связь" IsEnabled="{Binding CanAct}"/>
-          </DockPanel>
-        </Border>
-      </Grid>
-    </ScrollViewer>
     <Grid x:Name="Editor" Grid.Row="1" Visibility="Collapsed" Margin="24,12,24,10">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <DockPanel x:Name="EditorHead" Margin="0,0,0,10">
@@ -433,6 +355,71 @@
         <TextBlock Style="{StaticResource Code}" Margin="16,0,0,0" Text="{Binding Mode}"/>
       </DockPanel>
     </Border>
+    <Grid x:Name="CoreOverlay" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed"
+          Background="#66050709" MouseLeftButtonDown="DismissCoreOutside" KeyboardNavigation.TabNavigation="Cycle">
+      <Border x:Name="CoreCard" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,54,30,0"
+              Width="362" MinHeight="248" Background="#191C21" BorderBrush="#766443" BorderThickness="1"
+              CornerRadius="9" Padding="18,14" AutomationProperties.Name="Проверка ядра">
+        <StackPanel>
+          <DockPanel Margin="0,0,0,9">
+            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Code}" VerticalAlignment="Center" Text="Esc · закрыть"/>
+            <TextBlock Text="Проверка ядра" FontSize="18" FontWeight="SemiBold"/>
+          </DockPanel>
+          <ItemsControl x:Name="CoreSteps" ItemsSource="{Binding Checks}" AutomationProperties.Name="Состояние проверки">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <DockPanel Height="31">
+                  <Grid Width="16" Height="16" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <Ellipse x:Name="Circle" Stroke="#86909E" StrokeThickness="1.5"/>
+                    <Path x:Name="Mark" Visibility="Collapsed" Stroke="#111719" StrokeThickness="1.7"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Ellipse x:Name="Dot" Width="6" Height="6" Visibility="Collapsed" Fill="{StaticResource Gold}"/>
+                  </Grid>
+                  <TextBlock DockPanel.Dock="Right" x:Name="Value" Text="{Binding Value}" Style="{StaticResource Code}" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding State}" Value="active">
+                    <Setter TargetName="Circle" Property="Stroke" Value="{StaticResource Gold}"/>
+                    <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="Value" Property="Foreground" Value="{StaticResource Gold}"/>
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding State}" Value="ok">
+                    <Setter TargetName="Circle" Property="Fill" Value="#88DFC0"/>
+                    <Setter TargetName="Circle" Property="Stroke" Value="#88DFC0"/>
+                    <Setter TargetName="Mark" Property="Data" Value="M4.5,8 L7,10.5 L11.5,5.5"/>
+                    <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding State}" Value="error">
+                    <Setter TargetName="Circle" Property="Fill" Value="#FF998B"/>
+                    <Setter TargetName="Circle" Property="Stroke" Value="#FF998B"/>
+                    <Setter TargetName="Mark" Property="Data" Value="M5.5,5.5 L10.5,10.5 M10.5,5.5 L5.5,10.5"/>
+                    <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="Value" Property="Foreground" Value="#FFAB9E"/>
+                  </DataTrigger>
+                </DataTemplate.Triggers>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Border BorderThickness="0,1,0,0" BorderBrush="#393E47" Margin="0,10,0,0" Padding="0,12,0,0">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" x:Name="Run" Content="{Binding Button}" IsEnabled="{Binding CanAct}"
+                      Padding="14,7" Margin="10,0,0,0" VerticalAlignment="Center" Click="RunTest"
+                      Background="{StaticResource Gold}" Foreground="#191711"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="CoreOutcome" Text="{Binding Outcome}" FontWeight="SemiBold"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="Ctrl+S · отчёт" FontSize="12" Foreground="{StaticResource Muted}">
+                  <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                    <DataTrigger Binding="{Binding CanExport}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                  </Style.Triggers></Style></TextBlock.Style>
+                </TextBlock>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+    </Grid>
     <Grid x:Name="Question" Grid.Row="1" Grid.RowSpan="2" Background="#EC0E1013" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
       <Border x:Name="QuestionCard" MaxWidth="660" Margin="28" Background="#191C21" CornerRadius="9"
               VerticalAlignment="Center" Padding="24,20" BorderBrush="#62553D" BorderThickness="1">
