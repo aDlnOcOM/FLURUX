@@ -190,6 +190,44 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Частичный результат не записан", history._summary())
         self.assertFalse(history.memory.path.exists())
 
+    def test_history_refresh_never_switches_the_target_of_forget(self) -> None:
+        """Keep the selected record across updates and reject stale deletion requests."""
+        panel = self.app.flurux
+        history = panel.history
+        self.view.execute("mode", "off")
+        self.view.execute("open", "flurux")
+        panel.pages.select(history)
+        self.root.update()
+        with patch("route_manager.flurux_memory.time", return_value=1700000000) as clock:
+            history.memory.save("a" * 64, "split", (b"home",))
+            clock.return_value += 1
+            history.memory.save("b" * 64, "overlap", (b"away",))
+            history.refresh()
+            panel.controls()
+            history.saved.current(1)
+            clock.return_value += 1
+            history.memory.save("c" * 64, "disorder", (b"work",))
+            history.refresh()
+            self.assertEqual(history.saved.current(), 2)
+            self.assertEqual(history.records[2].key, "a" * 64)
+            clock.return_value += 1
+            history.memory.save("a" * 64, "overlap", (b"home",))
+            self.assertFalse(history.drop.instate(["disabled"]))
+            history.drop.invoke()
+            self.assertEqual(history.memory.read("a" * 64), "overlap")
+            self.assertEqual(history.saved.current(), -1)
+            history.refresh()
+            self.assertTrue(history.drop.instate(["disabled"]))
+            self.assertEqual(history.saved.current(), -1)
+            history.saved.current(0)
+            history.saved.event_generate("<<ComboboxSelected>>")
+            self.root.update()
+            history.drop.invoke()
+            self.assertEqual(history.memory.read("a" * 64), "")
+            self.assertEqual(history.memory.read("b" * 64), "overlap")
+            self.assertEqual(history.memory.read("c" * 64), "disorder")
+            self.assertTrue(history.drop.instate(["disabled"]))
+
     def test_task_observations_stay_with_the_selected_attempt_and_are_read_only_in_files(
         self,
     ) -> None:

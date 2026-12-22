@@ -264,13 +264,22 @@ class SelectionMemory:
                 except OSError:
                     self.log("Не удалось убрать временный файл выбора метода.")
 
-    def forget(self, key: str | None = None, *, whole_network: bool = False) -> bool:
+    def forget(
+        self,
+        key: str | None = None,
+        *,
+        whole_network: bool = False,
+        shown: list[SavedChoice] | None = None,
+    ) -> bool:
         """Remove one failed choice, one network, or all choices on explicit reset."""
         if key is not None:
             entries = self._load()
             if entries is None:
                 return False
             now = int(time())
+            if shown is not None and shown != [v for v in entries if v.valid(now)]:
+                self.log("История изменилась. Проверьте список и повторите удаление.")
+                return False
             selected = next((v for v in entries if v.key == key and v.valid(now)), None)
             if not selected:
                 return False

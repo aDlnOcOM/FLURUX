@@ -467,6 +467,9 @@ class HistoryPanel(ttk.Frame):
         selected = self.panel.pages.select()  # type: ignore[no-untyped-call]
         if str(selected) != str(self) or self.panel.app.admin:
             return
+        current = self.saved.current()
+        previous = self.records[current] if 0 <= current < len(self.records) else None
+        initial = not self.records
         self.records = self.memory.entries()
         groups: dict[str, int] = {}
         options = []
@@ -476,7 +479,14 @@ class HistoryPanel(ttk.Frame):
             stamp = strftime("%d.%m %H:%M", localtime(record.time))
             options.append(f"{index}. {label} · {stamp} · {method_label(record.method)}")
         self.saved.configure(values=options, state="readonly" if options else "disabled")
-        self.saved.set(options[0] if options else "Нет сохранённых методов")
+        if not options:
+            self.saved.set("Нет сохранённых методов")
+        elif previous and previous in self.records:
+            self.saved.current(self.records.index(previous))
+        elif initial:
+            self.saved.current(0)
+        else:
+            self.saved.set("Выберите запись")
         self._controls()
 
     def _controls(self, event: object = None) -> None:
@@ -486,6 +496,8 @@ class HistoryPanel(ttk.Frame):
         if valid:
             until = strftime("%d.%m %H:%M:%S", localtime(self.records[index].time + LIFETIME))
             title = f"Сохранённые методы · локальная запись до {until}"
+        elif self.records:
+            title = "Список обновлён. Выберите запись."
         self.expiry.configure(text=title)
         locked = self.preview is not None or self.panel.forget_button.instate(["disabled"])
         self.drop.configure(
@@ -501,7 +513,7 @@ class HistoryPanel(ttk.Frame):
             or not 0 <= index < len(self.records)
         ):
             return
-        if self.memory.forget(self.records[index].key, whole_network=True):
+        if self.memory.forget(self.records[index].key, whole_network=True, shown=self.records):
             self.panel.app.backup.feedback.clear()
             self.panel.panel.notice.set("Выбранные методы удалены из памяти.")
         self.refresh()
