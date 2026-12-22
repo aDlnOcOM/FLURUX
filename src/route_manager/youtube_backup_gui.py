@@ -631,6 +631,7 @@ class BackupPanel(ttk.Frame):
                 self.opening,
                 simple=app.dumb_mode.get(),
                 transport=settings.transport if self.route == TOR else "socks",
+                owner=self.run.borrowed.operation if self.run.borrowed else "",
             )
             self.run.thread.start()
             self.show_player = self.opening == "profile"

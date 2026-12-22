@@ -82,7 +82,7 @@ class AdvancedPanel:
         self.available_exits: set[str] = set()
         self.busy = False
         self.closing = False
-        self.stop_event = threading.Event()
+        self.stop_event = route_trace.StopSignal()
         self.modes = list(STRATEGIES)
         self.status = tk.StringVar(
             value=self.read_error or "Выберите стратегию и заполните параметры входа."
@@ -774,7 +774,7 @@ class AdvancedPanel:
             self._mesh_controls()
         else:
             self.busy = True
-            self.stop_event.clear()
+            self.stop_event = route_trace.StopSignal()
             self._editing_controls()
             if stoppable:
                 self.stop_button.state(["!disabled"])
@@ -786,6 +786,7 @@ class AdvancedPanel:
                         self.history,
                         action,
                         purpose,
+                        operation=self.stop_event.operation if stoppable and not mesh else "",
                         family="ipv4" if purpose == "adapter" else "none",
                     )
                     with attempt.watch(self.stop_event if stoppable else None):

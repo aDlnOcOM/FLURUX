@@ -155,7 +155,7 @@ class Session:
         self.data = data
         self.entry = entry
         self.events = events
-        self.stop = threading.Event()
+        self.stop = route_trace.StopSignal()
         self.zapret_ready = threading.Event()
         self.review_scope: ReviewScope | None = None
         self.check_now = threading.Event()
@@ -189,6 +189,7 @@ class Session:
                 "live",
                 simple=self.simple,
                 transport=tor.transport,
+                operation=self.stop.operation,
                 timeout=90,
             )
             threading.Thread(
@@ -237,6 +238,7 @@ class Session:
             self.emit(engine, "done", "")
 
     def _zapret(self, config: ZapretConfig) -> None:
+        route_trace.mark("files")
         self.emit("zapret", "status", "Ожидание Windows UAC")
         if config.adaptive:
             started = False

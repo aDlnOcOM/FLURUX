@@ -19,7 +19,7 @@ from route_manager.noise import https_path
 from route_manager.playback import QUALITY, Playback
 from route_manager.private_files import private_session
 from route_manager.profiles import STRATEGIES, Obj, load_profiles, port, validate
-from route_manager.route_trace import Attempt
+from route_manager.route_trace import Attempt, StopSignal
 from route_manager.routes import profile_session
 from route_manager.runtime import Session, Update
 from route_manager.tor_exits import TorExits
@@ -34,6 +34,10 @@ type Recheck = Callable[[threading.Event], bool]
 
 class BackupError(Exception):
     """A display-safe reason that never includes private profile data."""
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.incident_reason = reason
 
 
 def eligible(profile: Obj) -> bool:
@@ -63,7 +67,7 @@ def edge_path() -> Path:
             path = Path(root) / "Microsoft/Edge/Application/msedge.exe"
             if path.is_file():
                 return path
-    raise BackupError("Microsoft Edge не найден. Проверьте установку браузера.")
+    raise BackupError("Microsoft Edge не найден. Проверьте установку браузера.", "edge_missing")
 
 
 def edge_args(exe: Path, folder: Path, local: int, url: str) -> list[str]:
@@ -92,29 +96,45 @@ class Borrowed:
     local: int
     stopped: threading.Event = field(repr=False)
 
+    @property
+    def operation(self) -> str:
+        """Refer only to the owner operation, never the profile identifier."""
+        return self.stopped.operation if isinstance(self.stopped, StopSignal) else ""
+
 
 def _available(local: int) -> None:
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             sock.bind(("127.0.0.1", local))
-        except OSError:
+        except OSError as error:
             raise BackupError(
-                "Порт резерва занят. Проверьте порт SOCKS5 выбранного маршрута."
-            ) from None
+                "Порт резерва занят. Проверьте порт SOCKS5 выбранного маршрута.", "port_busy"
+            ) from error
 
 
 @contextmanager
 def _tor(
-    settings: Settings, data: Path, stop: threading.Event
+    settings: Settings, data: Path, stop: threading.Event, trace: Attempt | None = None
 ) -> Iterator[tuple[int, Callable[[], None]]]:
+    if trace:
+        trace.mark("tor")
     try:
         config = prepare_tor(replace(settings, mode="tor"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        if not settings.tor or not Path(settings.tor).is_file():
+            raise BackupError(
+                "Файл Tor не найден. Восстановите Tor в настройках.", "tor_missing"
+            ) from error
         raise BackupError(
-            "Проверьте подключение Tor в FLURUX или выберите сохранённый каскад SOCKS5."
-        ) from None
+            "Проверьте подключение Tor в FLURUX или выберите сохранённый каскад SOCKS5.",
+            "tor_config",
+        ) from error
+    if trace:
+        trace.mark("port")
     _available(config.port)
+    if trace:
+        trace.mark("start")
     events: SimpleQueue[Update] = SimpleQueue()
     session = Session(data, Path(__file__), events)
     if settings.exit_country:
@@ -180,8 +200,8 @@ class BackupRun:
         self.feedback = feedback
         self.video_note = ""
         self.last_player: BrowserStatus | None = None
-        self.stop = threading.Event()
-        self.lost = threading.Event()
+        self.stop = StopSignal()
+        self.lost = StopSignal()
         self.more = threading.Event()
         self.messages: SimpleQueue[str] = SimpleQueue()
         self.quality = int(settings.youtube_quality) if settings.youtube_quality in QUALITY else 0
@@ -191,10 +211,44 @@ class BackupRun:
         self.windows = 0
         self.thread = threading.Thread(target=self._run, name="youtube-backup", daemon=True)
 
+    def _origin(self) -> str:
+        events: list[tuple[int, str]] = []
+        if self.stop.is_set():
+            events.append((self.stop.sequence, "user_stop"))
+        if self.lost.is_set():
+            events.append((self.lost.sequence, "owner_lost"))
+        if self.borrowed and self.borrowed.stopped.is_set():
+            owner = self.borrowed.stopped
+            events.append((owner.sequence if isinstance(owner, StopSignal) else 0, "owner_stop"))
+        if not events:
+            return ""
+        sequence, origin = min(events)
+        self.trace.stopping(origin, sequence)
+        return origin
+
     def _alive(self) -> None:
-        cancelled(self.stop)
-        if self.lost.is_set() or (self.borrowed and self.borrowed.stopped.is_set()):
-            raise BackupError("Выбранный маршрут остановлен или изменился. Резерв отключён.")
+        origin = self._origin()
+        if origin == "owner_lost":
+            raise BackupError("Связь с основным маршрутом потеряна. Резерв отключён.", "owner_lost")
+        if origin:
+            raise InterruptedError
+
+    @contextmanager
+    def _resources(self) -> Iterator[ExitStack]:
+        """Record the primary error before releasing browser and tunnel resources."""
+        with ExitStack() as stack:
+            try:
+                yield stack
+            except InterruptedError:
+                try:
+                    self._alive()
+                except BackupError as error:
+                    self.trace.fail(error)
+                    raise
+                raise
+            except Exception as error:
+                self.trace.fail(error)
+                raise
 
     def _profile(self) -> Obj:
         profile = selected_profile(self.data / "profiles.dpapi", self.settings.youtube_route)
@@ -211,9 +265,11 @@ class BackupRun:
                 raise BackupError("Активный каскад отличается от сохранённого профиля.")
             return port(self.borrowed.local), self._alive
         if profile is None:
-            return stack.enter_context(_tor(self.settings, self.data, self.stop))
+            return stack.enter_context(_tor(self.settings, self.data, self.stop, self.trace))
         local = port(profile["local_port"])
+        self.trace.mark("port")
         _available(local)
+        self.trace.mark("start")
         # No provisioning, group rotation or system changes on an automatic launch.
         alive = stack.enter_context(profile_session(profile, self.data, self.stop))
         return local, alive
@@ -225,6 +281,7 @@ class BackupRun:
         self._alive()
 
     def _verify(self, local: int, alive: Callable[[], None]) -> None:
+        self.trace.mark("page")
         self.trace.update(Stage.CHECK)
         self._alive()
         alive()
@@ -241,7 +298,9 @@ class BackupRun:
         )
         if not 200 <= status < 300:
             self.trace.update(web=0)
-            raise BackupError("YouTube не ответил через выбранный резерв. Окно не открыто.")
+            raise BackupError(
+                "YouTube не ответил через выбранный резерв. Окно не открыто.", "https_no_success"
+            )
         self.trace.update(Stage.BROWSER, web=1)
         if not self.windows:
             self._check_local()
@@ -266,7 +325,15 @@ class BackupRun:
         return reading if target == self.quality else Playback()
 
     def _release_browser(self, link: BrowserLink) -> None:
-        self._unconfirmed = not link.revoke()
+        try:
+            self._unconfirmed = not link.revoke()
+        except Exception as error:
+            self._unconfirmed = True
+            self.trace.cleanup_error(error)
+        if self._unconfirmed:
+            self.trace.cleanup_error()
+        else:
+            self.trace.update(Stage.CLEANUP, cleanup="confirmed")
 
     def _observe_player(self) -> None:
         """Measure an existing tab without connecting or publishing a proxy port."""
@@ -297,12 +364,15 @@ class BackupRun:
 
     def _regular(self) -> None:
         """Wait for the chosen extension before using a tunnel or applying any rule."""
+        self.trace.mark("extension")
         link = BrowserLink(self.settings.youtube_pair)
-        with ExitStack() as stack:
+        with self._resources() as stack:
             self.messages.put("Ждём расширение FLURUX. Откройте связанный профиль браузера.")
             stack.enter_context(listen(link))
-            while link.status().state != "ready":
+            while True:
                 self._alive()
+                if link.status().state == "ready":
+                    break
                 self.stop.wait(0.15)
             if self.check_only:
                 self.trace.update(Stage.READY, ready=True)
@@ -316,6 +386,7 @@ class BackupRun:
             local, alive = self._connect(stack)
             self._verify(local, alive)
             link.set_quality(self.quality)
+            self.trace.mark("rule")
             link.activate(local)
             stack.callback(self._release_browser, link)
             deadline = monotonic() + 45
@@ -331,6 +402,7 @@ class BackupRun:
                 if status.state == "active":
                     if not self.windows:
                         self.trace.update(Stage.READY, ready=True)
+                        self.trace.mark("monitor")
                     self.windows = 1
                     self._measured = (target, status.playback)
                     self.last_player = status
@@ -340,7 +412,7 @@ class BackupRun:
                         self.messages.put(label)
                         previous = label
                 elif self.windows or monotonic() > deadline:
-                    raise BrowserError(ISSUES["failed"])
+                    raise BrowserError(ISSUES["failed"], "rule_rejected")
                 self.stop.wait(0.2)
         self.messages.put("Резерв YouTube отключён.")
 
@@ -360,9 +432,10 @@ class BackupRun:
                 return
             if self.settings.youtube_opening != "edge":
                 raise BackupError("Выберите способ открытия YouTube.")
+            self.trace.mark("edge")
             edge = edge_path()
             self._check_local()
-            with ExitStack() as stack:
+            with self._resources() as stack:
                 local, alive = self._connect(stack)
                 browsers: list[tuple[subprocess.Popen[bytes], ExitStack]] = []
                 self.more.set()
@@ -395,13 +468,18 @@ class BackupRun:
                         self.windows = len(browsers)
                         self.messages.put(f"YouTube через резерв · окон Edge {self.windows}")
                     if self.stop.wait(0.2):
-                        break
+                        self._alive()
             self.messages.put("Резерв YouTube отключён.")
         except InterruptedError:
-            if not self.windows:
+            origin = self._origin()
+            if not self.windows and not self._unconfirmed:
                 self.trace.outcome = "cancelled"
             self.messages.put(
-                "Резерв YouTube отключён." if self.windows else "Подключение резерва отменено."
+                "Основное подключение остановлено. Резерв отключён."
+                if origin == "owner_stop"
+                else "Резерв YouTube отключён."
+                if self.windows
+                else "Подключение резерва отменено."
             )
         except (BackupError, BrowserError) as error:
             self.trace.fail(error)
@@ -417,7 +495,7 @@ class BackupRun:
                 self.trace.update(Stage.CLEANUP, cleanup="pending")
                 if not self.trace.outcome:
                     self.trace.outcome = "partial"
-            self.trace.finish(self.stop.is_set())
+            self.trace.finish(self._origin() in ("owner_stop", "user_stop"))
             if self.player_only and self.feedback:
                 self.feedback.end_sample()
             self.windows = 0

@@ -1226,6 +1226,8 @@ class App:
 
     def stop(self) -> None:
         """Request the stop of both managed engines."""
+        if self.session:
+            self.session.stop.set()
         if self.closing or not (self.backup.run and self.backup.run.windows):
             self.backup.shutdown()
         self.simple.cancel()
@@ -1236,7 +1238,6 @@ class App:
             self.download_stop.set()
             self.status["tor"].configure(text="Отмена загрузки…")
         if self.session:
-            self.session.stop.set()
             self.tor_ready = False
         self._refresh_controls()
 

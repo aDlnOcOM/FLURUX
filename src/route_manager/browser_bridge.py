@@ -35,6 +35,10 @@ REPORT = re.compile(
 class BrowserError(Exception):
     """A public explanation containing no codes, profile addresses or URLs."""
 
+    def __init__(self, message: str, reason: str = "extension_unavailable") -> None:
+        super().__init__(message)
+        self.incident_reason = reason
+
 
 def pairing_key(code: str) -> bytes:
     """Decode the random local pairing code shown by this profile's extension."""
@@ -116,17 +120,19 @@ class BrowserLink:
         with self._lock:
             self._revoking = True
             self._port = 0
-            wait = self._version == "v2" and self._port_sent
-        return not wait or self._released.wait(4)
+            if not self._port_sent:
+                return True
+            supports_ack = self._version == "v2"
+        return supports_ack and self._released.wait(4)
 
     def status(self) -> BrowserStatus:
         """Stop waiting for an absent profile without retrying a different browser."""
         with self._lock:
             current = self._status
         if monotonic() - current.seen > (15 if current.state in ("active", "watch") else 45):
-            raise BrowserError(ISSUES["timeout"])
+            raise BrowserError(ISSUES["timeout"], "extension_timeout")
         if current.state in ISSUES:
-            raise BrowserError(ISSUES[current.state])
+            raise BrowserError(ISSUES[current.state], "rule_rejected")
         return current
 
     def activate(self, local: int) -> None:
@@ -141,7 +147,9 @@ class BrowserLink:
                 or self._status.state != "ready"
                 or monotonic() - self._status.seen > 45
             ):
-                raise BrowserError(ISSUES.get(self._status.state, ISSUES["timeout"]))
+                raise BrowserError(
+                    ISSUES.get(self._status.state, ISSUES["timeout"]), "rule_rejected"
+                )
             self._port = local
 
     def exchange(self, data: bytes) -> bytes | None:
@@ -310,10 +318,11 @@ def listen(link: BrowserLink, port: int = PORT) -> Iterator[int]:
     """Serve only while the user has requested a session with the paired profile."""
     try:
         server = _Server((HOST, port), _Handler)
-    except OSError:
+    except OSError as error:
         raise BrowserError(
-            f"Порт связи с браузером {port} занят. Закройте другой экземпляр FLURUX."
-        ) from None
+            f"Порт связи с браузером {port} недоступен. Проверьте другие экземпляры FLURUX.",
+            "port_busy" if getattr(error, "winerror", 0) == 10048 else "extension_unavailable",
+        ) from error
     with server:
         server.link = link
         server.server_port = server.socket.getsockname()[1]
