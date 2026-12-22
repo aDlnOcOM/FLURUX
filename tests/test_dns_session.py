@@ -1,6 +1,8 @@
 """Exercise real loopback sockets and simulated Windows DNS changes, without elevation."""
 
+import ctypes as ct
 import io
+import json
 import os
 import socket
 import subprocess
@@ -120,6 +122,68 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.network[self.adapter.guid], ())
         self.assertFalse(self.file.exists())
 
+    def test_lost_adapter_before_first_write_releases_journal(self) -> None:
+        """Do not leave a recovery request when the confirmation read fails."""
+        self.read.side_effect = [(), ct.WinError(5)]
+        with self.assertRaises(PermissionError), self.session():
+            self.fail("No adapter")
+        self.write.assert_not_called()
+        self.assertFalse(self.file.exists())
+
+    def test_busy_adapter_rechecked_under_lock_before_retry(self) -> None:
+        """Re-read adapter state before retrying the previous DNS server list."""
+        previous = ("192.0.2.2", "192.0.2.3")
+        self.network[self.adapter.guid] = previous
+        for code in (32, 33, 170, 1237):
+            with self.subTest(code=code), patch.object(dns, "sleep") as pause:
+                with self.session():
+                    self.write.reset_mock()
+
+                    def busy(guid: UUID, servers: win.Servers) -> None:
+                        self.write.side_effect = self.network.__setitem__
+                        raise ct.WinError(code)
+
+                    self.write.side_effect = busy
+                pause.assert_called_once()
+                self.assertEqual(self.network[self.adapter.guid], previous)
+                self.assertEqual(self.write.call_count, 2)
+                self.assertFalse(self.file.exists())
+
+    def test_watchdog_retry_respects_external_change_or_completed_write(self) -> None:
+        """Keep a new external choice even when the first write reports a busy device."""
+        guid = self.adapter.guid
+        for final in ((), ("192.0.2.5",)):
+            with self.subTest(final=final), patch.object(dns, "sleep") as pause:
+                dns._save(self.file, guid, ())
+                self.network[guid] = win.LOOPBACK
+                self.write.reset_mock()
+
+                def partial(target: UUID, servers: win.Servers) -> None:
+                    self.network[target] = final
+                    raise ct.WinError(170)
+
+                self.write.side_effect = partial
+                dns.watch_dns(io.BytesIO(), io.BytesIO())
+                pause.assert_called_once()
+                self.write.assert_called_once_with(guid, ())
+                self.assertEqual(self.network[guid], final)
+                self.assertFalse(self.file.exists())
+
+    def test_retries_are_bounded_and_permission_denial_is_final(self) -> None:
+        """Preserve the backup for later recovery on permanent failure."""
+        dns._save(self.file, self.adapter.guid, ())
+        self.network[self.adapter.guid] = win.LOOPBACK
+        original = self.file.read_bytes()
+        for code, calls in ((5, 1), (170, 3)):
+            with self.subTest(code=code), patch.object(dns, "sleep") as pause:
+                self.write.reset_mock()
+                self.write.side_effect = ct.WinError(code)
+                with self.assertRaisesRegex(ValueError, "Вернуть DNS"):
+                    dns.recover_dns()
+                self.assertEqual(self.write.call_count, calls)
+                self.assertEqual(pause.call_count, calls - 1)
+                self.assertEqual(self.file.read_bytes(), original)
+
     def test_failure_immediately_after_windows_write(self) -> None:
         def failing_write(guid: UUID, servers: win.Servers) -> None:
             self.assertTrue(self.file.exists())
@@ -156,11 +220,22 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(self.file.exists())
 
     def test_corrupt_journal_preserved(self) -> None:
-        self.file.write_text('{"version":1,"guid":"bad","ipv4":[]}', encoding="ascii")
-        with self.assertRaisesRegex(ValueError, "Повреждена"):
-            dns.recover_dns()
-        self.write.assert_not_called()
-        self.assertTrue(self.file.exists())
+        """Reject impossible records before reading or modifying the adapter."""
+        guid = str(self.adapter.guid)
+        for record in (
+            {"version": 1, "guid": "bad", "ipv4": []},
+            {"version": True, "guid": guid, "ipv4": []},
+            {"version": 1, "guid": str(UUID(int=0)), "ipv4": []},
+            {"version": 1, "guid": guid, "ipv4": ["192.0.2.1", "127.0.0.1"]},
+        ):
+            with self.subTest(record=record):
+                original = json.dumps(record)
+                self.file.write_text(original, encoding="ascii")
+                with self.assertRaisesRegex(ValueError, "Повреждена"):
+                    dns.recover_dns()
+                self.read.assert_not_called()
+                self.write.assert_not_called()
+                self.assertEqual(self.file.read_text(encoding="ascii"), original)
 
 
 class DnsSocketTests(unittest.TestCase):

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from queue import SimpleQueue
-from time import monotonic
+from time import monotonic, sleep
 from typing import BinaryIO
 from uuid import UUID
 
@@ -35,6 +35,8 @@ from route_manager.security import installed_desktop, program_files, protected_p
 JOURNAL = "dns-ipv4.json"
 _RETRY = "Откройте «Системный VPN» и нажмите «Вернуть DNS»."
 _TEST_IP = "192.0.2.53"
+# Sharing violation, lock violation, device busy, retry. Never retry access denied.
+_TRANSIENT = frozenset({32, 33, 170, 1237})
 
 
 def challenge_name() -> str:
@@ -106,13 +108,24 @@ def _save(path: Path, guid: UUID, previous: Servers) -> None:
 
 
 def _restore(path: Path) -> str:
-    if not path.exists():
-        return "Нет сохранённых изменений DNS."
+    # Remain under _exclusive. A failed call may have applied the change already.
+    for delay in (0.1, 0.3):
+        try:
+            return _restore_once(path)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in _TRANSIENT:
+                raise
+            sleep(delay)
+    return _restore_once(path)
+
+
+def _restore_once(path: Path) -> str:
     try:
         record = json.loads(path.read_text(encoding="ascii"))
         if (
             not isinstance(record, dict)
-            or record.get("version") != 1
+            or type(record.get("version")) is not int
+            or record["version"] != 1
             or not isinstance(record.get("guid"), str)
             or not isinstance(record.get("ipv4"), list)
             or not all(isinstance(s, str) for s in record["ipv4"])
@@ -120,9 +133,11 @@ def _restore(path: Path) -> str:
             raise ValueError
         guid = UUID(record["guid"])
         previous = tuple(str(ipaddress.IPv4Address(ip)) for ip in record["ipv4"])
-        if previous == LOOPBACK:
+        if not guid.int or LOOPBACK[0] in previous:
             raise ValueError
-    except (ValueError, TypeError) as exc:
+    except FileNotFoundError:
+        return "Нет сохранённых изменений DNS."
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError("Повреждена копия настроек DNS. Проверьте IPv4 вручную.") from exc
     current = read_servers(guid)
     if current == LOOPBACK:
@@ -210,9 +225,14 @@ def _override(path: Path, adapter: Adapter, notify: Callable[[str], None]) -> It
     if LOOPBACK[0] in previous:
         raise ValueError("В настройках адаптера уже есть 127.0.0.1. Проверьте DNS вручную.")
     _save(path, guid, previous)
-    if read_servers(guid) != previous:
-        path.unlink()
-        raise ValueError("DNS изменился до подключения. Проверьте выбор адаптера.")
+    try:
+        if read_servers(guid) != previous:
+            raise ValueError("DNS изменился до подключения. Проверьте выбор адаптера.")
+    except (OSError, ValueError):
+        # The adapter has not been written. Do not arm recovery for a later
+        # unrelated change, even if the second read lost the adapter.
+        path.unlink(missing_ok=True)
+        raise
     try:
         write_servers(guid, LOOPBACK)
         if read_servers(guid) != LOOPBACK:
