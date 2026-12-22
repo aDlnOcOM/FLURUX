@@ -591,7 +591,9 @@ class SimplePanel(ttk.Notebook):
 
     def event(self, event: "Update") -> None:
         """Keep the simplified status synchronized with the shared worker queue."""
-        if event.kind in ("done", "download-error", "check"):
+        if event.kind in ("done", "download-error", "check") and not (
+            event.kind == "check" and self.failed_operation and self.app.remaining_connection()
+        ):
             if event.operation:
                 self.failed_operation = event.operation
             elif event.kind == "check":
@@ -627,7 +629,7 @@ class SimplePanel(ttk.Notebook):
         elif (
             event.kind == "done"
             and self.app.session
-            and self.app.session.stop.is_set()
+            and self.app.session.stop.origin == "user_stop"
             and not self.app.pending
         ):
             self.message.set("Подключение остановлено.")
@@ -743,7 +745,9 @@ class SimplePanel(ttk.Notebook):
                 self.message.get() if self.installing else "Проверяем компоненты…",
             )
         elif live:
-            if ready and self.partial:
+            if remaining := app.remaining_connection():
+                state, detail = remaining
+            elif ready and self.partial:
                 state, detail = "Частично", "Доступность всех сайтов не подтверждена."
             elif ready and (not tor or app.tor_ready):
                 state = "Подключено"
@@ -777,7 +781,7 @@ class SimplePanel(ttk.Notebook):
         elif self.install_error and mode != "tor" and self.message.get() == self.install_error:
             state, detail = "Нет базы", "Установка Flowseal 2.0.0 прервана. См. сообщение внизу."
         elif app.overview.get() == "Ошибка маршрута":
-            state, detail = "Нет связи", "Проверьте подключение к интернету или измените параметры."
+            state, detail = "Сбой подключения", "Откройте диагностику и проверьте причину сбоя."
         self.route_label.configure(
             text={
                 "tor": "TOR  /  БРАУЗЕР",
@@ -800,7 +804,9 @@ class SimplePanel(ttk.Notebook):
             else "Подключиться",
             state="disabled" if stopping or app.closing or (not active and busy) else "normal",
         )
-        if state == "Нет базы" or (self.failed_operation and not active):
+        if state == "Нет базы" or (
+            self.failed_operation and (not active or app.remaining_connection())
+        ):
             self.why.pack(side="left", padx=(6, 0))
         else:
             self.why.pack_forget()

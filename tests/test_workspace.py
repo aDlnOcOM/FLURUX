@@ -5,6 +5,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import tkinter as tk
 import unittest
 from dataclasses import replace
@@ -18,6 +20,10 @@ from route_manager.config import load_settings, save_settings  # noqa: E402
 from route_manager.editor_view import Node  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, save_profiles, template  # noqa: E402
+from route_manager.route_trace import Attempt  # noqa: E402
+from route_manager.runtime import Session, Update  # noqa: E402
+from route_manager.simple_mode import SimpleOptions  # noqa: E402
+from route_manager.tor_access import TorAccessError  # noqa: E402
 from route_manager.workspace import DesktopChannel, Workspace, import_previous, parse  # noqa: E402
 
 
@@ -513,6 +519,164 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(self.view.snapshot()["active"])
         with self.assertRaises(ValueError):
             self.view.execute("stop", "")
+
+    def _combined(self) -> Session:
+        app = self.app
+        app.running_settings = SimpleOptions(route="both", services="youtube").template(
+            load_settings(app.settings_path), "NL", "tor.exe"
+        )
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"tor", "zapret"}
+        app.expected_engines = set(app.pending)
+        app.tor_port = 19050
+        return app.session
+
+    def test_blocked_tor_keeps_service_probe_and_pins_its_failure(self) -> None:
+        """A working service must stay usable, even after a later successful check."""
+        app = self.app
+        session = self._combined()
+        session.traces["tor"] = Attempt(app.incidents, "tor", "live")
+        session.emit("zapret", "status", "Работает", ready=True)
+        app._poll()
+        app.services.cfg = app.running_settings
+        app.services.busy = app.diagnostics.busy = app.diagnostics.uses_active = True
+
+        def denied() -> None:
+            raise TorAccessError("tor_state", "tor_data_denied", PermissionError(13, "private"))
+
+        session._run("tor", denied)
+        app._poll()
+        self.assertFalse(app.diagnostics.cancel.is_set())
+        self.assertFalse(session.stop.is_set())
+        self.assertEqual(app.pending, {"zapret"})
+        self.assertEqual(app.overview.get(), "Частично")
+        self.assertEqual(app.ready_engines, {"zapret"})
+        self.assertIsNone(app.tor_port)
+        operation = app.simple.failed_operation
+        self.assertTrue(operation)
+        app.services.busy = app.diagnostics.busy = app.diagnostics.uses_active = False
+        Attempt(app.incidents, "direct", "check").finish()
+        app.events.put(Update("check", "check", "Успешно"))
+        app._poll()
+        state = self.view.snapshot()
+        self.assertEqual(state["status"], "Частично")
+        self.assertIn("Zapret работает", str(state["hint"]))
+        self.assertTrue(state["youtube"])
+        self.assertFalse(state["discord"])
+        self.assertFalse(state["tor"])
+        self.assertTrue(state["failure_available"])
+        self.assertNotIn(operation, json.dumps(state))
+        self.assertNotIn("private", str(state["notice"]))
+        self.view.execute("open", "failure")
+        self.root.update()
+        self.assertIsNotNone(self.view.snapshot()["editor"])
+        assert app.incident_dialog is not None
+        self.assertEqual(app.incident_dialog._selected, operation)
+        self.assertFalse(session.stop.is_set())
+        self.view.execute("back", "")
+        app.incidents.clear()
+        self.assertFalse(self.view.snapshot()["failure_available"])
+        self.view.execute("open", "failure")
+        self.assertIsNone(self.view.snapshot()["editor"])
+
+    def test_zapret_loss_does_not_claim_tor_is_connected_early(self) -> None:
+        """Wait for Tor before offering browser actions and ignore late readiness after stop."""
+        app = self.app
+        session = self._combined()
+        session.emit("tor", "status", "10 %")
+        session.emit("zapret", "status", "Ошибка запуска или работы")
+        session.emit("zapret", "done", "")
+        app._poll()
+        state = self.view.snapshot()
+        self.assertEqual(state["status"], "Подключение")
+        self.assertIn("10 %", str(state["hint"]))
+        self.assertFalse(state["tor"])
+        self.assertFalse(state["youtube"])
+        session.emit("tor", "status", "Подключён", ready=True)
+        session.emit("zapret", "status", "Работает", ready=True)
+        app._poll()
+        state = self.view.snapshot()
+        self.assertEqual(state["status"], "Частично")
+        self.assertTrue(state["tor"])
+        self.assertFalse(state["youtube"])
+        self.assertIn("Tor подключён", str(state["hint"]))
+        self.assertFalse(session.stop.is_set())
+        self.view.execute("stop", "")
+        self.assertTrue(session.stop.is_set())
+        session.emit("tor", "status", "Позднее событие", ready=True)
+        app._poll()
+        self.assertFalse(self.view.snapshot()["tor"])
+        self.assertFalse(app.ready_engines)
+        session.emit("tor", "done", "")
+        app._poll()
+        state = self.view.snapshot()
+        self.assertEqual(state["status"], "Отключено")
+        self.assertFalse(state["active"])
+
+    def test_quick_probe_follows_only_the_component_it_uses(self) -> None:
+        """Discard a late probe result after the checked engine was lost."""
+        app = self.app
+        session = self._combined()
+        for engine in ("tor", "zapret"):
+            session.emit(engine, "status", "Готово", ready=True)
+        app._poll()
+        began, release = threading.Event(), threading.Event()
+
+        def probe(url: str, settings: object, stop: threading.Event) -> str:
+            began.set()
+            release.wait(3)
+            return "late success"
+
+        with patch("route_manager.gui.check_service", side_effect=probe):
+            app.simple.probe("youtube")
+            try:
+                self.assertTrue(began.wait(2))
+                session.emit("tor", "done", "")
+                app._poll()
+                self.assertFalse(app.check_stop.is_set())
+                session.emit("zapret", "status", "Ошибка запуска или работы")
+                session.emit("zapret", "log", "Ошибка компонента")
+                session.emit("zapret", "done", "")
+                app._poll()
+                self.assertEqual(app.check_stop.origin, "owner_lost")
+            finally:
+                release.set()
+            deadline = time.monotonic() + 3
+            while app.check_running and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.01)
+        self.assertFalse(app.check_running)
+        self.assertEqual(app.simple.message.get(), "Ошибка компонента")
+        self.assertNotIn("late success", app.probe_result.get())
+        check = app.incidents.items()[0]
+        assert check.detail and check.detail.first
+        self.assertEqual(check.result, "cancelled")
+        self.assertEqual(check.detail.first.reason, "owner_lost")
+
+    def test_whole_route_probe_stops_when_an_engine_exits(self) -> None:
+        """Whole-route checks cannot pass using just the remaining component."""
+        app = self.app
+        session = self._combined()
+        for engine in ("tor", "zapret"):
+            session.emit(engine, "status", "Готово", ready=True)
+        app._poll()
+        app.diagnostics.uses_active = True
+        session.emit("tor", "done", "")
+        app._poll()
+        self.assertTrue(app.diagnostics.cancel.is_set())
+        self.assertFalse(app.tor_ready)
+        self.assertNotIn("tor", app.ready_engines)
+        self.assertEqual(self.view.snapshot()["status"], "Частично")
+
+    def test_cascade_is_not_an_independent_pair(self) -> None:
+        """Losing the entry in a dependent route must not advertise working standalone Tor."""
+        app = self.app
+        session = self._combined()
+        assert app.running_settings is not None
+        app.running_settings = replace(app.running_settings, mode="cascade")
+        session.emit("zapret", "done", "")
+        app._poll()
+        self.assertIsNone(app.remaining_connection())
 
     def test_private_fields(self) -> None:
         """Prevent exporting editor secrets or forwarding arbitrary requests."""

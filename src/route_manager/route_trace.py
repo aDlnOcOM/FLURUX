@@ -33,12 +33,21 @@ class StopSignal(threading.Event):
     def __init__(self) -> None:
         super().__init__()
         self.sequence = 0
+        self.origin = ""
         self.operation = uuid.uuid4().hex[:16]
 
     def set(self) -> None:
         """Keep the first signal even if the user repeats the command."""
+        self._signal("user_stop")
+
+    def dependency_lost(self) -> None:
+        """Stop dependent work without attributing an engine failure to the user."""
+        self._signal("owner_lost")
+
+    def _signal(self, origin: str) -> None:
         with _signal_lock:
             if not self.sequence:
+                self.origin = origin
                 self.sequence = next(_sequence)
             super().set()
 
@@ -280,12 +289,21 @@ class Attempt:
             with transfers(self._transfer):
                 yield
         except Exception as exc:
-            self.fail(exc)
+            if (
+                isinstance(exc, InterruptedError)
+                and isinstance(stop, StopSignal)
+                and stop.origin == "owner_lost"
+            ):
+                self.fail(exc, "owner_lost")
+            else:
+                self.fail(exc)
             raise
         finally:
             _active.reset(token)
             if isinstance(stop, StopSignal) and stop.sequence:
-                self.stopping("user_stop", stop.sequence)
+                self.stopping(stop.origin, stop.sequence)
+                if stop.origin == "owner_lost" and not self.outcome:
+                    self.outcome = "cancelled"
             self.finish(stop is not None and stop.is_set())
 
 

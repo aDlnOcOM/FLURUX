@@ -51,6 +51,7 @@ PAGES = (
     "backup",
     "services_test",
     "incidents",
+    "failure",
 )
 
 
@@ -284,6 +285,12 @@ class Workspace:
         self.editor.clear()
         if page in self.pages or page == "simple":
             self.page = page
+        if page == "failure":
+            if operation := self._failure():
+                app.show_incidents(operation)
+            else:
+                app.simple.message.set("Отчёт об этой попытке уже недоступен.")
+            return
         if page == "incidents":
             app.show_incidents()
             return
@@ -404,13 +411,19 @@ class Workspace:
         else:
             raise ValueError("Unknown or unavailable command")
 
+    def _failure(self) -> str:
+        operation = self.app.simple.failed_operation
+        if operation and any(item.operation == operation for item in self.app.incidents.items()):
+            return operation
+        return ""
+
     def snapshot(self) -> dict[str, object]:
         """Send dashboard state and the requested form without exporting stored passwords."""
         app = self.app
         p = app.simple
         advanced = app.advanced.busy and not self._active()
         policy = p._session_policy()
-        test = "zapret" in app.ready_engines and not app.check_running and not app.diagnostics.busy
+        test = app.services.available() and not app.check_running and not app.diagnostics.busy
         return {
             "status": "Каскад" if advanced else p.state_text.get(),
             "hint": app.advanced.status.get()[:240] if advanced else p.summary.get()[:240],
@@ -445,6 +458,7 @@ class Workspace:
             "reserve": str(app.backup.question.cget("text")) if app.backup.prompt else "",
             "inspecting": app.inspecting,
             "notice": self.fault or p.message.get()[:260],
+            "failure_available": not advanced and bool(self._failure()),
             "saved": [[v["id"], v["name"][:80]] for v in app.advanced.saved[:128]],
             "revision": self.revision,
             "editor": self._form(),

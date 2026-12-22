@@ -164,6 +164,7 @@ class Session:
         self.recovery = RecoveryControl()
         self.video_feedback: VideoFeedback | None = None
         self.zapret_finished = threading.Event()
+        self.cascade = False
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
         self.exits: TorExits | None = None
@@ -173,6 +174,9 @@ class Session:
 
     def start(self, zapret: ZapretConfig | None, tor: TorConfig | None, cascade: bool) -> None:
         """Start the configured engines and choose whether Tor waits for zapret2."""
+        if cascade and (tor is None or zapret is None):
+            raise ValueError("Для каскада нужны Tor и Zapret.")
+        self.cascade = cascade
         if zapret:
             self.traces["zapret"] = route_trace.Attempt(
                 self.history,
@@ -236,12 +240,18 @@ class Session:
             self.emit(engine, "status", status)
             self.emit(engine, "log", message)
         finally:
-            if engine == self.cover_engine:
-                self.cover.close()
+            if self.cascade:
+                # In WebTunnel mode neither half is a usable independent route.
+                self.stop.dependency_lost()
             if engine == "zapret":
                 self.review_scope = None
+                self.zapret_ready.clear()
                 self.zapret_finished.set()
-            self.emit(engine, "done", "")
+            try:
+                if engine == self.cover_engine:
+                    self.cover.close()
+            finally:
+                self.emit(engine, "done", "")
 
     def _zapret(self, config: ZapretConfig) -> None:
         route_trace.mark("files")
@@ -334,6 +344,8 @@ class Session:
             self.emit("tor", "status", "Ожидание zapret2")
             while not self.zapret_ready.wait(0.15):
                 if self.stop.is_set():
+                    if self.stop.origin == "owner_lost":
+                        self.emit("tor", "log", "Для каскада сначала должен запуститься zapret2.")
                     return
                 if self.zapret_finished.is_set():
                     raise OSError("Для каскада сначала должен запуститься zapret2.")

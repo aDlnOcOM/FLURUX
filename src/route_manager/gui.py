@@ -50,7 +50,7 @@ from route_manager.private_files import private_directory
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.recovery import RestartRequest
 from route_manager.route_motion import RouteMotion
-from route_manager.route_trace import Attempt
+from route_manager.route_trace import Attempt, StopSignal
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
 from route_manager.setup_gui import SetupPanel, recover_settings
@@ -156,7 +156,8 @@ class App:
         self.check_running = False
         self.inspecting = False
         self.inspection_label = tk.StringVar(value="Проверить компоненты")
-        self.check_stop = threading.Event()
+        self.check_stop = StopSignal()
+        self.check_engine = ""
         self.closing = False
         self.confirming_close = False
         self.window_requests: WindowRequests | None = None
@@ -949,7 +950,13 @@ class App:
             self.exit_country = region
             self.simple.region.set(REGIONS.get(region, region))
         if exits:
+            if self.check_engine == "tor":
+                self.check_stop.dependency_lost()
             self.tor_ready = False
+            self.ready_engines.discard("tor")
+            self.status["tor"].configure(
+                text="Подбор нового выхода Tor…", style="EngineState.TLabel"
+            )
             exits.changes.put(region)
             self.probe_result.set("Подбор нового выхода Tor…")
             self._refresh_controls()
@@ -1192,6 +1199,7 @@ class App:
         ):
             return
         settings = prepared
+        self.simple.failed_operation = ""
         try:
             settings = prepared or self._settings_snapshot()
             if settings.mode == "zapret" and self.advanced.busy:
@@ -1224,7 +1232,7 @@ class App:
                 )
                 attempt.fail(exc)
                 attempt.finish()
-                if simple and attempt.item:
+                if attempt.item:
                     self.simple.failed_operation = attempt.item.operation
                 if (
                     not tor_retried
@@ -1296,6 +1304,8 @@ class App:
 
     def stop(self) -> None:
         """Request the stop of both managed engines."""
+        if self.check_engine:
+            self.check_stop.set()
         if self.session:
             self.session.stop.set()
         if self.closing or not (self.backup.run and self.backup.run.windows):
@@ -1309,6 +1319,7 @@ class App:
             self.status["tor"].configure(text="Отмена загрузки…")
         if self.session:
             self.tor_ready = False
+            self.ready_engines.clear()
         self._refresh_controls()
 
     def check(
@@ -1334,6 +1345,8 @@ class App:
         ):
             return
         self.check_running = True
+        self.check_engine = "tor" if via_tor else "zapret" if service else ""
+        stop = self.check_stop = StopSignal()
         self.probe_result.set("Проверка…")
         self._refresh_controls()
         port = self.tor_port if via_tor else None
@@ -1349,12 +1362,14 @@ class App:
 
         def run() -> None:
             try:
-                with attempt.watch(self.check_stop):
+                with attempt.watch(stop):
                     attempt.update(Stage.CHECK)
                     if service and session and settings:
-                        result = check_service(url, settings, session.stop)
+                        result = check_service(url, settings, stop)
                     else:
-                        result = check_route(url, port, tor_check=identity, stop=self.check_stop)
+                        result = check_route(url, port, tor_check=identity, stop=stop)
+                    if stop.is_set():
+                        raise InterruptedError("Проверка остановлена.")
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 result = f"Ошибка · {exc}"
             operation = (
@@ -1393,6 +1408,30 @@ class App:
         except (OSError, ValueError, BackupError) as exc:
             messagebox.showerror("Microsoft Edge", str(exc), parent=self.root)
 
+    def remaining_connection(self) -> tuple[str, str] | None:
+        """Describe an independent survivor without claiming that a cascade still works."""
+        if (
+            not self.running_settings
+            or self.running_settings.mode != "both"
+            or self.expected_engines != {"tor", "zapret"}
+            or len(self.pending) != 1
+            or not self.session
+            or self.session.stop.is_set()
+        ):
+            return None
+        if "zapret" in self.pending:
+            if "zapret" in self.ready_engines:
+                return "Частично", "Zapret работает. Tor остановлен. Смена IP через Tor недоступна."
+            return "Подключение", "Tor остановлен. Zapret · " + str(
+                self.status["zapret"].cget("text")
+            )
+        if self.tor_ready:
+            return (
+                "Частично",
+                "Tor подключён. Zapret остановлен. Откройте Edge для работы через Tor.",
+            )
+        return "Подключение", "Zapret остановлен. Tor · " + str(self.status["tor"].cget("text"))
+
     def _refresh_controls(self) -> None:
         self.zapret.controls()
         self.flurux.controls()
@@ -1417,8 +1456,12 @@ class App:
         )
         if active and stopping:
             summary = "Остановка"
+        elif not active and stopping and self.session and self.session.stop.origin == "user_stop":
+            summary = "Отключено"
         elif self.downloading:
             summary = "Загрузка Tor"
+        elif remaining := self.remaining_connection():
+            summary = remaining[0]
         elif self.pending and self.expected_engines == self.ready_engines:
             summary = "Маршрут активен"
         elif any(str(label.cget("text")).startswith("Ошибка") for label in self.status.values()):
@@ -1480,6 +1523,10 @@ class App:
                 event = self.events.get_nowait()
             except Empty:
                 break
+            if self.check_engine == event.engine and (
+                event.kind == "done" or (event.kind == "status" and not event.ready)
+            ):
+                self.check_stop.dependency_lost()
             if event.kind.startswith("component-"):
                 self.zapret.update_job(event)
             elif event.kind == "inspection":
@@ -1539,6 +1586,10 @@ class App:
                             parent=self.root,
                         )
             elif event.kind == "status":
+                if event.engine not in self.pending or (
+                    event.ready and self.session and self.session.stop.is_set()
+                ):
+                    continue
                 if self.services.busy and event.engine == "zapret" and not event.ready:
                     self.diagnostics.cancel.set()
                 if event.ready:
@@ -1581,10 +1632,26 @@ class App:
                 ):
                     self.probe_result.set(event.message)
             elif event.kind == "done":
-                if self.diagnostics.uses_active:
+                if event.engine not in self.pending:
+                    continue
+                # Service probes and long-running service tests rely only on Zapret.
+                if self.diagnostics.uses_active and not (
+                    event.engine == "tor"
+                    and (self.services.busy or self.services.long.monitor is not None)
+                ):
                     self.diagnostics.cancel.set()
                 if event.engine == "zapret" and self.restart_zapret is None:
                     self.zapret.tasks.verify_next = False
+                self.ready_engines.discard(event.engine)
+                if self.session and self.session.stop.is_set():
+                    self.ready_engines.clear()
+                    self.tor_ready = False
+                if event.engine == "tor":
+                    self.tor_ready = False
+                    self.tor_port = None
+                label = self.status[event.engine]
+                if not str(label.cget("text")).startswith(("Ошибка", "Запуск отменён")):
+                    label.configure(text="Остановлен", style="EngineState.TLabel")
                 self.pending.discard(event.engine)
                 if not self.pending and self.return_mode is not None:
                     self.mode.set(self.return_mode)
@@ -1596,6 +1663,14 @@ class App:
                 self._log("tor", event.message)
             elif event.kind == "check":
                 self.check_running = False
+                self.check_engine = ""
+                if self.check_stop.is_set():
+                    if self.probe_result.get() == "Проверка…":
+                        self.probe_result.set("Проверка остановлена.")
+                    if self.simple.message.get() == "Проверяем подключение…":
+                        self.simple.message.set("Проверка остановлена.")
+                    self._refresh_controls()
+                    continue
                 self.probe_result.set(event.message)
                 self._log(event.engine, event.message)
                 self._refresh_controls()

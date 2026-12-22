@@ -147,6 +147,7 @@ public partial class MainWindow
             RouteLabel.Text = state.CurrentRoute.ToUpperInvariant();
             Connect.Content = state.Action;
             Connect.IsEnabled = state.Enabled && state.Revision >= workspace.Sent;
+            FailureReport.Visibility = ShowIf(state.FailureAvailable);
             Browser.Visibility = Copy.Visibility = Probe.Visibility = ShowIf(state.Tor);
             Rotate.Visibility = Same.Visibility = ShowIf(state.Rotate);
             Chat.Visibility = ShowIf(state.Discord);

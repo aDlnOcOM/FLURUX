@@ -407,8 +407,8 @@ class Incident:
                 "dns_failed",
             ):
                 return REASONS[self.detail.first.reason]
-            if self.detail.stop_origin == "owner_stop" and not self.detail.first:
-                return REASONS["owner_stop"]
+            if self.detail.stop_origin in ("owner_stop", "owner_lost") and not self.detail.first:
+                return REASONS[self.detail.stop_origin]
         if self.route and self.result in ("failed", "partial", "skipped"):
             if self.result == "skipped":
                 return "Измерений нет. Проверьте параметры и условия выбранного теста."
