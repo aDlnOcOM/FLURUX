@@ -21,13 +21,14 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
         if(event==WAIT_OBJECT_0 || event==WAIT_OBJECT_0+1)return 0;
         require(event==WAIT_OBJECT_0+2);
         DWORD rc=0;
+        bool exited=false;
         try {
             LONG index=InterlockedCompareExchange(slot,0,0);
             if(adaptive){
                 const wstring code=flurux_code(adaptive[0],index,paired);
                 const wstring repeats=adaptive[4];
                 rc=zapret(dir,signals,code,lists,adaptive[1],adaptive[2],adaptive[3],L"package",
-                          repeats==L"0"?L"":repeats,slot+2);
+                          repeats==L"0"?L"":repeats,slot+2,&exited);
             }else if(index==60){
                 auto data=reinterpret_cast<const volatile BYTE*>(slot)+8;
                 wstring id;
@@ -38,15 +39,17 @@ inline int benchmark(const fs::path& dir,Signals& signals,const wstring& nonce,
                 const wchar_t* sets[]={L"package",L"none",L"loaded",L"any"};
                 const wchar_t* games[]={L"off",L"tcp",L"udp",L"both"};
                 const wchar_t* ws[]={L"ws-disorder",L"ws-disorder2",L"ws-fake",L"disabled"};
-                rc=zapret(dir,signals,L"fs-"+id,lists,games[game],ws[youtube],families[family],sets[list]);
+                rc=zapret(dir,signals,L"fs-"+id,lists,games[game],ws[youtube],families[family],sets[list],L"",nullptr,&exited);
             }else{
                 require(index>=0 && index<60);
                 auto scope=ports[index%5];
-                rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3]);
+                rc=zapret(dir,signals,methods[index/15],lists,scope,scope,families[(index/5)%3],L"package",L"",nullptr,&exited);
             }
         }catch(DWORD code){rc=code?code:ERROR_INVALID_DATA;}
         catch(const fs::filesystem_error& e){rc=e.code().value()?e.code().value():ERROR_INVALID_DATA;}
         catch(...){rc=ERROR_INVALID_DATA;}
+        // Reuse the consumed command word only after the run. Distinguish exit 0 from no exit.
+        InterlockedExchange(slot,exited?-1:-2);
         InterlockedExchange(slot+1,static_cast<LONG>(rc));
         engine_checked(SetEvent(done.h));
     }

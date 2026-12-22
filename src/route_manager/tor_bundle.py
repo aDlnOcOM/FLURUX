@@ -13,6 +13,8 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from route_manager import route_trace
+from route_manager.operation_detail import source_attempt
 from route_manager.release_pins import TOR_FILES
 
 VERSION = "16.0.1"
@@ -65,6 +67,7 @@ def installed_tor(data: Path) -> Path:
 
 def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], None]) -> Path:
     """Download an authenticated archive and atomically publish its required files."""
+    route_trace.mark("files")
     exe = installed_tor(data)
     target_root = exe.parents[1]
     if target_root.exists():
@@ -75,43 +78,68 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
             raise ValueError("Проверьте папку Tor. Выберите обычную папку без ссылок.")
         if not bundle_issues(target_root):
             return exe
+    route_trace.mark("write")
     with tempfile.TemporaryDirectory(prefix="tor-download-", dir=data) as temp:
         scratch = Path(temp)
         archive = scratch / "bundle.tar.gz"
+        last: Exception | None = None
         for url in URLS:
+            route_trace.mark("source")
             if stop.is_set():
                 raise InterruptedError("Загрузка отменена.")
             try:
-                with urllib.request.urlopen(url, timeout=10) as response, archive.open("wb") as out:
+                with (
+                    source_attempt() as transfer,
+                    urllib.request.urlopen(url, timeout=10) as response,
+                ):
                     total = 0
                     checksum = hashlib.sha256()
                     percent = -1
-                    while chunk := response.read1(256 * 1024):
-                        if stop.is_set():
-                            raise InterruptedError("Загрузка отменена.")
-                        total += len(chunk)
-                        if total > SIZE:
-                            raise ValueError("Размер архива Tor отличается от ожидаемого.")
-                        out.write(chunk)
-                        checksum.update(chunk)
-                        current = total * 100 // SIZE
-                        if current != percent:
-                            progress(current)
-                            percent = current
-                if total != SIZE or checksum.hexdigest() != SHA256:
-                    raise ValueError("Не удалось подтвердить SHA-256 официального архива Tor.")
+                    transfer.step = "write"
+                    with archive.open("wb") as out:
+                        while True:
+                            transfer.step = "receive"
+                            chunk = response.read1(256 * 1024)
+                            if not chunk:
+                                transfer.step = "write"
+                                break
+                            if stop.is_set():
+                                raise InterruptedError("Загрузка отменена.")
+                            transfer.step = "size"
+                            total += len(chunk)
+                            if total > SIZE:
+                                raise ValueError("Размер архива Tor отличается от ожидаемого.")
+                            transfer.step = "write"
+                            out.write(chunk)
+                            checksum.update(chunk)
+                            current = total * 100 // SIZE
+                            if current != percent:
+                                progress(current)
+                                percent = current
+                    transfer.step = "size"
+                    if total != SIZE:
+                        raise ValueError("Размер архива Tor отличается от ожидаемого.")
+                    transfer.step = "digest"
+                    if checksum.hexdigest() != SHA256:
+                        raise ValueError("Не удалось подтвердить SHA-256 официального архива Tor.")
                 break
             except (
                 urllib.error.URLError,
                 TimeoutError,
                 ConnectionError,
                 http.client.HTTPException,
-            ):
+            ) as error:
+                if transfer.step not in ("connect", "receive"):
+                    raise
+                last = error
                 continue
         else:
+            if last:
+                route_trace.failure(last)
             raise OSError(
                 "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
-            )
+            ) from last
+        route_trace.mark("unpack")
         stage = scratch / "unpacked"
         found = set()
         with tarfile.open(archive, mode="r:gz") as bundle:
@@ -126,16 +154,19 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                 if source is None:
                     raise ValueError("Не удалось прочитать компонент Tor.")
                 target = stage / item.name
+                route_trace.mark("write")
                 target.parent.mkdir(exist_ok=True, parents=True)
                 with source, target.open("xb") as out:
                     shutil.copyfileobj(source, out)
                 found.add(item.name)
+                route_trace.mark("unpack")
         if found != FILES or bundle_issues(stage):
             raise ValueError("Файлы Tor не прошли проверку.")
         if stop.is_set():
             raise InterruptedError("Загрузка отменена.")
         # Only the managed folder can be exchanged. Preserve its entire prior
         # content outside the temporary download so unrelated files survive.
+        route_trace.mark("replace")
         backup = data / ("tor-backup-" + uuid.uuid4().hex)
         if target_root.exists():
             if target_root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -143,7 +174,8 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
             target_root.rename(backup)
         try:
             stage.rename(target_root)
-        except OSError:
+        except OSError as error:
+            route_trace.failure(error)
             if backup.exists() and not target_root.exists():
                 backup.rename(target_root)
             raise

@@ -26,7 +26,8 @@ class IncidentHistory:
     """Keep one complete snapshot per operation and coalesce pending writes."""
 
     def __init__(self, data: Path, *, keep: bool) -> None:
-        self.root = data / "diagnostics-v1"
+        self.root = data / "diagnostics-v2"
+        self.previous = data / "diagnostics-v1"
         self.session = uuid.uuid4().hex[:16]
         self.persistent = keep
         self.warning = ""
@@ -253,12 +254,16 @@ class IncidentHistory:
                 self.warning = "Не удалось очистить всю историю на диске." if clear else UNAVAILABLE
 
     def _files(self) -> Iterator[tuple[Path, os.stat_result]]:
+        for directory in (self.root, self.previous):
+            yield from self._directory_files(directory)
+
+    def _directory_files(self, directory: Path) -> Iterator[tuple[Path, os.stat_result]]:
         try:
-            if not safe_directory(self.root):
+            if not safe_directory(directory):
                 raise ValueError
         except FileNotFoundError:
             return
-        for path in self.root.iterdir():
+        for path in directory.iterdir():
             if path.suffix not in (".json", ".part") or not ID.fullmatch(path.stem):
                 continue
             info = path.lstat()
@@ -279,7 +284,8 @@ class IncidentHistory:
                 or len(kept) >= MAX_HISTORY
                 or size + info.st_size > MAX_BYTES
             ):
-                path.unlink(missing_ok=True)
+                if path.parent == self.root:
+                    path.unlink(missing_ok=True)
             else:
                 size += info.st_size
                 kept.append(path)
@@ -290,8 +296,11 @@ class IncidentHistory:
         for path in reversed(self._prune()):
             try:
                 item = Incident.read(path)
+                if (path.parent == self.previous) != (item.schema == 1):
+                    raise ValueError
                 if item.started < time.time() - MAX_AGE:
-                    path.unlink(missing_ok=True)
+                    if path.parent == self.root:
+                        path.unlink(missing_ok=True)
                 else:
                     saved[item.operation] = item
             except (OSError, TypeError, ValueError, KeyError, RecursionError, OverflowError):

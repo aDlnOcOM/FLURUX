@@ -22,6 +22,7 @@ from pathlib import Path
 
 from route_manager.component_status import LABELS, Stage, observe
 from route_manager.event_checks import PHASES, Evidence, sources
+from route_manager.operation_detail import REASONS, Detail, Finding, classify, transfers
 from route_manager.private_files import adv, kernel, ptr
 from route_manager.route_facts import PURPOSES, ROUTES, RouteFacts
 from route_manager.security import sid_name
@@ -57,6 +58,8 @@ ERRORS = {
     "tls": "Ошибка защищённого соединения TLS",
     "connection": "Ошибка сетевого соединения",
     "file": "Файл недоступен",
+    "os_unknown": "Системная ошибка",
+    "https": "Проверка HTTPS",
     "cancel": "Отмена операции",
     "unknown": "Неизвестная ошибка",
 }
@@ -132,6 +135,8 @@ class Environment:
 
 def _error(exc: BaseException) -> tuple[str, int, int]:
     # Never store str(exc), repr(exc), exception args, filenames or child output.
+    if getattr(exc, "incident_reason", "") == "https_no_success":
+        return "https", 0, 0
     if isinstance(exc, urllib.error.HTTPError):
         return "http", exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else 0, 0
     wrapped = isinstance(exc, urllib.error.URLError)
@@ -147,7 +152,7 @@ def _error(exc: BaseException) -> tuple[str, int, int]:
         if isinstance(exc, ssl.SSLError):
             return "tls", numeric, 0
         return "timeout" if isinstance(exc, TimeoutError) else "connection", numeric, 0
-    if type(raw) is int and 0 < raw <= 0xFFFFFFFF:
+    if type(raw) is int and 0 <= raw <= 0xFFFFFFFF:
         return "exit", code if type(code) is int and 0 < code <= 0xFFFFFFFF else raw, raw
     if type(code) is int and 0 < code <= 0xFFFFFFFF:
         return "win32", code, 0
@@ -166,7 +171,17 @@ def _error(exc: BaseException) -> tuple[str, int, int]:
     if wrapped:
         return "connection", 0, 0
     if isinstance(exc, OSError):
-        return "file", 0, 0
+        return (
+            (
+                "file"
+                if isinstance(
+                    exc, (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError)
+                )
+                else "os_unknown"
+            ),
+            0,
+            0,
+        )
     if isinstance(exc, ValueError):
         return "validation", 0, 0
     return "unknown", 0, 0
@@ -190,10 +205,11 @@ class Incident:
     code: int = 0
     raw_exit: int = 0
     skipped: int = 0
-    schema: int = 1
+    schema: int = 2
     phase: str = "off"
     evidence: tuple[Evidence, ...] = ()
     route: RouteFacts | None = None
+    detail: Detail | None = Detail()
 
     def __post_init__(self) -> None:
         numbers = (
@@ -208,7 +224,16 @@ class Incident:
         env = self.environment
         if (
             not all(type(v) is int for v in numbers)
-            or self.schema != 1
+            or self.schema not in (1, 2)
+            or (self.schema == 1 and self.detail is not None)
+            or (self.schema == 2 and not isinstance(self.detail, Detail))
+            or (
+                self.detail is not None
+                and any(
+                    ms is not None and ms > self.elapsed
+                    for ms in (self.detail.first_error_ms, self.detail.ready_ms)
+                )
+            )
             or not ID.fullmatch(self.operation)
             or not ID.fullmatch(self.session)
             or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", self.version)
@@ -264,18 +289,30 @@ class Incident:
 
     def encode(self) -> bytes:
         """Encode only validated fields."""
-        return json.dumps(asdict(self), separators=(",", ":")).encode("ascii")
+        data = asdict(self)
+        if self.schema == 1:
+            del data["detail"]
+        raw = json.dumps(data, separators=(",", ":")).encode("ascii")
+        if len(raw) > (8192 if self.schema == 1 else 16384):
+            raise ValueError
+        return raw
 
     @classmethod
     def read(cls, path: Path) -> "Incident":
         """Reject corrupt or extended files and mark interrupted operations."""
         with path.open("rb") as source:
-            data = source.read(8193)
-        if len(data) > 8192:
+            data = source.read(16385)
+        if len(data) > 16384:
             raise ValueError
         obj = json.loads(data)
-        if not isinstance(obj, dict) or obj.get("schema") != 1:
+        if not isinstance(obj, dict) or obj.get("schema") not in (1, 2):
             raise ValueError
+        if obj["schema"] == 1:
+            if len(data) > 8192 or "detail" in obj:
+                raise ValueError
+            obj["detail"] = None
+        else:
+            obj["detail"] = Detail.decode(obj.get("detail"))
         obj["environment"] = Environment(**obj["environment"])
         if obj.get("route") is not None:
             obj["route"] = RouteFacts(**obj["route"])
@@ -319,6 +356,23 @@ class Incident:
 
     def advice(self) -> str:
         """Explain the available evidence without attributing a failure to an unobserved cause."""
+        if self.detail:
+            if self.detail.cleanup:
+                return REASONS[self.detail.cleanup.reason]
+            if self.detail.first and self.detail.first.reason not in (
+                "os_unknown",
+                "process_exit",
+                "unknown",
+                "validation",
+                "file_error",
+                "network_error",
+                "timeout",
+                "http_error",
+                "dns_failed",
+            ):
+                return REASONS[self.detail.first.reason]
+            if self.detail.stop_origin == "owner_stop" and not self.detail.first:
+                return REASONS["owner_stop"]
         if self.route and self.result in ("failed", "partial", "skipped"):
             if self.result == "skipped":
                 return "Измерений нет. Проверьте параметры и условия выбранного теста."
@@ -378,6 +432,7 @@ class Incident:
             f"{mode} · Попытка {self.operation[:8].upper()}",
             f"{RESULTS[self.result]} · {LABELS[Stage(self.route.failure) if self.route and self.route.failure else self.stage]}",
         ]
+        lines.extend(self.detail.lines() if self.detail else ["Сборка неизвестна"])
         if self.route:
             lines.extend(f"{key} · {value}" for key, value in self.route.fields().items())
         if self.domain != "none":
@@ -467,11 +522,24 @@ def record(
         if full:
             steps = steps[:1] + steps[2:]
         entry = replace(
-            entry, steps=(*steps, (int(stage), ms)), elapsed=ms, skipped=entry.skipped + int(full)
+            entry,
+            steps=(*steps, (int(stage), ms)),
+            elapsed=ms,
+            skipped=entry.skipped + int(full),
+            detail=replace(entry.detail, substage="") if entry.detail else None,
         )
         emit(entry)
 
-    with observe(advance):
+    def transfer(step: str, result: Finding | None) -> None:
+        nonlocal entry
+        if d := entry.detail:
+            outcomes = (*d.sources, result) if result and len(d.sources) < 8 else d.sources
+            entry = replace(
+                entry, detail=replace(d, substage=step, sources=outcomes), elapsed=elapsed()
+            )
+            emit(entry)
+
+    with observe(advance), transfers(transfer):
         try:
             yield entry.operation
         except Exception as exc:
@@ -481,9 +549,26 @@ def record(
                 and (domain == "win32" or (domain == "exit" and entry.stage != Stage.VERIFY))
             )
             result = "cancelled" if cancelled else "failed"
+            ms = elapsed()
+            previous = entry.detail or Detail()
+            step = previous.substage or {
+                Stage.READ: "read",
+                Stage.HASH: "digest",
+                Stage.DOWNLOAD: "connect",
+                Stage.STAGE_FILES: "write",
+                Stage.ACTIVATE: "replace",
+                Stage.LAUNCH: "start",
+            }.get(entry.stage, "")
+            detail = replace(previous, substage=step).failed(classify(exc, step, domain), ms)
             emit(
                 replace(
-                    entry, result=result, domain=domain, code=code, raw_exit=raw, elapsed=elapsed()
+                    entry,
+                    result=result,
+                    domain=domain,
+                    code=code,
+                    raw_exit=raw,
+                    elapsed=ms,
+                    detail=detail,
                 )
             )
             raise

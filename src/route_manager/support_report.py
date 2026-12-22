@@ -57,6 +57,9 @@ def compare(previous: Incident, current: Incident) -> str:
         env = item.environment
         values = {
             "FLURUX": item.version,
+            "Сборка": item.detail.build_id
+            if item.detail and item.detail.build_id
+            else "неизвестна",
             "Интерфейс": "простой" if item.simple else "полный",
             "Windows": str(env.build) + (f".{env.revision}" if env.revision >= 0 else ""),
             "Процесс": f"{env.bits} бит",
@@ -122,6 +125,7 @@ def prepare(item: Incident, sections: frozenset[str]) -> dict[str, bytes]:
         f"Время от начала · {item.elapsed} мс",
         status,
     ]
+    summary.extend(item.detail.lines() if item.detail else ["Сборка неизвестна"])
     if item.domain != "none":
         summary.append(ERRORS[item.domain] + (f" · {item.code}" if item.code else ""))
     if item.raw_exit:

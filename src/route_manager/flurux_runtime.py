@@ -10,6 +10,7 @@ from secrets import randbelow
 from time import monotonic
 from urllib.parse import urlsplit
 
+from route_manager import route_trace
 from route_manager.benchmark import Benchmark
 from route_manager.config import Settings, ZapretConfig
 from route_manager.diagnostics import PAGE_TIMEOUT, HttpTrace, cancelled, http_sample, site_types
@@ -92,7 +93,13 @@ def _probe(url: str, address: str, family: str, stop: threading.Event, timeout: 
     return Reply(code, ms, detail, observation, stage)
 
 
-class YouTubeUnavailable(OSError):
+class HttpsUnavailable(OSError):
+    """The measured sites did not return a successful HTTPS response."""
+
+    incident_reason = "https_no_success"
+
+
+class YouTubeUnavailable(HttpsUnavailable):
     """All initial YouTube-only candidates failed at transport level."""
 
 
@@ -210,6 +217,7 @@ class Sites:
 
 def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Sites:
     """Resolve once per comparison, isolating DNS and exclusion errors by site."""
+    route_trace.mark("resolve")
     p = cfg.adaptive
     if p is None:
         raise ValueError("Не задан профиль Zapret-FLURUX.")
@@ -257,6 +265,7 @@ def resolve_sites(cfg: ZapretConfig, stop: threading.Event, log: Report) -> Site
 def _round(
     sites: Sites, stop: threading.Event, recorder: Recorder | None, phase: str, method: str
 ) -> dict[str, Reply]:
+    route_trace.mark("https")
     if recorder is None:
         return sites.measure(stop)
     # Capture actual requests only. Previous DNS exclusions and HTTP 429 are not new probes.
@@ -526,7 +535,9 @@ def choose(
         raise YouTubeUnavailable(
             "YouTube не ответил ни с одним методом. Локальный подбор остановлен."
         )
-    raise OSError("Нет устойчивых ответов HTTPS 2xx. Проверьте сайт или выберите метод вручную.")
+    raise HttpsUnavailable(
+        "Нет устойчивых ответов HTTPS 2xx. Проверьте сайт или выберите метод вручную."
+    )
 
 
 def _can_compare(current: Sites, answers: dict[str, Reply], repeated: set[str]) -> bool:
@@ -719,7 +730,7 @@ def _verify_saved(
         ):
             if attempt.history:
                 attempt.history = replace(attempt.history, check="offline")
-            raise OSError(
+            raise HttpsUnavailable(
                 "Сайты не ответили, и Windows не подтверждает выход в интернет. "
                 "Метод сохранён. Проверьте сеть и повторите подключение."
             )
@@ -784,7 +795,9 @@ def run_adaptive(
             saved_key, saved, attempt.history = _lookup_history(cfg, sites, memory)
             log(attempt.history.summary())
             if not sites.addresses:
-                raise OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
+                error = OSError("Нет разрешённых адресов для проверки. Проверьте DNS и исключения.")
+                route_trace.failure(error, "no_eligible_address")
+                raise error
         while not stop.is_set():
             trial = None
             key = (
@@ -918,7 +931,7 @@ def run_adaptive(
                         rollback = True
                         continue
                     if method == "auto" and confirmed.isdisjoint(passed):
-                        raise OSError(
+                        raise HttpsUnavailable(
                             "После запуска ни один из подтверждённых сайтов не ответил. Повторите подбор."
                         )
                     if method not in ("auto", selected) and not confirmed <= passed:

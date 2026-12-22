@@ -7,11 +7,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
+from itertools import count
 from typing import TYPE_CHECKING, Any
 
 from route_manager import VERSION
 from route_manager.component_incident import MAX_STEPS, Environment, Incident, _error
 from route_manager.component_status import Stage
+from route_manager.operation_detail import Detail, Finding, classify, transfers
 from route_manager.route_facts import FAMILY, TRANSPORT, RouteFacts
 
 if TYPE_CHECKING:
@@ -19,6 +21,24 @@ if TYPE_CHECKING:
     from route_manager.incident_history import IncidentHistory
 
 _active: ContextVar["Attempt | None"] = ContextVar("route_attempt", default=None)
+_sequence = count(1)
+_signal_lock = threading.Lock()
+
+
+class StopSignal(threading.Event):
+    """Stamp an idempotent request before waking a worker or a dependent browser."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sequence = 0
+        self.operation = uuid.uuid4().hex[:16]
+
+    def set(self) -> None:
+        """Keep the first signal even if the user repeats the command."""
+        with _signal_lock:
+            if not self.sequence:
+                self.sequence = next(_sequence)
+            super().set()
 
 
 def profile_action(profile: Mapping[str, object]) -> str:
@@ -48,6 +68,8 @@ class Attempt:
         transport: str = "none",
         family: str = "none",
         timeout: int = 0,
+        operation: str = "",
+        owner: str = "",
     ) -> None:
         self.history = history
         self.start = time.monotonic_ns()
@@ -63,7 +85,7 @@ class Attempt:
                 timeout=timeout,
             )
             self.item = Incident(
-                uuid.uuid4().hex[:16],
+                operation or uuid.uuid4().hex[:16],
                 history.session,
                 VERSION,
                 action,
@@ -72,12 +94,20 @@ class Attempt:
                 Environment.current(),
                 ((40, 0),),
                 route=info,
+                detail=Detail(owner_operation_id=owner),
             )
             history.publish(self.item)
         except (OSError, ValueError, RuntimeError, OverflowError):
             self.item = None
 
-    def update(self, stage: Stage | None = None, *, result: str = "running", **facts: Any) -> None:
+    def update(
+        self,
+        stage: Stage | None = None,
+        *,
+        result: str = "running",
+        detail: Detail | None = None,
+        **facts: Any,
+    ) -> None:
         """Publish bounded relative timing and categorical facts only."""
         item = self.item
         if item is None or self.history is None or not item.route or item.result != "running":
@@ -89,21 +119,57 @@ class Attempt:
             )
             steps = item.steps
             skipped = item.skipped
+            detail = detail or item.detail
+            if detail and info.ready and detail.ready_ms is None:
+                detail = replace(detail, ready_ms=elapsed)
             if stage is not None and stage != item.stage:
                 if len(steps) >= MAX_STEPS:
                     steps = steps[:1] + steps[2:]
                     skipped += 1
                 steps = (*steps, (int(stage), elapsed))
-            elif info == item.route and result == item.result:
+            elif info == item.route and result == item.result and detail == item.detail:
                 return
             self.item = replace(
-                item, steps=steps, elapsed=elapsed, route=info, result=result, skipped=skipped
+                item,
+                steps=steps,
+                elapsed=elapsed,
+                route=info,
+                result=result,
+                skipped=skipped,
+                detail=detail,
             )
             self.history.publish(self.item)
         except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
             self.item = None
 
-    def fail(self, error: BaseException) -> None:
+    def mark(self, name: str) -> None:
+        """Publish the next operation before it starts."""
+        if self.item and (d := self.item.detail) and not d.first:
+            self.update(detail=replace(d, substage=name))
+
+    def _transfer(self, step: str, result: Finding | None) -> None:
+        if self.item and (d := self.item.detail) and not d.first:
+            sources = (*d.sources, result) if result and len(d.sources) < 8 else d.sources
+            self.update(detail=replace(d, substage=step, sources=sources))
+
+    def stopping(self, origin: str, sequence: int) -> None:
+        """Record which request won the race with owner loss."""
+        if self.item and (d := self.item.detail) and not d.stop_origin:
+            self.update(detail=replace(d, stop_origin=origin, stop_seq=sequence))
+
+    def cleanup_error(self, error: BaseException | None = None) -> None:
+        """Keep browser teardown independent from the first exception."""
+        if self.item and (d := self.item.detail) and not d.cleanup:
+            problem = (
+                classify(error, "release", _error(error)[0], "release_unconfirmed")
+                if error
+                else Finding("release_unconfirmed")
+            )
+            self.update(Stage.CLEANUP, detail=replace(d, cleanup=problem), cleanup="pending")
+            if self.outcome != "failed":
+                self.outcome = "partial"
+
+    def fail(self, error: BaseException, reason: str = "") -> None:
         """Retain the first failure even when a later cleanup step also fails."""
         if self.item is None or not self.item.route or self.item.route.failure:
             return
@@ -112,13 +178,25 @@ class Attempt:
             if not self.item:
                 return
         domain, code, raw = _error(error)
+        if self.item.action in ("flurux", "zapret") and domain == "win32" and code == 1275:
+            # ERROR_DRIVER_BLOCKED is specific. Never infer this from an exit code or timeout.
+            self.mark("driver")
+            if not self.item:
+                return
+            reason = "driver_load_failed"
+        detail = self.item.detail
+        if detail:
+            finding = classify(error, detail.substage, domain, reason)
+            detail = detail.failed(
+                finding, min(0xFFFFFFFF, (time.monotonic_ns() - self.start) // 1_000_000)
+            )
         self.outcome = (
             "cancelled"
             if isinstance(error, InterruptedError) or (domain == "win32" and code == 1223)
             else "failed"
         )
         self.item = replace(self.item, domain=domain, code=code, raw_exit=raw)
-        self.update(failure=int(self.item.stage))
+        self.update(failure=int(self.item.stage), detail=detail)
 
     def service(self, name: str, status: str) -> None:
         """Reduce built-in service checks to typed results without retaining the label."""
@@ -173,6 +251,8 @@ class Attempt:
         if not item or not item.route or item.result != "running":
             return
         route = item.route
+        if requested and item.detail and not item.detail.stop_origin:
+            self.stopping("user_stop", next(_sequence))
         result = self.outcome or ("cancelled" if requested and not route.ready else "success")
         if result in ("failed", "partial") and not route.failure:
             self.update(failure=int(item.stage))
@@ -191,12 +271,15 @@ class Attempt:
         token = _active.set(self)
         try:
             self.update(Stage.START_ROUTE)
-            yield
+            with transfers(self._transfer):
+                yield
         except Exception as exc:
             self.fail(exc)
             raise
         finally:
             _active.reset(token)
+            if isinstance(stop, StopSignal) and stop.sequence:
+                self.stopping("user_stop", stop.sequence)
             self.finish(stop is not None and stop.is_set())
 
 
@@ -206,10 +289,16 @@ def step(stage: Stage, **facts: Any) -> None:
         attempt.update(stage, **facts)
 
 
-def failure(error: BaseException) -> None:
+def mark(name: str) -> None:
+    """Describe the current substage only inside a traced worker."""
+    if attempt := _active.get():
+        attempt.mark(name)
+
+
+def failure(error: BaseException, reason: str = "") -> None:
     """Retain a failure before cleanup can replace the exception."""
     if attempt := _active.get():
-        attempt.fail(error)
+        attempt.fail(error, reason)
 
 
 def checked(status: int | None) -> None:
@@ -231,4 +320,10 @@ def process_exit(code: int) -> None:
             attempt.item, domain="exit", code=code & 0xFFFFFFFF, raw_exit=code & 0xFFFFFFFF
         )
         attempt.outcome = "failed"
-        attempt.update(failure=int(attempt.item.stage))
+        detail = attempt.item.detail
+        if detail:
+            detail = detail.failed(
+                Finding("process_exit", "process_exit", code & 0xFFFFFFFF),
+                min(0xFFFFFFFF, (time.monotonic_ns() - attempt.start) // 1_000_000),
+            )
+        attempt.update(failure=int(attempt.item.stage), detail=detail)

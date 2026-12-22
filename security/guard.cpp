@@ -166,7 +166,7 @@ void fake_repeats(wstring& line, const wstring& count){
 }
 int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const RouteLists& lists,
            const wstring& tcp,const wstring& udp,const wstring& family,const wstring& ipset=L"package",const wstring& repeats=L"",
-           volatile LONG* metrics=nullptr){
+           volatile LONG* metrics=nullptr,bool* exited=nullptr){
     const auto start=GetTickCount64();
     const bool tasks=strategy.rfind(L"tasks-",0)==0;
     const bool official=strategy.rfind(L"fs-",0)==0;
@@ -255,7 +255,12 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
         if(metrics && wait==WAIT_OBJECT_0+1)
             sample_engine(process.h,start,metrics+sizeof(EngineSample)/sizeof(LONG));
     }
-    if(wait==WAIT_OBJECT_0+2){DWORD rc=0;GetExitCodeProcess(process.h,&rc);return rc?rc:1;}
+    if(wait==WAIT_OBJECT_0+2){
+        DWORD rc=0;
+        if(!GetExitCodeProcess(process.h,&rc))throw GetLastError();
+        if(exited){*exited=true;return static_cast<int>(rc);}
+        return rc?rc:1;
+    }
     require(wait==WAIT_OBJECT_0 || wait==WAIT_OBJECT_0+1);return 0;
 }
 #include "benchmark.h"

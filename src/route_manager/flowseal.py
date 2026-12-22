@@ -17,6 +17,8 @@ from typing import IO, BinaryIO, cast
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+from route_manager.operation_detail import Transfer, source_attempt
+
 REPO = "https://github.com/Flowseal/zapret-discord-youtube"
 API = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/"
 BASELINE = "2.0.0"
@@ -240,7 +242,9 @@ def download(
     folder: Path, item: Release, stop: threading.Event, progress: Callable[[str], None]
 ) -> Path:
     """Download and verify before atomically publishing a cache entry."""
+    Transfer("write").report()
     folder.mkdir(exist_ok=True, parents=True)
+    Transfer("read").report()
     dest = folder / asset_name(item.tag)
     if dest.is_file() and dest.stat().st_size == item.size:
         with dest.open("rb") as handle:
@@ -248,7 +252,11 @@ def download(
                 return dest
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as out:
+        Transfer("write").report()
+        with (
+            tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as out,
+            source_attempt() as transfer,
+        ):
             temporary = Path(out.name)
             digest = hashlib.sha256()
             count = 0
@@ -256,19 +264,29 @@ def download(
                 while True:
                     if stop.is_set():
                         raise InterruptedError("Загрузка отменена.")
+                    transfer.step = "receive"
                     chunk = stream.read(128 * 1024)
                     if not chunk:
                         break
+                    transfer.step = "size"
                     count += len(chunk)
                     if count > item.size:
                         raise ValueError("Превышен размер архива.")
+                    transfer.step = "write"
                     out.write(chunk)
                     digest.update(chunk)
                     progress(f"Flowseal {item.tag} · загрузка {count * 100 // item.size}%")
-            if count != item.size or digest.hexdigest() != item.digest:
+            transfer.step = "write"
+            out.flush()
+            transfer.step = "size"
+            if count != item.size:
+                raise ValueError("Размер ZIP не совпал. Повторите загрузку.")
+            transfer.step = "digest"
+            if digest.hexdigest() != item.digest:
                 raise ValueError("Контрольная сумма ZIP не совпала. Повторите загрузку.")
         if stop.is_set():
             raise InterruptedError("Загрузка отменена.")
+        Transfer("replace").report()
         os.replace(temporary, dest)
         return dest
     finally:
