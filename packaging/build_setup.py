@@ -265,18 +265,35 @@ def compile_gui(
 
 
 def _test_dialog(temp: Path, pair: Path, installer: Path, app: Path, desktop: Path) -> None:
-    """Check the desktop-only consent protocol and run the installer dialog tests."""
+    """Check rollback diagnostics, the consent protocol and the installer dialog."""
+    compiler = [
+        "cl.exe",
+        "/nologo",
+        "/utf-8",
+        "/std:c++17",
+        "/EHsc",
+        "/W4",
+        "/DUNICODE",
+        "/D_UNICODE",
+    ]
+    trace = temp / "test-diagnostic-trace.exe"
+    subprocess.run(
+        [
+            *compiler,
+            str(ROOT / "tests/native/diagnostic_trace.cpp"),
+            "/Fe" + str(trace),
+            "msi.lib",
+            "advapi32.lib",
+            "user32.lib",
+        ],
+        cwd=temp,
+        check=True,
+    )
+    subprocess.run([trace], cwd=temp, check=True, timeout=15)
     consent = temp / "test-session-consent.exe"
     subprocess.run(
         [
-            "cl.exe",
-            "/nologo",
-            "/utf-8",
-            "/std:c++17",
-            "/EHsc",
-            "/W4",
-            "/DUNICODE",
-            "/D_UNICODE",
+            *compiler,
             str(ROOT / "tests/native/session_consent.cpp"),
             "/Fe" + str(consent),
             "advapi32.lib",
@@ -297,14 +314,7 @@ def _test_dialog(temp: Path, pair: Path, installer: Path, app: Path, desktop: Pa
     exe = temp / "test-setup-dialog.exe"
     subprocess.run(
         [
-            "cl.exe",
-            "/nologo",
-            "/utf-8",
-            "/std:c++17",
-            "/EHsc",
-            "/W4",
-            "/DUNICODE",
-            "/D_UNICODE",
+            *compiler,
             "/FI" + str(pair),
             str(ROOT / "tests/native/setup_dialog.cpp"),
             "/Fe" + str(exe),

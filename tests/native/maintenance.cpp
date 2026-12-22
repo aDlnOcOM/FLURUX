@@ -17,13 +17,16 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path msi = fs::canonical(argv[3]);
     const fs::path app = argv[4], system = argv[5];
     const std::wstring code = argv[6];
-    if (code.size() != 38 || !_wcsicmp(code.c_str(), L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}"))
+    if (code.size() != 38 || !_wcsicmp(code.c_str(), L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}") ||
+        !_wcsicmp(code.c_str(), L"{531D4819-7A03-54ED-9C76-2253D58E3D35}"))
         return 2;
     for (const auto& dir : {msi, app, system}) {
         auto rel = fs::weakly_canonical(dir).lexically_relative(root);
-        if (rel.empty() || *rel.begin() == L"..") return 3;
+        if (rel.empty() || rel == L"." || *rel.begin() == L"..") return 3;
     }
     if (root.filename().native().find(L"life-") != 0) return 4;
+    const auto link = app.filename() == L"FLURUX Dev" ? L"FLURUX Dev.lnk" : L"FLURUX.lnk";
+    const auto menu = root / L"menu" / link, desktop = root / L"desktop" / link;
     const auto module = LoadLibraryExW(argv[7], nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!module) return 5;
     MsiSetInternalUI(INSTALLUILEVEL_NONE, nullptr);
@@ -33,7 +36,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     auto present = [&]() {
         return inventory::inspect(module, app, system, true).different ||
-            fs::exists(root / L"menu/FLURUX.lnk") || fs::exists(root / L"desktop/FLURUX.lnk");
+            fs::exists(menu) || fs::exists(desktop);
     };
     auto verify = [&]() {
         const auto result = inventory::inspect(module, app, system);
@@ -42,8 +45,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto rc = MsiQueryFeatureStateExW(code.c_str(), nullptr, MSIINSTALLCONTEXT_USERUNMANAGED,
                                                  L"Application", &state);
         return op != L"rollback" && !result.different && rc == ERROR_SUCCESS &&
-            state == INSTALLSTATE_LOCAL && fs::exists(root / L"menu/FLURUX.lnk") &&
-            fs::exists(root / L"desktop/FLURUX.lnk");
+            state == INSTALLSTATE_LOCAL && fs::exists(menu) && fs::exists(desktop);
     };
     if (registered() != (std::wstring(argv[8]) == L"registered")) return 6;
     maintenance::Request request{code.c_str(), msi, app, registered(), op == L"remove", true};
@@ -58,5 +60,5 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("Post-rollback registration check %u\n",restored);
     std::printf("MSI returned %u, registered %d\n", rc, int(registered()));
     FreeLibrary(module);
-    return static_cast<int>(rc);
+    return static_cast<int>(restored == ERROR_SUCCESS ? rc : restored);
 }
