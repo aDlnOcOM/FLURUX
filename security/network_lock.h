@@ -71,7 +71,9 @@ void network_lock(Signals& signals,const wstring& ip,const wstring& port,const w
     require(ipv4 || InetPtonW(AF_INET6,ip.c_str(),v6.byteArray16)==1);
     auto expected=installed().parent_path()/L"engines"/L"sing-box"/L"sing-box.exe";
     auto preview=installed().parent_path()/L"engines"/L"sing-box-preview"/L"sing-box.exe";
-    auto path=fs::path(exe);require(path==expected || path==preview);
+    auto bundled=installed()/L"engines"/L"sing-box"/L"sing-box.exe";
+    auto masque=installed()/L"engines"/L"sing-box-preview"/L"sing-box.exe";
+    auto path=fs::path(exe);require(path==expected || path==preview || path==bundled || path==masque);
     secure(path.parent_path().parent_path());secure(path.parent_path());secure(path);
     FWP_BYTE_BLOB* id=nullptr;checked(FwpmGetAppIdFromFileName0(path.c_str(),&id));
     PolicyMutex lock;Engine persistent(false);Engine session(true);

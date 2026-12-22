@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
-from route_manager import FOLDER, flowseal, flowseal_install, flurux_policy, game_chat
+from route_manager import FOLDER, flowseal, flowseal_install, flurux_policy, game_chat, offline
 from route_manager.noise import Noise, https_path, stored
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
@@ -197,6 +197,7 @@ def load_settings(path: Path) -> Settings:
     """Read saved strings and fill missing fields from defaults."""
     if not path.exists():
         return Settings(
+            auto_flow="off" if offline.enabled() else "on",
             flow_profile="general",
             domains="\n".join(BASE_DOMAINS),
             exclude_domains="\n".join(BASE_EXCLUDED_DOMAINS),
@@ -522,7 +523,7 @@ def prepare_zapret(settings: Settings, bridge_domains: tuple[str, ...] = ()) -> 
             parse_ips(settings.exclude_ips),
             repeats=settings.noise().repeats,
         )
-    package = security / "flowseal"
+    package = flowseal_install.active(security)
     modern = package.is_dir()
     exe = package / "bin" / "winws2.exe" if modern else security / "engine" / "winws2.exe"
     if not exe.is_file() or (settings.flow_profile and not modern):

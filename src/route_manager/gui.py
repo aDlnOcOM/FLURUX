@@ -11,7 +11,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import FOLDER, flowseal, readiness, startup
+from route_manager import FOLDER, flowseal, offline, readiness, startup
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
@@ -1089,7 +1089,13 @@ class App:
             return False
         if not messagebox.askokcancel(
             "Восстановление Tor" if repair else "Первое подключение через Tor",
-            "Проверить и выбрать комплект FLURUX? При необходимости приложение скачает 23 МБ. "
+            (
+                "Проверить и восстановить Tor из локального комплекта?"
+                if repair
+                else "Распаковать Tor из локального комплекта и подключиться?"
+            )
+            if offline.enabled()
+            else "Проверить и выбрать комплект FLURUX? При необходимости приложение скачает 23 МБ. "
             "Прежняя папка останется в резервной копии. Файлы из выбранной вручную папки не изменятся."
             if repair
             else "Скачать Tor (23 МБ) с сайта Tor Project и подключиться? FLURUX проверит файл и сохранит его для следующих запусков.",
@@ -1101,7 +1107,9 @@ class App:
         if repair:
             self.settings_feedback.set("Проверяем файлы Tor…")
         self.download_stop.clear()
-        self.status["tor"].configure(text="Загрузка Tor…")
+        self.status["tor"].configure(
+            text="Распаковка Tor…" if offline.enabled() else "Загрузка Tor…"
+        )
         self._refresh_controls()
         attempt = Attempt(self.incidents, "tor", "download", simple=self.dumb_mode.get())
 
@@ -1112,7 +1120,11 @@ class App:
                         self.data,
                         self.download_stop,
                         lambda n: self.events.put(
-                            Update("tor", "progress", f"Загрузка Tor · {n}%")
+                            Update(
+                                "tor",
+                                "progress",
+                                "Проверка Tor…" if offline.enabled() else f"Загрузка Tor · {n}%",
+                            )
                         ),
                     )
                     attempt.update(Stage.READY, ready=True)

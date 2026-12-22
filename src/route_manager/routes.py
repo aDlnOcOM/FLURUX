@@ -16,7 +16,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic
 
-from route_manager import FOLDER
+from route_manager import FOLDER, offline
 from route_manager.dns_catalog import Resolver
 from route_manager.dns_session import (
     adapter_session,
@@ -62,7 +62,7 @@ SSH_FLAGS = [
 ]
 
 
-def binary(name: str, supplied: str = "", checksum: str = "") -> str:
+def binary(name: str, supplied: str = "", checksum: str = "", *, masque: bool = False) -> str:
     """Locate an explicitly selected or installed Windows engine."""
     if supplied:
         path = Path(supplied).expanduser()
@@ -82,7 +82,15 @@ def binary(name: str, supplied: str = "", checksum: str = "") -> str:
     if name in extra and extra[name].is_file():
         verify_external(extra[name], name, checksum)
         return str(extra[name])
+    if name == "sing-box" and masque:
+        for location in (program / FOLDER, program / FOLDER / "Security"):
+            preview = location / "engines" / "sing-box-preview" / "sing-box.exe"
+            if preview.is_file():
+                verify_external(preview, name, checksum)
+                return str(preview)
     candidate = program / FOLDER / "engines" / name / (name + ".exe")
+    if name in ("sing-box", "xray") and not candidate.exists():
+        candidate = program / FOLDER / "Security" / "engines" / name / (name + ".exe")
     if candidate.is_file():
         verify_external(candidate, name, checksum)
         return str(candidate)
@@ -401,11 +409,17 @@ def setup(p: Obj, folder: Path, cache: Path, *, dns_challenge: str = "") -> tupl
     check_proxy_credentials(p)
     kind = p["kind"]
     engine = engine_name(kind)
-    exe = (
-        sys.executable
-        if engine == "python"
-        else binary(engine, p["engine_path"], p.get("engine_sha256", ""))
-    )
+    supplied = p["engine_path"]
+    if engine == "tor" and not supplied and offline.enabled():
+        from route_manager.tor_bundle import install_bundle
+
+        supplied = str(install_bundle(cache, threading.Event(), lambda _: None))
+    if engine == "python":
+        exe = sys.executable
+    elif kind == "masque_ip":
+        exe = binary(engine, supplied, p.get("engine_sha256", ""), masque=True)
+    else:
+        exe = binary(engine, supplied, p.get("engine_sha256", ""))
     if p["system_tun"] or kind == "awg" or dns_challenge:
         protected_path(Path(sys.executable))
         protected_path(Path(__file__).resolve())

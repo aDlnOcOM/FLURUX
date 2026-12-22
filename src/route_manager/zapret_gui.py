@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from route_manager import flowseal as feed
 from route_manager import flowseal_install as packages
-from route_manager import flurux_policy, game_chat
+from route_manager import flurux_policy, game_chat, offline
 from route_manager import zapret_bundle as bundle
 from route_manager.accessibility import named
 from route_manager.component_incident import record
@@ -63,7 +63,7 @@ class ZapretPanel(ttk.Frame):
         self.update_stop = threading.Event()
         self.checking = False
         self.clock: str | None = None
-        self.installed = packages.installed_version(packages.folder())
+        self.installed = packages.installed_version(packages.active(packages.folder().parent))
         self.available = feed.cached(self.cache)
         self.installed_folder = bool(self.installed)
         self.present = False
@@ -421,13 +421,17 @@ class ZapretPanel(ttk.Frame):
         return self.profile_labels.get(self.profile.get(), "")
 
     def _versions(self, selected: str) -> None:
-        self.installed = packages.installed_version(packages.folder())
+        self.installed = packages.installed_version(packages.active(packages.folder().parent))
         self.installed_folder = packages.folder().is_dir()
         previous = packages.installed_version(packages.folder().with_name("flowseal.backup"))
         self.has_backup = bool(
             self.installed and previous and feed.version(previous) < feed.version(self.installed)
         )
-        ids = packages.profile_names(packages.folder()) if self.installed else feed.STANDARD
+        ids = (
+            packages.profile_names(packages.active(packages.folder().parent))
+            if self.installed
+            else feed.STANDARD
+        )
         self.profile_labels = {feed.label(i): i for i in ids}
         self.profile_labels["Свой профиль FLURUX"] = ""
         self.profile_labels[TASK_LABEL] = TASK_MODE
@@ -459,7 +463,11 @@ class ZapretPanel(ttk.Frame):
                 else "ZIP доступен для восстановления"
             )
         else:
-            self.update_note.set("Источник · Flowseal на GitHub")
+            self.update_note.set(
+                "Локальная база 2.0.0 · Full-STANDALONE"
+                if offline.enabled()
+                else "Источник · Flowseal на GitHub"
+            )
         self._sync_present()
 
     def _sync_present(self) -> None:
@@ -814,6 +822,7 @@ class ZapretPanel(ttk.Frame):
             self.app.events.put(Update("zapret", "component-progress", message))
 
         simple = self.app.dumb_mode.get()
+        prefer_local = offline.enabled() and not self.auto.get()
         history = self.app.incidents
 
         def worker() -> None:
@@ -821,14 +830,20 @@ class ZapretPanel(ttk.Frame):
             try:
                 with record(action, simple, history.session, VERSION, history.publish) as operation:
                     if source is None and action in ("install", "install-chat"):
-                        mark(Stage.DOWNLOAD)
+                        mark(Stage.HASH if offline.enabled() else Stage.DOWNLOAD)
                     if action == "install-chat":
-                        pinned = source or feed.download(
-                            self.cache, feed.PINNED, self.cancel, progress
+                        pinned = (
+                            source
+                            or feed.bundled()
+                            or feed.download(self.cache, feed.PINNED, self.cancel, progress)
                         )
                         bundle.install(pinned, self.cancel, progress, pinned_chat=True)
                     elif action == "install":
-                        local = source or feed.cached(self.cache)
+                        local = (
+                            source
+                            or (feed.bundled() if prefer_local else feed.cached(self.cache))
+                            or feed.bundled()
+                        )
                         if (
                             not source
                             and local
@@ -836,6 +851,10 @@ class ZapretPanel(ttk.Frame):
                             and feed.version(local.stem.removeprefix("zapret-discord-youtube-"))
                             < feed.version(self.installed)
                         ):
+                            if offline.enabled():
+                                raise ValueError(
+                                    "Установлена более новая версия. Для восстановления выберите её ZIP в разделе Zapret."
+                                )
                             local = None
                         if local is None:
                             local = feed.download(self.cache, feed.release(), self.cancel, progress)
@@ -959,6 +978,10 @@ class ZapretPanel(ttk.Frame):
                 not locked
                 and not self.checking
                 and not active
-                and (self.installed_folder or button in (self.setup, self.offline))
+                and (
+                    self.installed_folder
+                    or button in (self.setup, self.offline)
+                    or (button is self.verify and self.installed)
+                )
             )
             button.configure(state="normal" if enabled else "disabled")

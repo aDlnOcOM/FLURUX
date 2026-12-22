@@ -13,14 +13,14 @@ from pathlib import Path
 
 from route_manager import flowseal as feed
 from route_manager.component_status import LABELS, Stage, decode_status, mark, rights_advice
-from route_manager.flowseal_install import folder, require_pinned_base
+from route_manager.flowseal_install import active, folder, require_pinned_base
 from route_manager.security import guard_path, installed_desktop, protected_path
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
 
 
 def engine_folder() -> Path:
     """Locate the installed Flowseal binaries."""
-    return folder() / "bin"
+    return active(folder().parent) / "bin"
 
 
 class VerificationError(ValueError):
@@ -34,7 +34,7 @@ class VerificationError(ValueError):
 def verify_installed(*, pinned: bool = False) -> None:
     """Verify the selected installed release without starting the network engine."""
     mark(Stage.VERIFY)
-    root = require_pinned_base(folder().parent) if pinned else folder()
+    root = require_pinned_base(folder().parent) if pinned else active(folder().parent)
     result = subprocess.run(
         [guard_path(), "verify-base200" if pinned else "verify-flow", root],
         timeout=30,

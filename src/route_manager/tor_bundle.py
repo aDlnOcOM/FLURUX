@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from route_manager import route_trace
+from route_manager import offline, route_trace
 from route_manager.operation_detail import source_attempt
 from route_manager.release_pins import TOR_FILES
 
@@ -83,7 +83,13 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
         scratch = Path(temp)
         archive = scratch / "bundle.tar.gz"
         last: Exception | None = None
-        for url in URLS:
+        local = offline.archive(offline.TOR, SIZE, SHA256)
+        if local:
+            if stop.is_set():
+                raise InterruptedError("Установка отменена.")
+            archive = local
+            progress(100)
+        for url in () if local else URLS:
             route_trace.mark("source")
             if stop.is_set():
                 raise InterruptedError("Загрузка отменена.")
@@ -134,11 +140,12 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                 last = error
                 continue
         else:
-            if last:
-                route_trace.failure(last)
-            raise OSError(
-                "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
-            ) from last
+            if not local:
+                if last:
+                    route_trace.failure(last)
+                raise OSError(
+                    "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
+                ) from last
         route_trace.mark("unpack")
         stage = scratch / "unpacked"
         found = set()

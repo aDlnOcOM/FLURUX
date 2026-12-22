@@ -144,7 +144,9 @@ def catalogue(
         raise ValueError("Выберите маршрут для теста.")
     rows = [Case("Системное подключение")]
     if scope in ("flow", "all"):
-        profiles_fs = flowseal_install.profile_names(flowseal_install.folder())
+        profiles_fs = flowseal_install.profile_names(
+            flowseal_install.active(flowseal_install.folder().parent)
+        )
         for profile_id in profiles_fs or (flowseal.STANDARD if scope == "flow" else []):
             rows.append(
                 Case(

@@ -22,6 +22,7 @@
 #include <iostream>
 #include "hashes.h"
 #include "engine_metrics.h"
+#include "driver_check.h"
 
 namespace fs=std::filesystem;
 using std::wstring;
@@ -85,6 +86,29 @@ std::string sha(const fs::path& path){
     std::string result;for(auto c:digest){const char* hex="0123456789abcdef";result+=hex[c>>4];result+=hex[c&15];}
     return result;
 }
+// Read a fixed-size native header. Do not map executable code into the broker.
+void verify_windows_engine(const fs::path& dir){
+    for(const auto name : {L"winws2.exe",L"WinDivert.dll",L"cygwin1.dll",L"WinDivert64.sys"}){
+        const auto path=dir/name;
+        require(fs::is_regular_file(path),ERROR_FILE_NOT_FOUND);
+        const auto size=fs::file_size(path);
+        std::ifstream input(path,std::ios::binary);
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        require(input.read(reinterpret_cast<char*>(&dos),sizeof(dos)).good() &&
+                dos.e_magic==IMAGE_DOS_SIGNATURE && dos.e_lfanew>=static_cast<LONG>(sizeof(dos)) &&
+                static_cast<uint64_t>(dos.e_lfanew)+sizeof(nt)<=size,ERROR_BAD_EXE_FORMAT);
+        input.seekg(dos.e_lfanew);
+        require(input.read(reinterpret_cast<char*>(&nt),sizeof(nt)).good() && nt.Signature==IMAGE_NT_SIGNATURE &&
+                nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64 && nt.FileHeader.SizeOfOptionalHeader==sizeof(nt.OptionalHeader) &&
+                nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+                nt.FileHeader.NumberOfSections && nt.FileHeader.NumberOfSections<=96 &&
+                nt.OptionalHeader.SizeOfHeaders<=size &&
+                static_cast<uint64_t>(dos.e_lfanew)+sizeof(nt)+nt.FileHeader.NumberOfSections*sizeof(IMAGE_SECTION_HEADER)
+                    <=nt.OptionalHeader.SizeOfHeaders,ERROR_BAD_EXE_FORMAT);
+    }
+    require(trusted_driver(dir/L"WinDivert64.sys"),ERROR_INVALID_IMAGE_HASH);
+}
 void verify_engine(const fs::path& dir,bool check_acl){
     std::set<fs::path> expected{L"lua",L"files"};
     for(const auto& file:files){
@@ -98,6 +122,7 @@ void verify_engine(const fs::path& dir,bool check_acl){
         if(check_acl)secure(item.path());
     }
     require(expected.empty());
+    verify_windows_engine(dir);
 }
 bool domains_ok(const wstring& csv){
     if(csv.empty() || csv.size()>12000)return false;
@@ -185,9 +210,12 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
     if(!fs::exists(release) && fs::is_directory(previous)){
         verify_flow(previous,true); fs::rename(previous,release);
     }
+    const auto inbox=dir.parent_path()/L"flowseal-inbox";
+    if(release==dir.parent_path()/L"flowseal" && (pinned || !fs::exists(release)) && fs::is_directory(inbox))
+        release=inbox;
     bool modern=fs::is_directory(release);
     require((!official && !pinned) || modern,ERROR_FILE_NOT_FOUND);
-    if(pinned)verify_chat_base(release);
+    if(pinned || release==inbox)verify_chat_base(release);
     if(modern)verify_flow(release,true);
     else {recover_engine(dir.parent_path()); verify_engine(dir,true);}
     auto cwd=modern?release/L"bin":dir;

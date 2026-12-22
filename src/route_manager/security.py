@@ -16,6 +16,7 @@ from threading import Event
 from time import monotonic
 
 from route_manager import FOLDER, PRODUCT
+from route_manager.pe_image import check_x64
 from route_manager.private_files import adv, kernel, ptr
 from route_manager.release_pins import ENGINE_FILES, GUARD_HASH, TOR_FILES
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
@@ -150,6 +151,7 @@ def check_engine(path: Path, *, privileged: bool = False) -> None:
             protected_path(member)
         if member != path and digest(member) != checksum:
             raise ValueError("Хеш компонента движка отличается от проверенного релиза.")
+        check_x64(member)
     for member in path.parent.iterdir():
         if (
             member.suffix.lower() in (".dll", ".exe", ".asi", ".local")
@@ -165,6 +167,7 @@ def verify_external(path: Path, name: str, checksum: str = "") -> None:
     if name in ("sing-box", "xray"):
         check_engine(path)
         return
+    check_x64(path)
     expected = TOR_FILES.get(path.name.lower(), checksum)
     if expected:
         if not re.fullmatch(r"[a-fA-F0-9]{64}", expected) or digest(path) != expected.lower():

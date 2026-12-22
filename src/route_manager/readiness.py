@@ -365,7 +365,11 @@ def inspect_route(
                 checks.append(Check(name, "unknown", getattr(exc, "winerror", 0) or 0))
         pinned = settings.flow_profile in (flurux_policy.MODE, game_chat.MODE, TASK_MODE)
         try:
-            if pinned or settings.flow_profile or flowseal_install.folder().is_dir():
+            if (
+                pinned
+                or settings.flow_profile
+                or flowseal_install.active(flowseal_install.folder().parent).is_dir()
+            ):
                 check(
                     "base" if pinned else "flowseal",
                     lambda: zapret_bundle.verify_installed(pinned=pinned),
@@ -373,7 +377,7 @@ def inspect_route(
                 component = (
                     flowseal_install.chat_base(flowseal_install.folder().parent)
                     if pinned
-                    else flowseal_install.folder()
+                    else flowseal_install.active(flowseal_install.folder().parent)
                 )
                 version = flowseal_install.installed_version(component) or "версия неизвестна"
                 result = checks[-1]

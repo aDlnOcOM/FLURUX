@@ -163,10 +163,21 @@ def _open(url: str, *, machine: bool = False) -> BinaryIO:
     )
 
 
+def bundled() -> Path | None:
+    """Resolve the authenticated 2.0.0 archive without consulting an update service."""
+    from route_manager import offline
+
+    return offline.archive(asset_name(PINNED.tag), PINNED.size, PINNED.digest)
+
+
 def pinned_archive() -> bytes:
     """Fetch the built-in base in memory for an explicit administrator repair."""
-    with _open(PINNED.url, machine=True) as stream:
-        raw = stream.read(PINNED.size + 1)
+    local = bundled()
+    if local:
+        raw = local.read_bytes()
+    else:
+        with _open(PINNED.url, machine=True) as stream:
+            raw = stream.read(PINNED.size + 1)
     if len(raw) != PINNED.size or hashlib.sha256(raw).hexdigest() != PINNED.digest:
         raise ValueError("Архив базы 2.0.0 не прошёл проверку.")
     return raw

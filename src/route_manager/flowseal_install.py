@@ -50,10 +50,20 @@ def folder() -> Path:
     return program_files() / FOLDER / "Security" / "flowseal"
 
 
+def active(parent: Path) -> Path:
+    """Prefer an explicit update, otherwise use the read-only MSI release."""
+    installed = parent / "flowseal"
+    inbox = parent / "flowseal-inbox"
+    return inbox if not installed.exists() and inbox.is_dir() else installed
+
+
 def chat_base(parent: Path) -> Path:
     """Locate the dedicated base or reuse an exact installation of the same release."""
     pinned = parent / "flowseal-2.0.0"
-    return pinned if pinned.is_dir() else parent / "flowseal"
+    if pinned.is_dir():
+        return pinned
+    inbox = parent / "flowseal-inbox"
+    return inbox if inbox.is_dir() else parent / "flowseal"
 
 
 def chat_ready(root: Path) -> bool:
@@ -265,6 +275,7 @@ def _write_stage(stage: Path, members: dict[str, bytes]) -> None:
 
 
 def _verify_stage(stage: Path, *, pinned: bool) -> None:
+    # Guard checks the actual staged images and driver trust before activation.
     check = subprocess.run(
         [guard_path(), "verify-base200" if pinned else "verify-flow", stage],
         timeout=45,

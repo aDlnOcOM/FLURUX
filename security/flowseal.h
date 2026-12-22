@@ -29,6 +29,7 @@ inline void verify_flow(const fs::path& root,bool acl){
         require(sha(root/key)==line.substr(0,64),ERROR_CRC);
     }
     require(present.empty() && fs::is_regular_file(root/L"bin"/L"winws2.exe"));
+    verify_windows_engine(root/L"bin");
 }
 inline void substitute(wstring& text,const wstring& old,const wstring& replacement){
     for(size_t i=0;(i=text.find(old,i))!=wstring::npos;i+=replacement.size())
