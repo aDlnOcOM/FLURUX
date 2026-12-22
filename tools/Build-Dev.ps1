@@ -10,14 +10,14 @@ $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $common = $output
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-0.9.6-dev-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-0.9.7-dev-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1
     $testArgs = @()
     if ($Standalone) {
         $output = Join-Path $common 'full'
-        $setup = Join-Path $output 'FLURUX-0.9.6-dev-Full-STANDALONE-x64.exe'
+        $setup = Join-Path $output 'FLURUX-0.9.7-dev-Full-STANDALONE-x64.exe'
         $testArgs += @('--standalone', (Resolve-Path -LiteralPath $Standalone).Path)
     }
     if ($TestInstaller) { $testArgs += '--test-dialog' }

@@ -51,7 +51,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 0.9.6-dev", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 0.9.7-dev", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

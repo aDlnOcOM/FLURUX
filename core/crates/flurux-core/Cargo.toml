@@ -1,6 +1,6 @@
 [package]
 name = "flurux-core"
-version = "0.9.6-dev"
+version = "0.9.7-dev"
 edition = "2024"
 publish = false
 
