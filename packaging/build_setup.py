@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -22,6 +24,25 @@ with (ROOT / "pyproject.toml").open("rb") as project:
     VERSION = tomllib.load(project)["project"]["version"]
 RUNTIME_SHA256 = "93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5"
 SOURCE = ROOT / "packaging"
+
+
+def identity() -> str:
+    """Accept only the channel, project version, full revision and serial."""
+    marker = os.environ.get("FLURUX_BUILD_ID", "")
+    if not re.fullmatch(rf"dev-{re.escape(VERSION)}-[0-9a-f]{{40}}-[0-9]{{1,20}}", marker):
+        raise ValueError("Use tools/Build-Dev.ps1 to set the build ID")
+    return marker
+
+
+def check_x64(binary: Path) -> None:
+    """Verify the PE machine type of every Windows executable before bundling."""
+    with binary.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise ValueError(f"Missing DOS header in {binary.name}")
+        stream.seek(int.from_bytes(header[60:64], "little"))
+        if stream.read(6) != b"PE\x00\x00\x64\x86":
+            raise ValueError(f"Expected x64 PE in {binary.name}")
 
 
 def icon(target: Path) -> None:
@@ -174,6 +195,7 @@ def compile_gui(
         )
         + f'1 VERSIONINFO\n FILEVERSION {VERSION.replace(".", ",")},0\n PRODUCTVERSION {VERSION.replace(".", ",")},0\n FILEOS VOS_NT_WINDOWS32\n FILETYPE VFT_APP\n BEGIN\n BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN\n'
         + f'VALUE "FileDescription", "FLURUX {description}\\0"\nVALUE "ProductName", "FLURUX\\0"\nVALUE "FileVersion", "{VERSION}\\0"\nVALUE "ProductVersion", "{VERSION}\\0"\n'
+        + f'VALUE "Comments", "{identity()}\\0"\n'
         + 'END END\nBLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0409, 1200 END\nEND\n',
         encoding="utf-8",
     )
@@ -258,6 +280,20 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         subprocess.run([sys.executable, SOURCE / "build_motion.py", motion], check=True)
         files[Path("src/route_manager/assets/RouteMotion.dll")] = motion
         files.update({Path("FLURUX.exe"): app, Path("FLURUX.ico"): ico})
+        marker = temp / "build-id.txt"
+        marker.write_text(identity(), encoding="ascii")
+        files[Path("src/route_manager/build-id.txt")] = marker
+        hashes = {}
+        for rel, path in [*files.items(), (Path("Security/FluruxGuard.exe"), guard)]:
+            if path.suffix.lower() in {".exe", ".dll", ".pyd"}:
+                check_x64(path)
+                with path.open("rb") as source:
+                    hashes[rel.as_posix()] = hashlib.file_digest(source, "sha256").hexdigest()
+        components = temp / "build-components.json"
+        components.write_text(
+            json.dumps({"build_id": identity(), "sha256": hashes}, sort_keys=True), encoding="ascii"
+        )
+        files[Path("build-components.json")] = components
         spec = importlib.util.spec_from_file_location("build_msi", ROOT / "security/build_msi.py")
         if spec is None or spec.loader is None:
             raise RuntimeError("Missing MSI builder")
@@ -328,6 +364,8 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
             SOURCE / "setup.cpp", installer, ico, msi, max_folder=max_folder, inventory=inventory
         )
         # Copy out of the private build directory so a shared release inherits its destination ACL.
+        check_x64(installer)
+        shutil.copyfile(components, output.parent / components.name)
         staged = output.with_name("." + uuid.uuid4().hex + ".tmp")
         try:
             shutil.copyfile(installer, staged)

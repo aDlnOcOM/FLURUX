@@ -135,7 +135,7 @@ internal static class Program
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
         await Until(() => window.MovingBlocks == 0);
         Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
-        Capture(window, folder, "FLURUX-0.9.3-dev");
+        Capture(window, folder, "FLURUX-0.9.4-dev");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -151,7 +151,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-0.9.3-dev-detail");
+        Capture(window, folder, "FLURUX-0.9.4-dev-detail");
         var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
             window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");

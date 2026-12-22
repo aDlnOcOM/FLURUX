@@ -1,5 +1,7 @@
 @echo off
 setlocal
+if defined CL exit /b 2
+if defined _CL_ exit /b 2
 rem Run from the x64 Native Tools Command Prompt for Visual Studio 2022.
 pushd "%~dp0"
 if not exist "build" mkdir "build"

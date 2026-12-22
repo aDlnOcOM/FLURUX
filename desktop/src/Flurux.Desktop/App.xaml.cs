@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Windows;
 
 namespace Flurux.Desktop;
@@ -14,6 +15,14 @@ public partial class App : Application
         if (e.Args is ["--self-test"])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var expected = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
+            var build = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
+            if (!string.IsNullOrEmpty(expected) && expected != build)
+            {
+                Shutdown(12);
+                return;
+            }
             _ = SelfTestAsync();
             return;
         }
@@ -40,7 +49,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 0.9.3-dev", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 0.9.4-dev", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

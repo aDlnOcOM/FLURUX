@@ -7,7 +7,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
-$setup = Join-Path $output 'FLURUX-0.9.3-dev-Setup-x64.exe'
+$originalID = $env:FLURUX_BUILD_ID
+$setup = Join-Path $output 'FLURUX-0.9.4-dev-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1
@@ -18,7 +19,29 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Installer test failed ($LASTEXITCODE)" }
     }
     $sum = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    $components = Get-Content -Raw -LiteralPath (Join-Path $output 'build-components.json') | ConvertFrom-Json
+    if ($components.build_id -cne $env:FLURUX_BUILD_ID -or (Get-Item -LiteralPath $setup).VersionInfo.Comments -cne $env:FLURUX_BUILD_ID) { throw 'Mixed Dev builds' }
+    $revision = ($env:FLURUX_BUILD_ID -split '-')[2]
+    $status = git -c "safe.directory=$($repo.Replace('\','/'))" status --porcelain
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source status' }
+    $manifest = [ordered]@{
+        build_id = $env:FLURUX_BUILD_ID
+        revision = $revision
+        dirty = [bool]$status
+        setup = [IO.Path]::GetFileName($setup)
+        sha256 = $sum
+        binary_sha256 = $components.sha256
+        rust = @{ compiler = (rustc --version); target = 'x86_64-pc-windows-msvc'; cpu = 'x86-64' }
+        msvc = @{ target = 'x64'; baseline = 'SSE2'; inherited_flags = $false }
+        desktop = @{ sdk = (dotnet --version); target = 'win-x64'; packs = (Get-Content -Raw -LiteralPath (Join-Path $output 'dotnet-runtime.json') | ConvertFrom-Json) }
+        python = @{ runtime = '3.12.16'; target = 'win-x64'; archive_sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() }
+        optional_components = @{ tor = '16.0.1'; flowseal_base = '2.0.0' }
+    }
+    [IO.File]::WriteAllText((Join-Path $output 'build-manifest.json'), ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
     $line = "$sum  $([IO.Path]::GetFileName($setup))"
     [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'), $line + [char]10, [Text.Encoding]::ASCII)
     Write-Output $line
-} finally { Pop-Location }
+} finally {
+    $env:FLURUX_BUILD_ID = $originalID
+    Pop-Location
+}

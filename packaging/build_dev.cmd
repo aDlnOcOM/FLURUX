@@ -6,6 +6,9 @@ if not defined DEV_VS exit /b 1
 call "%DEV_VS%\VC\Auxiliary\Build\vcvars64.bat"
 if errorlevel 1 exit /b 1
 :build
+if defined CL exit /b 2
+if defined _CL_ exit /b 2
+if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 2
 call "%~dp0..\security\Build-Guard.cmd"
 if errorlevel 1 exit /b 1
 "%~dp0..\.venv\Scripts\python.exe" -B "%~dp0build_setup.py" "%~dp0..\security\build\FluruxGuard.exe" "%~1" "%~2"

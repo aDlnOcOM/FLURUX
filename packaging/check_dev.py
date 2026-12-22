@@ -1,6 +1,7 @@
 """Verify the final Dev executable and its extracted runtime without installing it."""
 
 import ctypes as ct
+import hashlib
 import json
 import logging
 import msilib
@@ -162,6 +163,23 @@ def check(setup: Path, root: Path) -> None:
         tuple(f"{label} FLURUX {VERSION}-dev (x64)" for label in ("Установка", "Обслуживание")),
     )
     app = extract(setup, root)
+    expected = (app / "src/route_manager/build-id.txt").read_text("ascii")
+    if expected != os.environ.get("FLURUX_BUILD_ID", expected) or not expected:
+        raise ValueError("Python build ID mismatch")
+    metadata = json.loads((app / "build-components.json").read_bytes())
+    if metadata["build_id"] != expected or expected.encode("utf-16le") not in setup.read_bytes():
+        raise ValueError("Setup build ID mismatch")
+    core = subprocess.check_output([app / "FLURUX.Core.exe", "--build-id"], timeout=15, text=True)
+    if core.strip() != expected:
+        raise ValueError("Core build ID mismatch")
+    for path, digest in metadata["sha256"].items():
+        binary = (app / path).resolve(strict=True)
+        if not binary.is_relative_to(app.resolve()):
+            raise ValueError("Unexpected component path")
+        with binary.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"Component mismatch: {path}")
+    logging.info("Verified build ID %s", expected)
     check_components(app, root)
     local = root / "profile"
     settings = local / FOLDER / "settings.json"
@@ -174,7 +192,10 @@ def check(setup: Path, root: Path) -> None:
         ),
     )
     env = dict(
-        os.environ, LOCALAPPDATA=str(local), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(root / "extract")
+        os.environ,
+        LOCALAPPDATA=str(local),
+        DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(root / "extract"),
+        FLURUX_BUILD_ID=expected,
     )
     subprocess.run(
         [app / "FLURUX.Desktop.exe", "--self-test"],

@@ -22,8 +22,10 @@ from route_manager.config import (
     socks_port,
     webtunnel_domains,
 )
+from route_manager.operation_detail import BUILD_ID
 from route_manager.security import guard_path, program_files, protected_path
 from route_manager.task_policy import TASK_MODE
+from route_manager.tor_bundle import VERSION as TOR_VERSION
 from route_manager.tor_bundle import bundle_issues, installed_tor
 
 
@@ -42,6 +44,7 @@ def _inventory(root: Path, system: Path) -> tuple[int, list[str], bool]:
         raise ValueError(invalid)
     bad: list[str] = []
     seen: set[Path] = set()
+    hashes: dict[str, str] = {}
     with inventory.open("rb") as stream:
 
         def read(size: int) -> bytes:
@@ -80,8 +83,10 @@ def _inventory(root: Path, system: Path) -> tuple[int, list[str], bool]:
                 with path.open("rb") as source:
                     if hashlib.file_digest(source, "sha256").digest() != digest:
                         bad.append(f"{name} — изменён")
-                    elif rel == Path("FLURUX.Core.exe") and length:
-                        core_verified = True
+                    else:
+                        hashes[rel.as_posix()] = digest.hex()
+                        if rel == Path("FLURUX.Core.exe") and length:
+                            core_verified = True
             except FileNotFoundError:
                 bad.append(f"{name} — отсутствует")
             except OSError:
@@ -91,7 +96,40 @@ def _inventory(root: Path, system: Path) -> tuple[int, list[str], bool]:
             or not {Path("FLURUX.exe"), Path("FLURUX-Components.exe"), Path("run.pyw")} <= seen
         ):
             raise ValueError(invalid)
+    if BUILD_ID or "build-components.json" in hashes:
+        mismatch = _build_mismatch(root, hashes)
+        if mismatch:
+            bad.insert(0, "Другая или неполная сборка · " + ", ".join(mismatch))
+            core_verified = False
     return count, bad, core_verified
+
+
+def _build_mismatch(root: Path, hashes: dict[str, str]) -> list[str]:
+    """Compare verified file hashes with their build without launching them."""
+    name = "build-components.json"
+    marker = "src/route_manager/build-id.txt"
+    if name not in hashes:
+        return ["Опись сборки"]
+    with (root / name).open("rb") as stream:
+        metadata = json.loads(stream.read(65537))
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("sha256"), dict):
+        return ["Опись сборки"]
+    problems = []
+    if (
+        not BUILD_ID
+        or metadata.get("build_id") != BUILD_ID
+        or hashes.get(marker) != hashlib.sha256(BUILD_ID.encode("ascii")).hexdigest()
+    ):
+        problems.append("Python")
+    for key, label in (
+        ("FLURUX.Desktop.exe", "Desktop"),
+        ("FLURUX.Core.exe", "Core"),
+        ("FLURUX.exe", "Launcher"),
+        ("Security/FluruxGuard.exe", "Guard"),
+    ):
+        if key not in hashes or metadata["sha256"].get(key) != hashes[key]:
+            problems.append(label)
+    return problems
 
 
 def _port_available(raw: str) -> None:
@@ -280,6 +318,8 @@ def inspect_route(
     try:
         count, bad, core_verified = _inventory(root, program_files() / FOLDER)
         notes = [f"проверено {count}, отклонений {len(bad)}", *bad[:8]]
+        if BUILD_ID:
+            notes.append("Сборка · " + BUILD_ID)
         if bad:
             notes.append("Восстановите FLURUX через установщик.")
         checks.append(Check("installation", "failed" if bad else "ok", details=tuple(notes)))
@@ -304,7 +344,11 @@ def inspect_route(
                 Check(
                     "bundle",
                     "failed" if issues else "ok",
-                    details=("нужно восстановление" if issues else "проверены 5 файлов", *issues),
+                    details=(
+                        f"Tor {TOR_VERSION} · "
+                        + ("нужно восстановление" if issues else "проверены 5 файлов"),
+                        *issues,
+                    ),
                 )
             )
     except (OSError, ValueError) as exc:
@@ -325,6 +369,19 @@ def inspect_route(
                 check(
                     "base" if pinned else "flowseal",
                     lambda: zapret_bundle.verify_installed(pinned=pinned),
+                )
+                component = (
+                    flowseal_install.chat_base(flowseal_install.folder().parent)
+                    if pinned
+                    else flowseal_install.folder()
+                )
+                version = flowseal_install.installed_version(component) or "версия неизвестна"
+                result = checks[-1]
+                checks[-1] = Check(
+                    result.kind,
+                    result.state,
+                    result.code,
+                    (f"Flowseal {version} · " + _STATES[result.state], *result.details),
                 )
         except OSError as exc:
             checks.append(Check("flowseal", "unknown", getattr(exc, "winerror", 0) or 0))

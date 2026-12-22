@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch] $TestInstaller)
-if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.3-dev.' }
+if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.4-dev.' }
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $repo 'artifacts\dev'
@@ -13,6 +13,13 @@ function Assert-M1Build([string]$Phase) {
 
 Push-Location -LiteralPath $repo
 try {
+    & .\.venv\Scripts\python.exe -B tools\build_policy.py check
+    Assert-M1Build 'Compiler policy'
+    $revision = git -c "safe.directory=$($repo.Replace('\','/'))" rev-parse HEAD
+    Assert-M1Build 'Source revision'
+    if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'Invalid source revision' }
+    $env:FLURUX_BUILD_ID = "dev-0.9.4-$revision-$([DateTime]::UtcNow.Ticks)"
+    if ((rustc --version) -notlike 'rustc 1.100.1 *' -or (dotnet --version) -ne '10.0.300') { throw 'Use Rust 1.100.1 and .NET SDK 10.0.300' }
     Set-Location -LiteralPath 'core'
     cargo fmt --all -- --check
     Assert-M1Build 'Rust formatting'
@@ -23,19 +30,18 @@ try {
     # Cargo can include the local registry path in serde_json panic locations.
     # The encoded form keeps paths with spaces intact.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
-    $flags = @()
-    if ($previousRustFlags) { $flags += $previousRustFlags }
-    elseif ($env:RUSTFLAGS) { $flags += ($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) }
+    $flags = @('-Ctarget-cpu=x86-64')
     $flags += "--remap-path-prefix=$([IO.Path]::GetFullPath($cargoHome))=/cargo"
     $flags += "--remap-path-prefix=$([IO.Path]::GetFullPath($repo))=/flurux"
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     try {
-        cargo build --locked --release
+        cargo build --locked --release --target x86_64-pc-windows-msvc
         Assert-M1Build 'Core'
     } finally {
         $env:CARGO_ENCODED_RUSTFLAGS = $previousRustFlags
     }
-    $core = Join-Path $repo 'core\target\release\flurux-core.exe'
+    $core = Join-Path $repo 'core\target\x86_64-pc-windows-msvc\release\flurux-core.exe'
+    if ((& $core --build-id) -cne $env:FLURUX_BUILD_ID) { throw 'Core build ID mismatch' }
 
     Set-Location -LiteralPath (Join-Path $repo 'desktop')
     dotnet build -c Release --nologo
@@ -45,6 +51,8 @@ try {
     $portable = Join-Path $output 'bin'
     dotnet publish src/Flurux.Desktop -c Release --nologo --runtime win-x64 --self-contained true -p:RestoreSources=https://api.nuget.org/v3/index.json -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $portable
     Assert-M1Build 'Self-contained bundle'
+    & (Join-Path $repo '.venv\Scripts\python.exe') -B (Join-Path $repo 'tools\build_policy.py') runtime
+    Assert-M1Build 'Runtime policy'
     Copy-Item -LiteralPath $core -Destination (Join-Path $portable 'FLURUX.Core.exe') -Force
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = [IO.Path]::GetFullPath((Join-Path $output 'extract'))
     $process = Start-Process -FilePath (Join-Path $portable 'FLURUX.Desktop.exe') -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
