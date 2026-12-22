@@ -234,8 +234,10 @@ def elevated_process(exe: Path, args: list[str], folder: Path) -> int:
         info.parameters = subprocess.list2cmdline(args)
         info.directory = str(folder)
         info.show = 0  # SW_HIDE
-        if not SHELL.ShellExecuteExW(ct.byref(info)) or not info.process:
+        if not SHELL.ShellExecuteExW(ct.byref(info)):
             raise ct.WinError(ct.get_last_error())
+        if not info.process:
+            raise ct.WinError(6)  # No waitable handle. LastError is undefined after success.
         return int(info.process)
     finally:
         if initialized:

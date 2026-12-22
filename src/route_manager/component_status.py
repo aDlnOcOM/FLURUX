@@ -33,6 +33,8 @@ class Stage(IntEnum):
     HELPER = 27
     VERIFY = 28
     ENVIRONMENT = 29
+    HELPER_INTEGRITY = 30
+    HELPER_TOKEN = 31
     PREPARE_ROUTE = 40
     START_ROUTE = 41
     BOOTSTRAP = 42
@@ -70,6 +72,8 @@ LABELS = {
     Stage.HELPER: "Обслуживание компонентов",
     Stage.VERIFY: "Проверка установленной базы",
     Stage.ENVIRONMENT: "Снимок среды Windows",
+    Stage.HELPER_INTEGRITY: "Уровень целостности помощника",
+    Stage.HELPER_TOKEN: "Чтение прав помощника",
     Stage.PREPARE_ROUTE: "Проверка параметров маршрута",
     Stage.START_ROUTE: "Запуск маршрута",
     Stage.BOOTSTRAP: "Подключение Tor",
@@ -81,6 +85,32 @@ LABELS = {
     Stage.BROWSER: "Подключение браузера",
     Stage.WORK: "Работа маршрута",
 }
+
+
+def rights_advice(stage: Stage, action: str, code: int) -> str:
+    """Separate launcher errors from the rights and integrity of an already running helper."""
+    if stage == Stage.HELPER_TOKEN:
+        return "Помощник запущен. Windows не дала прочитать права процесса. Сохраните отчёт для администратора."
+    if code != 740:
+        return ""
+    if stage == Stage.RUNTIME:
+        return "Помощник запущен. Windows требует повышения прав для запуска среды FLURUX. Проверьте установку."
+    if stage == Stage.LAUNCH:
+        reason = "Windows требует повышения прав. Запуск помощника не подтверждён."
+    elif stage == Stage.RIGHTS:
+        reason = "Помощник запущен. Права группы администраторов не подтверждены."
+    elif stage == Stage.HELPER_INTEGRITY:
+        reason = "Помощник запущен. Уровень целостности его процесса ниже высокого."
+    else:
+        return ""
+    if action not in ("install", "install-chat"):
+        return reason + " Обратитесь к администратору для выполнения этой операции."
+    package = "Zapret-FLURUX" if action == "install-chat" else "Zapret"
+    return (
+        reason + " В папке установки запустите FLURUX-Components.exe от имени администратора. "
+        f"В версии 0.9.5-dev выберите «{package}» для установки 2.0.0."
+    )
+
 
 _observer: ContextVar[Callable[[Stage], None] | None] = ContextVar("component_stage", default=None)
 
@@ -120,6 +150,9 @@ def decode_status(raw: int) -> tuple[Stage, int]:
     if tag in (Stage.RIGHTS, Stage.RUNTIME) and code:
         return Stage(tag), code
     number = tag - _HELPER_TAG
-    if Stage.FOLDER <= number <= Stage.BACKUP and code:
+    if (
+        Stage.FOLDER <= number <= Stage.BACKUP
+        or number in (Stage.HELPER_INTEGRITY, Stage.HELPER_TOKEN)
+    ) and code:
         return Stage(number), code
     return Stage.HELPER, raw

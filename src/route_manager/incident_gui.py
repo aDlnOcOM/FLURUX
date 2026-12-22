@@ -1,5 +1,6 @@
 """Read-only preview and explicit export of a single component attempt."""
 
+import os
 import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
@@ -9,8 +10,10 @@ from typing import TYPE_CHECKING
 from route_manager import startup, support_report
 from route_manager.accessibility import named
 from route_manager.component_incident import Incident
+from route_manager.component_status import Stage
 from route_manager.config import load_settings, save_settings
 from route_manager.editor_view import EditorDialog
+from route_manager.security import installed_desktop, protected_path
 from route_manager.theme import BG
 
 if TYPE_CHECKING:
@@ -86,6 +89,9 @@ class IncidentDialog(EditorDialog):
             extra, text="Показать модели локально", variable=self.models, command=self._preview
         )
         self.show_models.pack(side="left")
+        self.helper = ttk.Button(
+            self, text="Открыть папку помощника", command=self._open_helper_folder
+        )
         self.hint = tk.StringVar(self)
         ttk.Label(self, textvariable=self.hint, wraplength=540).grid(
             row=6, column=0, sticky="w", padx=16, pady=(6, 0)
@@ -230,6 +236,34 @@ class IncidentDialog(EditorDialog):
             if self.report and support_report.references(self.entries[index], self.entries)
             else "disabled"
         )
+
+        if (
+            item
+            and item.action in ("install", "install-chat")
+            and item.code == 740
+            and item.stage in (Stage.LAUNCH, Stage.RIGHTS, Stage.HELPER_INTEGRITY)
+            and not self.app.admin
+        ):
+            self.helper.grid(row=8, column=0, sticky="w", padx=16, pady=(0, 12))
+        else:
+            self.helper.grid_remove()
+
+    def _open_helper_folder(self) -> None:
+        if self.app.admin:
+            return
+        try:
+            folder = installed_desktop()
+            helper = folder / "FLURUX-Components.exe"
+            protected_path(helper)
+            if not helper.is_file():
+                raise FileNotFoundError
+            os.startfile(folder, "explore")
+        except (ValueError, OSError):
+            messagebox.showerror(
+                "FLURUX",
+                "Не удалось открыть папку проверенного помощника. Восстановите FLURUX Dev через установщик.",
+                parent=self,
+            )
 
     def _compare(self) -> None:
         index = self.picker.current()

@@ -8,7 +8,7 @@ import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
-from route_manager.component_incident import ACTIONS, ERRORS, RESULTS, Incident
+from route_manager.component_incident import ACTIONS, ERRORS, INTEGRITY, RESULTS, Incident
 from route_manager.component_status import LABELS, Stage
 from route_manager.event_checks import PHASES
 from route_manager.route_facts import PURPOSES
@@ -65,7 +65,11 @@ def compare(previous: Incident, current: Incident) -> str:
             "Интерфейс": "простой" if item.simple else "полный",
             "Windows": str(env.build) + (f".{env.revision}" if env.revision >= 0 else ""),
             "Процесс": f"{env.bits} бит",
-            "Повышенные права": {-1: "неизвестно", 0: "нет", 1: "да"}[env.elevated],
+            "Признак повышения клиента": {-1: "неизвестно", 0: "нет", 1: "да"}[env.elevated],
+            "Группа администраторов активна у клиента": {-1: "неизвестно", 0: "нет", 1: "да"}[
+                env.admin_group
+            ],
+            "Уровень целостности клиента": INTEGRITY[env.integrity],
             "Итог": RESULTS[item.result],
             "Последний подтверждённый шаг": item.last_completed(),
             "Время операции": f"{item.elapsed} мс",

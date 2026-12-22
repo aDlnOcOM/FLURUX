@@ -7,6 +7,59 @@
 #include "ordinary_token.h"
 #include "diagnostic_trace.h"
 
+#ifdef FLURUX_COMPONENTS
+#include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+// Return the original Win32 code and a separate stage. Elevation alone does
+// not imply enabled administrator membership on a restricted desktop.
+static DWORD component_rights() {
+    constexpr DWORD query = 0x461f0000, integrity = 0x461e0000;
+    alignas(DWORD) BYTE admins[SECURITY_MAX_SID_SIZE]{};
+    DWORD size = sizeof(admins);
+    BOOL enabled = FALSE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &size) ||
+        !CheckTokenMembership(nullptr, admins, &enabled))
+        return query | GetLastError();
+    if (!enabled) return 0x10000 | ERROR_ELEVATION_REQUIRED;
+    flurux::OwnedHandle token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value))
+        return query | GetLastError();
+    DWORD rid = 0;
+    const auto error = flurux::integrity_level(token.value, rid);
+    if (error) return query | error;
+    if (rid < SECURITY_MANDATORY_HIGH_RID) return integrity | ERROR_ELEVATION_REQUIRED;
+    return ERROR_SUCCESS;
+}
+
+static DWORD choose_package(std::wstring& target) {
+    // Only these two fixed operations can be chosen. No paths, commands or URLs
+    // from the client enter the interactive repair process.
+    constexpr int normal = 101, separate = 102;
+    const TASKDIALOG_BUTTON choices[] = {
+        {normal, L"Zapret\nУстановить или восстановить основной пакет Flowseal 2.0.0"},
+        {separate, L"Zapret-FLURUX\nУстановить или восстановить отдельную базу Flowseal 2.0.0"}
+    };
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+    dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    dialog.pszWindowTitle = L"FLURUX · Компоненты";
+    dialog.pszMainInstruction = L"Какой пакет установить?";
+    dialog.pszContent = L"Остановите Zapret перед установкой. Выберите один пакет. FLURUX загрузит архив и проверит его перед заменой файлов.";
+    dialog.cButtons = ARRAYSIZE(choices);
+    dialog.pButtons = choices;
+    dialog.nDefaultButton = IDCANCEL;
+    int choice = IDCANCEL;
+    const auto result = TaskDialogIndirect(&dialog, &choice, nullptr, nullptr);
+    if (FAILED(result)) return ERROR_GEN_FAILURE;
+    if (choice != normal && choice != separate) return ERROR_CANCELLED;
+    target = choice == normal ? L"flow-prepare" : L"chat-prepare";
+    return ERROR_SUCCESS;
+}
+#endif
+
 enum class Request { desktop, tab, vpn, maintenance, prepare_base };
 static int launch(Request requestType, const std::wstring& tab);
 
@@ -17,7 +70,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring operation=argc>=2?argv[1]:L"", tab=argc==3?argv[2]:L"";
     LocalFree(argv);
 #ifdef FLURUX_COMPONENTS
-    if (argc==1) return launch(Request::prepare_base, L"chat-prepare");
+    if (argc==1) return launch(Request::prepare_base, L"");
     if (argc!=3 || operation!=L"/flowseal") return ERROR_INVALID_PARAMETER;
     const auto nonce = tab.rfind(L"chat-",0)==0 ? tab.substr(5) : tab;
     if (tab==L"remove" || tab==L"chat-remove" || tab==L"rollback" ||
@@ -51,9 +104,20 @@ static int launch(Request requestType, const std::wstring& tab) {
     const bool interactive = requestType==Request::prepare_base;
     const bool package = interactive || requestType==Request::maintenance;
     const bool select_tab = requestType==Request::tab;
+#ifdef FLURUX_COMPONENTS
+    if (!package) return ERROR_INVALID_PARAMETER;
+    const DWORD rights = component_rights();
+    const bool elevated = rights == ERROR_SUCCESS;
+    if (!elevated) {
+        if (interactive) MessageBoxW(nullptr,
+            L"Не удалось подтвердить права администратора. Запустите FLURUX-Components.exe из папки установки через «Запуск от имени администратора». Если ошибка повторится, обратитесь к администратору.",
+            L"FLURUX · Компоненты", MB_ICONERROR);
+        return rights;
+    }
+#else
+    if (package) return ERROR_INVALID_PARAMETER;
     const bool elevated = IsUserAnAdmin() != FALSE;
-    // Report the stage as well as the Win32 code to the user interface.
-    if (package && !elevated) return 0x10000 | ERROR_ELEVATION_REQUIRED;
+#endif
     const bool ordinary = elevated && !package && !vpn && (select_tab || !flurux::ordinary_desktop());
     flurux::InstallLock install;
     const bool privileged = vpn || (elevated && !ordinary);
@@ -98,11 +162,16 @@ static int launch(Request requestType, const std::wstring& tab) {
             MessageBoxW(nullptr,L"Windows не удалось открыть окно системного VPN.",L"FLURUX",MB_ICONERROR);
         return error;
     }
-    if (interactive && MessageBoxW(nullptr,
-        L"Загрузить и установить базу Flowseal 2.0.0 для Zapret-FLURUX?\n"
-        L"FLURUX проверит архив перед установкой. Остановите Zapret перед продолжением.",
-        L"FLURUX · Компоненты", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION)!=IDYES)
-        return ERROR_CANCELLED;
+    std::wstring operation = tab;
+#ifdef FLURUX_COMPONENTS
+    if (interactive) {
+        const auto status = choose_package(operation);
+        if (status != ERROR_SUCCESS) {
+            if (status != ERROR_CANCELLED) MessageBoxW(nullptr, L"Не удалось открыть выбор пакета. Файлы не изменены.", L"FLURUX · Компоненты", MB_ICONERROR);
+            return status;
+        }
+    }
+#endif
     // Only the ordinary desktop uses WPF. Elevated helpers keep the narrow existing entry points.
     const bool dashboard = requestType == Request::desktop && !privileged;
     const auto python = dashboard ? root / L"FLURUX.Desktop.exe" : runtime / L"pythonw.exe";
@@ -112,7 +181,7 @@ static int launch(Request requestType, const std::wstring& tab) {
     SetEnvironmentVariableW(L"TCLLIBPATH", nullptr);
     std::wstring args = L"\"" + python.wstring() + L"\" -I -B \"" + entry.wstring() + L"\"";
     if (dashboard) args = L"\"" + python.wstring() + L"\"";
-    if(package) args+=L" --flowseal "+tab;
+    if(package) args+=L" --flowseal "+operation;
     else if(!tab.empty())args+=L" --tab "+tab;
     std::wstring environment;
     if(package){
@@ -155,7 +224,10 @@ static int launch(Request requestType, const std::wstring& tab) {
     }
     CloseHandle(child.hProcess);
     if (interactive) {
-        std::wstring result = error == ERROR_SUCCESS ? L"База 2.0.0 установлена и проверена. Вернитесь в FLURUX и подключитесь."
+        std::wstring result = error == ERROR_SUCCESS ? (operation == L"flow-prepare"
+                ? L"Основной пакет Zapret 2.0.0 установлен. Вернитесь в FLURUX и проверьте файлы."
+                : L"База Zapret-FLURUX 2.0.0 установлена. Вернитесь в FLURUX и проверьте файлы.")
+            : error == ERROR_PRODUCT_VERSION ? L"Установлена более новая версия. Замена на 2.0.0 отменена."
             : error == ERROR_SHARING_VIOLATION ? L"Остановите Zapret и повторите установку."
             : error == ERROR_CRC ? L"Проверка архива или файлов не пройдена."
             : L"Не удалось подготовить базу 2.0.0. Проверьте подключение и установку FLURUX. Код " + std::to_wstring(error);

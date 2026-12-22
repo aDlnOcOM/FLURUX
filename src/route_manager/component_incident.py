@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from route_manager.component_status import LABELS, Stage, observe
+from route_manager.component_status import LABELS, Stage, observe, rights_advice
 from route_manager.event_checks import PHASES, Evidence, sources
 from route_manager.operation_detail import REASONS, Detail, Finding, classify, transfers
 from route_manager.private_files import adv, kernel, ptr
@@ -64,10 +64,22 @@ ERRORS = {
     "cancel": "Отмена операции",
     "unknown": "Неизвестная ошибка",
 }
-TOKEN_TYPES = {0: "нет данных", 1: "обычный", 2: "полный", 3: "ограниченный"}
+TOKEN_TYPES = {0: "нет данных", 1: "без связанного токена", 2: "полный", 3: "ограниченный"}
 INTEGRITY = {0: "нет данных", 1: "низкий", 2: "средний", 3: "высокий", 4: "системный"}
 ID = re.compile("[0-9a-f]{16}")
 MAX_STEPS = 48
+
+
+def _admin_group() -> int:
+    # Effective membership is independent of TokenElevation on restricted tokens.
+    sid = ct.create_string_buffer(68)
+    size = wt.DWORD(ct.sizeof(sid))
+    enabled = wt.BOOL()
+    if not adv.CreateWellKnownSid(26, None, sid, ct.byref(size)):  # WinBuiltinAdministratorsSid
+        return -1
+    if not adv.CheckTokenMembership(None, sid, ct.byref(enabled)):
+        return -1
+    return int(bool(enabled.value))
 
 
 def _token() -> tuple[int, int, int]:
@@ -108,6 +120,7 @@ class Environment:
     token: int
     elevated: int
     integrity: int
+    admin_group: int = -1
 
     @classmethod
     def current(cls) -> "Environment":
@@ -131,7 +144,13 @@ class Environment:
             token = _token()
         except (OSError, ValueError):
             token = (0, -1, 0)
-        return cls(sys.getwindowsversion().build, revision, struct.calcsize("P") * 8, *token)
+        return cls(
+            sys.getwindowsversion().build,
+            revision,
+            struct.calcsize("P") * 8,
+            *token,
+            _admin_group(),
+        )
 
 
 def _error(exc: BaseException) -> tuple[str, int, int]:
@@ -257,6 +276,7 @@ class Incident:
             or env.bits not in (32, 64)
             or env.token not in TOKEN_TYPES
             or env.elevated not in (-1, 0, 1)
+            or env.admin_group not in (-1, 0, 1)
             or env.integrity not in INTEGRITY
             or not 1 <= len(self.steps) <= MAX_STEPS
         ):
@@ -297,6 +317,7 @@ class Incident:
         data = asdict(self)
         if self.schema == 1:
             del data["detail"]
+            del data["environment"]["admin_group"]
         if not self.snapshot_id:
             del data["snapshot_id"]
         raw = json.dumps(data, separators=(",", ":")).encode("ascii")
@@ -408,13 +429,9 @@ class Incident:
             )
         if self.stage == Stage.VERIFY and self.domain == "exit":
             return "Проверка файлов завершилась с ошибкой. Проверьте установленный пакет."
+        if advice := rights_advice(self.stage, self.action, self.code):
+            return advice
         if self.code == 740:
-            if self.stage == Stage.LAUNCH:
-                return "Windows требует повышения прав. Запуск помощника не подтверждён. Проверьте, появляется ли запрос Windows."
-            if self.stage == Stage.RIGHTS:
-                return "Помощник запущен. Проверка его повышенных прав не пройдена."
-            if self.stage == Stage.RUNTIME:
-                return "Помощник запущен. Windows требует повышения прав для запуска среды FLURUX."
             return "Получен код 740. Проверьте права на указанном этапе."
         if any(n in (3077, 8004) for report in self.evidence for n in report.events):
             return "Windows зафиксировала запрет для файла этого этапа. Сохраните отчёт для администратора."
@@ -434,7 +451,7 @@ class Incident:
         """Make a shareable report with relative timings and no machine identifiers."""
         env = self.environment
         build = str(env.build) + (f".{env.revision}" if env.revision >= 0 else "")
-        elevation = {-1: "нет данных", 0: "нет", 1: "да"}[env.elevated]
+        states = {-1: "нет данных", 0: "нет", 1: "да"}
         mode = "Простой режим" if self.simple else "Полный режим"
         lines = [
             f"FLURUX {self.version} · {ACTIONS[self.action]}",
@@ -462,7 +479,8 @@ class Incident:
                 self.advice(),
                 "",
                 f"Windows · сборка {build} · процесс {env.bits} бит",
-                f"Токен основного окна · {TOKEN_TYPES[env.token]} · Повышенные права · {elevation}",
+                f"Токен клиента · {TOKEN_TYPES[env.token]} · Признак повышения Windows · {states[env.elevated]}",
+                f"Группа администраторов активна у клиента · {states[env.admin_group]}",
                 f"Уровень целостности клиента · {INTEGRITY[env.integrity]}",
                 f"Длительность · {self.elapsed} мс",
             ]

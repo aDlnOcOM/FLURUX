@@ -16,6 +16,8 @@ adv = ct.WinDLL("advapi32", use_last_error=True)
 kernel = ct.WinDLL("kernel32", use_last_error=True)
 ptr = ct.c_void_p
 adv.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE)]
+adv.CreateWellKnownSid.argtypes = [ct.c_int, ptr, ptr, ct.POINTER(wt.DWORD)]
+adv.CheckTokenMembership.argtypes = [wt.HANDLE, ptr, ct.POINTER(wt.BOOL)]
 adv.GetTokenInformation.argtypes = [wt.HANDLE, ct.c_int, ptr, wt.DWORD, ct.POINTER(wt.DWORD)]
 adv.ConvertSidToStringSidW.argtypes = [ptr, ct.POINTER(wt.LPWSTR)]
 adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [

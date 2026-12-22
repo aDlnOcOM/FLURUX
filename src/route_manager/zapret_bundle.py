@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from route_manager import flowseal as feed
-from route_manager.component_status import LABELS, Stage, decode_status, mark
+from route_manager.component_status import LABELS, Stage, decode_status, mark, rights_advice
 from route_manager.flowseal_install import folder, require_pinned_base
 from route_manager.security import guard_path, installed_desktop, protected_path
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
@@ -51,7 +51,7 @@ class MaintenanceError(OSError):
     """Expose the failed step and the original Windows error to the UI."""
 
     def __init__(
-        self, code: int, stage: str, *, base: bool = False, raw_exit: int | None = None
+        self, code: int, stage: str, *, action: str = "", raw_exit: int | None = None
     ) -> None:
         notes = {
             32: "Остановите активный Zapret перед обновлением.",
@@ -60,26 +60,26 @@ class MaintenanceError(OSError):
             1338: "Проверьте защиту файлов. Выберите «Восстановить» в установщике FLURUX.",
             1610: "Windows Installer не подтвердил путь к FLURUX. Восстановите установку.",
             31: "Не удалось проверить выпуск или записать файлы. Повторите попытку.",
-            740: (
-                "Нужны права администратора. Откройте FLURUX-Components.exe из папки FLURUX. "
-                "Установите базу 2.0.0 и повторите подключение."
-                if base
-                else "Нужны права администратора. Подтвердите запрос Windows при повторе. "
-                "Если запрос недоступен, обратитесь к администратору."
-            ),
+            740: "Windows требует повышения прав для этой операции.",
             1223: "Вы отменили операцию в окне Windows.",
             1460: "Истекло время проверки файлов. Повторите установку.",
         }
         self.stage = stage
         self.raw_exit = raw_exit
-        super().__init__(f"{stage} · Windows {code}. {notes.get(code, 'Операция прервана.')}")
+        step = decode_status(raw_exit)[0] if raw_exit is not None else Stage.LAUNCH
+        hint = rights_advice(step, action, code) or notes.get(code, "Операция прервана.")
+        super().__init__(f"{stage} · Windows {code}. {hint}")
         self.winerror = code
 
 
 def _maintenance(nonce: str) -> None:
     mark(Stage.PATH)
     launcher = installed_desktop() / "FLURUX-Components.exe"
-    base = nonce.startswith("chat-") and nonce != "chat-remove"
+    action = (
+        nonce
+        if nonce in ("remove", "chat-remove", "rollback")
+        else ("install-chat" if nonce.startswith("chat-") else "install")
+    )
     try:
         protected_path(launcher)
     except FileNotFoundError as exc:
@@ -93,7 +93,7 @@ def _maintenance(nonce: str) -> None:
         code = getattr(exc, "winerror", None)
         if not code:
             raise
-        raise MaintenanceError(code, "Запуск помощника", base=base) from exc
+        raise MaintenanceError(code, "Запуск помощника", action=action) from exc
     try:
         mark(Stage.HELPER)
         wait_handle(handle, 0xFFFFFFFF)
@@ -101,7 +101,7 @@ def _maintenance(nonce: str) -> None:
         if raw:
             stage, code = decode_status(raw)
             mark(stage)
-            raise MaintenanceError(code, LABELS[stage], base=base, raw_exit=raw)
+            raise MaintenanceError(code, LABELS[stage], action=action, raw_exit=raw)
     finally:
         close_handle(handle)
 

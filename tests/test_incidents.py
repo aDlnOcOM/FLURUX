@@ -138,10 +138,25 @@ class ComponentReports(unittest.TestCase):
 
     def test_environment_keeps_categories_only(self) -> None:
         env = Environment.current()
+        self.assertIn(env.admin_group, (0, 1))
         self.assertGreater(env.build, 0)
         self.assertIn(env.elevated, (0, 1))
         self.assertIn(env.token, (1, 2, 3))
         self.assertIn(env.integrity, (1, 2, 3, 4))
+
+    def test_medium_client_with_elevation_flag_is_not_helper_evidence(self) -> None:
+        self.code.return_value = 66276
+        with self.assertRaises(zapret_bundle.MaintenanceError):
+            with record("install", False, self.session, VERSION, self.items.append):
+                zapret_bundle._maintenance("f" * 32)
+        row = replace(self.items[-1], environment=Environment(26200, 8246, 64, 1, 1, 2))
+        self.assertEqual(
+            (row.last_completed(), row.stage, row.code), ("Запуск помощника", Stage.RIGHTS, 740)
+        )
+        self.assertIn("у клиента · нет данных", row.summary())
+        self.assertIn("«Zapret»", row.advice())
+        self.assertNotIn("Zapret-FLURUX", row.advice())
+        self.assertIn("Права группы", row.advice())
 
 
 class HistoryTests(unittest.TestCase):

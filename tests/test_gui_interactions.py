@@ -160,6 +160,16 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("740", dialog.report)
         self.assertIn("Запуск помощника", dialog.report)
         self.assertIn("Последний успешный шаг · Проверка пути к помощнику", dialog.report)
+        self.assertTrue(dialog.helper.winfo_manager())
+        with (
+            patch("route_manager.incident_gui.installed_desktop", return_value=self.temp),
+            patch("route_manager.incident_gui.protected_path", side_effect=ValueError),
+            patch("route_manager.incident_gui.os.startfile") as explore,
+            patch("route_manager.incident_gui.messagebox.showerror") as error,
+        ):
+            dialog.helper.invoke()
+            error.assert_called_once()
+            explore.assert_not_called()
         self.assertNotIn("do-not-log", dialog.report)
         self.assertEqual(dialog.report, dialog.body.get("1.0", "end-1c"))
         with (

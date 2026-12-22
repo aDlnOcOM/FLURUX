@@ -349,7 +349,7 @@ def _received_archive(nonce: str) -> bytes:
 
 def maintenance_result(nonce: str) -> int:
     """Return a stage in the exit status for the desktop, keeping manual repair compatible."""
-    if nonce == "chat-prepare":
+    if nonce in ("chat-prepare", "flow-prepare"):
         return maintenance(nonce)
     stage = Stage.BEGIN
 
@@ -364,7 +364,7 @@ def maintenance_result(nonce: str) -> int:
 
 def maintenance(nonce: str) -> int:
     """Consume an untrusted bounded transfer after isolated MSI launcher validation."""
-    interactive = nonce == "chat-prepare"
+    interactive = nonce in ("chat-prepare", "flow-prepare")
     pinned = nonce.startswith("chat-")
     if pinned:
         nonce = nonce.removeprefix("chat-")
@@ -384,9 +384,11 @@ def maintenance(nonce: str) -> int:
             mark(Stage.RECEIVE)
             raw = feed.pinned_archive() if interactive else _received_archive(nonce)
             mark(Stage.HASH)
-            if pinned and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
+            if (interactive or pinned) and hashlib.sha256(raw).hexdigest() != feed.BASE_HASH:
                 return 23
             tag, members = contents(raw)
+            if (interactive or pinned) and tag != feed.BASELINE:
+                return 23
         mark(Stage.LEASE)
         with _lease(root.parent):
             mark(Stage.TREE)
@@ -414,6 +416,12 @@ def maintenance(nonce: str) -> int:
                 mark(Stage.ROLLBACK)
                 restore_package(root)
             else:
+                if (
+                    interactive
+                    and (active := installed_version(root))
+                    and feed.version(active) > feed.version(tag)
+                ):
+                    return 1638  # ERROR_PRODUCT_VERSION
                 activate(root, members, tag)
         return 0
     except (ValueError, KeyError, UnicodeError, zipfile.BadZipFile):
