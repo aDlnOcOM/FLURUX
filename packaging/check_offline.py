@@ -52,7 +52,8 @@ def verify(root: Path) -> None:
     old = tor_bundle.cached_tor(data)
     old.parent.mkdir(parents=True)
     old.write_bytes(b"previous bundle")
-    path = data / "settings.json"
+    # Do not replace the fresh profile used to verify all default Flowseal presets below.
+    path = data / "tor-migration.json"
     config.save_settings(
         path, config.Settings(tor=str(old), transport="snowflake", exit_country="NL")
     )
