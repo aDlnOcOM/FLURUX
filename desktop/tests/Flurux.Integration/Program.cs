@@ -232,7 +232,7 @@ internal static class Program
                         box.IsReadOnly && box.Text.Contains("Снимок среды №") && box.Text.Contains("WPF · уровень")), 35);
                     Capture(window, folder, "environment");
                     Click(Children<Button>(window.EditorBody).First(b => b.Content is TextBlock { Text: "Подготовить ZIP…" }));
-                    await Until(() => state.Editor?.Key == "dialog2");
+                    await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
                     var hardware = Children<CheckBox>(window.EditorBody).Single(b =>
                         b.Content is TextBlock { Text: "Оборудование без названий моделей" });
                     ComboBox Files() => Children<ComboBox>(window.EditorBody).Single();
@@ -244,12 +244,14 @@ internal static class Program
                     await Until(() => Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly
                         && box.Text.Contains("\"sources\"") && !box.Text.Contains("\"name\"")
                         && !box.Text.Contains("\"session_id\"") && !box.Text.Contains("\"model\"")));
+                    await Until(() => window.MovingBlocks == 0);
                     Capture(window, folder, "hardware-preview");
                     var undo = new CheckBoxAutomationPeer(Children<CheckBox>(window.EditorBody).Single(b =>
                         b.Content is TextBlock { Text: "Оборудование без названий моделей" }));
                     ((IToggleProvider)undo.GetPattern(PatternInterface.Toggle)!).Toggle();
                     await Until(() => !Files().Items.Contains("hardware.json") &&
                         Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 0.9.5")));
+                    Check(Files().SelectedItem is "summary.txt", "removing hardware restores the redacted summary");
                     Click(window.EditorBack);
                     await Until(() => state.Editor?.Key == "dialog1");
                 }
