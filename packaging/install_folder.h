@@ -95,7 +95,7 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem, bool rec
 
 // Cleanup can re-register files with MSI before removal. Never offer it on
 // the strength of a shortcut, an unrelated file or an unreadable directory.
-static bool cleanup_available(const fs::path& folder) noexcept {
+inline bool cleanup_available(const fs::path& folder) noexcept {
     try {
         bool desktop = false;
         std::wstring problem;

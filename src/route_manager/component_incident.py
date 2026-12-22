@@ -360,6 +360,12 @@ class Incident:
 
     def last_completed(self) -> str:
         """Report only steps whose completion the caller actually observed."""
+        if (
+            self.action == "environment"
+            and self.snapshot_id
+            and self.result in ("partial", "success")
+        ):
+            return "Снимок среды сформирован"
         if self.route:
             if self.route.ready:
                 return LABELS[Stage.READY]

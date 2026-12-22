@@ -245,6 +245,11 @@ internal static class Program
                         && box.Text.Contains("\"sources\"") && !box.Text.Contains("\"name\"")
                         && !box.Text.Contains("\"session_id\"") && !box.Text.Contains("\"model\"")));
                     Capture(window, folder, "hardware-preview");
+                    var undo = new CheckBoxAutomationPeer(Children<CheckBox>(window.EditorBody).Single(b =>
+                        b.Content is TextBlock { Text: "Оборудование без названий моделей" }));
+                    ((IToggleProvider)undo.GetPattern(PatternInterface.Toggle)!).Toggle();
+                    await Until(() => !Files().Items.Contains("hardware.json") &&
+                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 0.9.5")));
                     Click(window.EditorBack);
                     await Until(() => state.Editor?.Key == "dialog1");
                 }

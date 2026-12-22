@@ -23,6 +23,7 @@ from route_manager.component_incident import Environment, Incident, record
 from route_manager.component_status import Stage
 from route_manager.event_checks import Evidence, Target
 from route_manager.incident_history import IncidentHistory
+from route_manager.operation_detail import Detail, Finding
 from route_manager.theme import VERSION
 
 IMAGE = PureWindowsPath(r"C:\PrivateName\FLURUX-Components.exe")
@@ -68,6 +69,33 @@ def _attempt(session: str = "a" * 16, stage: Stage = Stage.LAUNCH) -> Incident:
 
 
 class MatchingTests(unittest.TestCase):
+    def test_cleanup_delay_does_not_move_policy_window(self) -> None:
+        history = IncidentHistory(Path("."), keep=False)
+        failure = replace(
+            _attempt(history.session),
+            elapsed=5100,
+            detail=Detail(first=Finding("process_exit", "process_exit", 5), first_error_ms=200),
+        )
+        with patch.object(time, "time_ns", return_value=(TIME + 4900) * 1_000_000):
+            history.publish(failure)
+        end, _ = history._recent[failure.operation]
+        self.assertEqual(end, TIME)
+
+        def visit(
+            source: str, start: int, upper: int, consume: Callable[[str], None], deadline: float
+        ) -> str:
+            consume("sample")
+            return "ok"
+
+        with (
+            patch.object(checks, "read_events", side_effect=visit),
+            patch.object(checks, "_match", return_value=None) as match,
+            patch.object(Target, "for_attempt", return_value=TARGET),
+        ):
+            checks.collect(failure, Path("."), end, time.monotonic() + 3)
+        self.assertEqual(match.call_count, 2)
+        self.assertEqual(match.call_args.args[-2:], (TIME - 100, TIME))
+
     def test_wrapped_download_errors_are_not_file_failures(self) -> None:
         for problem, domain, code in [
             (urllib.error.URLError(socket.gaierror(11001, "private")), "dns", 11001),

@@ -39,8 +39,13 @@ class IncidentDialog(EditorDialog):
         self.bind("<Escape>", lambda _: self.destroy())
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
-        ttk.Label(self, text="Диагностика маршрутов и компонентов", style="Section.TLabel").grid(
-            row=0, column=0, sticky="w", padx=16, pady=(14, 6)
+        heading = ttk.Frame(self)
+        heading.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
+        ttk.Label(heading, text="Маршруты и компоненты", style="Section.TLabel").pack(side="left")
+        self.capture = ttk.Button(heading, text="Снимок среды", command=self._capture)
+        self.capture.pack(side="left", padx=8)
+        self.helper = ttk.Button(
+            heading, text="Открыть папку помощника", command=self._open_helper_folder
         )
         self.picker = named(ttk.Combobox(self, state="readonly", width=68), "Попытка")
         self.picker.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
@@ -49,7 +54,7 @@ class IncidentDialog(EditorDialog):
         frame.grid(row=2, column=0, padx=16, sticky="nsew")
         scroll = ttk.Scrollbar(frame)
         scroll.pack(side="right", fill="y")
-        self.body = named(app._text(frame, 15, expand=True), "Предпросмотр отчёта")
+        self.body = named(app._text(frame, 11, expand=True), "Предпросмотр отчёта")
         self.body.configure(yscrollcommand=scroll.set, undo=False)
         scroll.configure(command=self.body.yview)
         tools = ttk.Frame(self)
@@ -82,16 +87,11 @@ class IncidentDialog(EditorDialog):
         extra.grid(row=5, column=0, sticky="ew", padx=16, pady=(8, 0))
         self.extended = ttk.Button(extra, command=self._windows)
         self.extended.pack(side="left")
-        self.capture = ttk.Button(extra, text="Снимок среды", command=self._capture)
-        self.capture.pack(side="left", padx=8)
         self.models = tk.BooleanVar(self, False)
         self.show_models = ttk.Checkbutton(
             extra, text="Показать модели локально", variable=self.models, command=self._preview
         )
-        self.show_models.pack(side="left")
-        self.helper = ttk.Button(
-            self, text="Открыть папку помощника", command=self._open_helper_folder
-        )
+        self.show_models.pack(side="left", padx=8)
         self.hint = tk.StringVar(self)
         ttk.Label(self, textvariable=self.hint, wraplength=540).grid(
             row=6, column=0, sticky="w", padx=16, pady=(6, 0)
@@ -244,9 +244,9 @@ class IncidentDialog(EditorDialog):
             and item.stage in (Stage.LAUNCH, Stage.RIGHTS, Stage.HELPER_INTEGRITY)
             and not self.app.admin
         ):
-            self.helper.grid(row=8, column=0, sticky="w", padx=16, pady=(0, 12))
+            self.helper.pack(side="left")
         else:
-            self.helper.grid_remove()
+            self.helper.pack_forget()
 
     def _open_helper_folder(self) -> None:
         if self.app.admin:

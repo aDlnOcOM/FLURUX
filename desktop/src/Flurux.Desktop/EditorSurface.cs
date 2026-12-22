@@ -245,7 +245,10 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
                     Fit();
                     owner.SizeChanged += (_,_) => Fit();
                 };
-                check.Click += (_,_) => Send("press",id);
+                // UI Automation toggles the state without raising Click. Send once
+                // for either input path. Send ignores backend-driven refreshes.
+                check.Checked += (_,_) => Send("press",id);
+                check.Unchecked += (_,_) => Send("press",id);
                 Bind(n => { message.Text = n.Text; check.IsChecked = n.Checked; });
                 view = check;
                 break;
