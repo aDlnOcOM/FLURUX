@@ -3,7 +3,7 @@ import webbrowser
 from tkinter import ttk
 
 from route_manager.accessibility import named
-from route_manager.help_topics import ARTICLES, Article, search
+from route_manager.help_topics import Article, search
 from route_manager.theme import ACCENT, INK, INPUT, TEXT, NeonFrame, text_navigation
 
 
@@ -14,9 +14,6 @@ class HelpPanel:
         self.tabs = tabs
         self.frame = ttk.Frame(tabs, padding=7)
         tabs.add(self.frame, text="Справка")
-        ttk.Label(self.frame, text="Справочник FLURUX", style="Section.TLabel").pack(
-            anchor="w", pady=(0, 7)
-        )
         bar = ttk.Frame(self.frame)
         bar.pack(fill="x", pady=(0, 7))
         ttk.Label(bar, text="Поиск по справке").pack(side="left", padx=(0, 9))
@@ -32,6 +29,8 @@ class HelpPanel:
         right = ttk.Frame(panes, padding=(12, 0, 0, 0))
         panes.add(left, weight=1)
         panes.add(right, weight=3)
+        self.count = ttk.Label(left, style="CardHeading.TLabel")
+        self.count.pack(fill="x", pady=(0, 6))
         self.list = tk.Listbox(
             left,
             width=28,
@@ -52,16 +51,16 @@ class HelpPanel:
         self.list.pack(fill="both", expand=True)
         self.heading = ttk.Label(right, wraplength=380, style="CardHeading.TLabel")
         self.heading.pack(fill="x", pady=(0, 6))
+        article_frame = NeonFrame(right, gold=False)
         self.source = ttk.Button(right, text="Открыть первоисточник", command=self.open_source)
         self.source.pack(side="bottom", anchor="w", pady=(6, 0))
-        article_frame = NeonFrame(right, gold=False)
         article_frame.pack(fill="both", expand=True)
         view = article_frame.body
         self.body = tk.Text(
             view,
             wrap="word",
             width=30,
-            height=12,
+            height=15,
             background=INPUT,
             foreground=TEXT,
             font=("Segoe UI", 11),
@@ -97,11 +96,16 @@ class HelpPanel:
     def filter(self, *args: str) -> None:
         """Refresh search results including a useful empty state."""
         self.matches = search(self.query.get())
+        if not self.query.get().strip():
+            self.matches.sort(key=lambda article: article.key != "home")
+        self.count.configure(text=f"Разделы · {len(self.matches)}")
         self.list.delete(0, "end")
         for article in self.matches:
             self.list.insert("end", article.title)
         if self.matches:
             self.list.selection_set(0)
+            self.list.activate(0)
+            self.list.see(0)
         self.show_selection()
 
     def show_selection(self, event: object = None) -> None:
@@ -128,9 +132,10 @@ class HelpPanel:
         """Select the precise article from elsewhere in the application."""
         self.tabs.select(self.frame)  # type: ignore[no-untyped-call]  # Tk stub
         self.query.set("")
-        index = next((i for i, a in enumerate(ARTICLES) if a.key == key), 0)
+        index = next((i for i, a in enumerate(self.matches) if a.key == key), 0)
         self.list.selection_clear(0, "end")
         self.list.selection_set(index)
+        self.list.activate(index)
         self.list.see(index)
         self.show_selection()
         self.find.focus_set()

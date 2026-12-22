@@ -1,6 +1,7 @@
 """Expose the selected form as data. Only live, visible controls accept input."""
 
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -63,6 +64,7 @@ class EditorView:
         self.counter = 0
         self.controls: dict[int, tk.Misc] = {}
         self.options: dict[int, tuple[str, ...]] = {}
+        self.list_actions: dict[tk.Listbox, Callable[[], None]] = {}
         self.tabs: list[int] = []
         self.title = ""
 
@@ -310,7 +312,14 @@ class EditorView:
         elif isinstance(field, tk.Listbox) and field.get(index) == choice:
             field.selection_clear(0, "end")
             field.selection_set(index)
-            field.event_generate("<<ListboxSelect>>")
+            field.activate(index)
+            field.see(index)
+            # The WPF host keeps Tk withdrawn. Virtual events can be dropped
+            # there, so commit the selected row before taking the next snapshot.
+            if action := self.list_actions.get(field):
+                action()
+            else:
+                field.event_generate("<<ListboxSelect>>")
         elif isinstance(field, ttk.Treeview) and field.exists(choice):
             field.selection_set(choice)
             field.focus(choice)

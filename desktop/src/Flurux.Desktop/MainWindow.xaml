@@ -136,12 +136,15 @@
       <Setter Property="Foreground" Value="#F3F4F6"/><Setter Property="Padding" Value="10,6"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="ListRow" BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
+        <Border x:Name="ListRow" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
           <ContentPresenter/>
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ListRow" Property="Background" Value="#343842"/></Trigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="ListRow" Property="Background" Value="#55492F"/></Trigger>
+          <Trigger Property="IsSelected" Value="True">
+            <Setter TargetName="ListRow" Property="Background" Value="#55492F"/>
+            <Setter TargetName="ListRow" Property="BorderBrush" Value="{StaticResource Gold}"/>
+          </Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ListRow" Property="BorderBrush" Value="White"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>

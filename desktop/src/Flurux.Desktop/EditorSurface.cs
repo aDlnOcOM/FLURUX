@@ -341,6 +341,7 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
                 var list = new ListBox { Background = FieldBrush, BorderThickness = new Thickness(0),
                     MinHeight = 100, MaxHeight = kind == "list" ? 324 : 280 };
                 ScrollViewer.SetHorizontalScrollBarVisibility(list, kind == "list" ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+                if (kind == "list") list.Cursor = Cursors.Hand;
                 list.SelectionChanged += (_,_) =>
                 {
                     if (list.SelectedIndex >= 0) Send("pick",id,list.SelectedIndex);

@@ -135,7 +135,7 @@ class SetupPanel(ttk.Frame):
         self.back = ttk.Button(actions, text="Назад", command=self.go_back)
         self.back.pack(side="right", padx=(0, 6))
         self.query.trace_add("write", self._filter)
-        self.listing.bind("<<ListboxSelect>>", self._selected)
+        self.listing.bind("<<ListboxSelect>>", self.show_selection)
         self.listing.bind("<Return>", lambda _: self.choice.focus_set())
         self.search.bind("<Return>", lambda _: self.listing.focus_set())
         self.choice.bind("<<ComboboxSelected>>", self._change)
@@ -283,7 +283,8 @@ class SetupPanel(ttk.Frame):
             self.listing.insert("end", mark + q.title)
         self._select(self.rows.index(self.current) if self.current in self.rows else 0)
 
-    def _selected(self, event: object) -> None:
+    def show_selection(self, event: object = None) -> None:
+        """Display the question selected by Tk or the desktop host."""
         indexes = self.listing.curselection()  # type: ignore[no-untyped-call]
         if indexes:
             self._select(indexes[0])

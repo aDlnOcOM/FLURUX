@@ -277,6 +277,24 @@ internal static class Program
                 }
                 if (key=="help")
                 {
+                    var topics = Children<ListBox>(window.EditorBody).Single();
+                    topics.UpdateLayout();
+                    var second = (ListBoxItem)topics.ItemContainerGenerator.ContainerFromIndex(1);
+                    foreach (double x in new[] { 5.0, 35.0, second.ActualWidth - 5.0 })
+                    {
+                        var point = second.TranslatePoint(new Point(x, second.ActualHeight / 2), topics);
+                        var hit = topics.InputHitTest(point) as DependencyObject;
+                        Check(hit != null && ItemsControl.ContainerFromElement(topics,hit) == second,
+                            "help row accepts a single click across its width");
+                    }
+                    topics.SelectedIndex = 1;
+                    await Until(() => Children<TextBox>(window.EditorBody).Any(box =>
+                        box.IsReadOnly && box.Text.Contains("Переключатель Dumb-mode")));
+                    topics.SelectedIndex = 2;
+                    await Until(() => Children<TextBox>(window.EditorBody).Any(box =>
+                        box.IsReadOnly && box.Text.Contains("winws.exe") && box.Text.Contains("winws2.exe")));
+                    Check(topics.SelectedIndex == 2, "single help selections open two different articles");
+                    Capture(window,folder,"help-selection");
                     var query = Children<TextBox>(window.EditorBody).First(b => !b.IsReadOnly);
                     query.Text = "Discord";
                     await Until(() => Children<ListBox>(window.EditorBody).Single().Items.Count is >0 and <40);

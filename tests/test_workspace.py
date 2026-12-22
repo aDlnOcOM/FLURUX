@@ -453,6 +453,23 @@ class DashboardTests(unittest.TestCase):
         self.view.execute("back", "")
         self.assertIn("Готово", [n.get("text") for n in self.fields()])
 
+    def test_help_single_selection_updates_article_immediately(self) -> None:
+        """One WPF pick must update the article even when Tk is withdrawn."""
+        self.view.execute("open", "help")
+        query = next(n for n in self.fields() if n["kind"] == "entry")
+        for text in ("", "Tor", "Discord"):
+            self.view.execute("edit", f"{query['id']}:{text}")
+            menu = next(n for n in self.fields() if n["kind"] == "list")
+            for index in (1, len(menu["choices"]) - 1, 0):
+                self.view.execute("pick", f"{menu['id']}:{index}")
+                article = self.app.help.matches[index]
+                fields = self.fields()
+                self.assertEqual(self.app.help.active, article)
+                self.assertIn(article.title, [n["text"] for n in fields if n["kind"] == "label"])
+                body = next(n for n in fields if n["kind"] == "text")
+                self.assertEqual(body["text"], article.text)
+                self.assertEqual(self.root.state(), "withdrawn")
+
     def test_form_actions(self) -> None:
         """Keep text, enumerated values and password data scoped to their active editor."""
         self.view.execute("open", "help")

@@ -210,6 +210,8 @@ class Workspace:
         self.fault = ""
         self.next_refresh = 0.0
         self.editor = EditorView(app.root)
+        self.editor.list_actions[app.help.list] = app.help.show_selection
+        self.editor.list_actions[app.guide.listing] = app.guide.show_selection
         self.page = ""
         self.pages = {
             **app.user_tabs,
