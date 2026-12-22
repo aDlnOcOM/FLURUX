@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch] $TestInstaller)
-if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.4-dev.' }
+if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.5-dev.' }
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $repo 'artifacts\dev'
@@ -18,7 +18,7 @@ try {
     $revision = git -c "safe.directory=$($repo.Replace('\','/'))" rev-parse HEAD
     Assert-M1Build 'Source revision'
     if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'Invalid source revision' }
-    $env:FLURUX_BUILD_ID = "dev-0.9.4-$revision-$([DateTime]::UtcNow.Ticks)"
+    $env:FLURUX_BUILD_ID = "dev-0.9.5-$revision-$([DateTime]::UtcNow.Ticks)"
     if ((rustc --version) -notlike 'rustc 1.100.1 *' -or (dotnet --version) -ne '10.0.300') { throw 'Use Rust 1.100.1 and .NET SDK 10.0.300' }
     Set-Location -LiteralPath 'core'
     cargo fmt --all -- --check
@@ -42,6 +42,11 @@ try {
     }
     $core = Join-Path $repo 'core\target\x86_64-pc-windows-msvc\release\flurux-core.exe'
     if ((& $core --build-id) -cne $env:FLURUX_BUILD_ID) { throw 'Core build ID mismatch' }
+    $cpu = & $core --cpu-status | ConvertFrom-Json
+    Assert-M1Build 'Core CPU report'
+    if ($null -eq $cpu.hardware -or $null -eq $cpu.available -or @($cpu.available | Where-Object { $_ -notin $cpu.hardware }).Count) {
+        throw 'Core CPU report is inconsistent'
+    }
 
     Set-Location -LiteralPath (Join-Path $repo 'desktop')
     dotnet build -c Release --nologo

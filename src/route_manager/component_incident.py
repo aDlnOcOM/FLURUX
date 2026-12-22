@@ -29,6 +29,7 @@ from route_manager.security import sid_name
 
 ACTIONS = {
     **ROUTES,
+    "environment": "Диагностика среды",
     "install-chat": "Установка базы Flowseal 2.0.0",
     "install": "Установка Flowseal",
     "verify-base": "Проверка базы 2.0.0",
@@ -210,6 +211,7 @@ class Incident:
     evidence: tuple[Evidence, ...] = ()
     route: RouteFacts | None = None
     detail: Detail | None = Detail()
+    snapshot_id: str = ""
 
     def __post_init__(self) -> None:
         numbers = (
@@ -226,6 +228,9 @@ class Incident:
             not all(type(v) is int for v in numbers)
             or self.schema not in (1, 2)
             or (self.schema == 1 and self.detail is not None)
+            or not isinstance(self.snapshot_id, str)
+            or bool(self.snapshot_id)
+            and (self.schema != 2 or not ID.fullmatch(self.snapshot_id))
             or (self.schema == 2 and not isinstance(self.detail, Detail))
             or (
                 self.detail is not None
@@ -292,6 +297,8 @@ class Incident:
         data = asdict(self)
         if self.schema == 1:
             del data["detail"]
+        if not self.snapshot_id:
+            del data["snapshot_id"]
         raw = json.dumps(data, separators=(",", ":")).encode("ascii")
         if len(raw) > (8192 if self.schema == 1 else 16384):
             raise ValueError
@@ -356,6 +363,8 @@ class Incident:
 
     def advice(self) -> str:
         """Explain the available evidence without attributing a failure to an unobserved cause."""
+        if self.action == "environment":
+            return "Проверьте статус каждого источника. Недоступные данные не означают, что функция выключена."
         if self.detail:
             if self.detail.cleanup:
                 return REASONS[self.detail.cleanup.reason]

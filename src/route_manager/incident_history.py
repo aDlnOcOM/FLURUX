@@ -10,9 +10,12 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
-from route_manager.component_incident import ID, Incident
+from route_manager import VERSION
+from route_manager.component_incident import ID, Environment, Incident
+from route_manager.component_status import Stage
 from route_manager.event_checks import Evidence, collect, sources
 from route_manager.private_files import private_directory, safe_directory
+from route_manager.system_snapshot import MAX_SNAPSHOT, Snapshot
 
 MAX_HISTORY = 64
 MAX_AGE = 7 * 86400
@@ -28,6 +31,11 @@ class IncidentHistory:
     def __init__(self, data: Path, *, keep: bool) -> None:
         self.root = data / "diagnostics-v2"
         self.previous = data / "diagnostics-v1"
+        self.snapshots = data / "system-snapshots"
+        self._snapshots: dict[str, Snapshot] = {}
+        self._active_snapshot = ""
+        self._snapshot_request = ""
+        self._number = 0
         self.session = uuid.uuid4().hex[:16]
         self.persistent = keep
         self.warning = ""
@@ -52,6 +60,82 @@ class IncidentHistory:
         with self._lock:
             return tuple(reversed(self._items.values()))
 
+    def snapshot_for(self, item: Incident) -> Snapshot | None:
+        """Do not substitute today's hardware for a missing historical observation."""
+        with self._lock:
+            snap = self._snapshots.get(item.snapshot_id)
+            return snap if snap and snap.session_id == item.session else None
+
+    @property
+    def capturing(self) -> bool:
+        """Indicate that the background collector is still working."""
+        with self._lock:
+            return bool(self._snapshot_request)
+
+    def request_snapshot(self, root: Path, *, hosted: bool, simple: bool = False) -> str:
+        """Start a local read without elevating or waiting on the UI thread."""
+        with self._lock:
+            if self._snapshot_request:
+                return self._snapshot_request
+            key = uuid.uuid4().hex[:16]
+            self._snapshot_request = key
+            self._number += 1
+            worker = threading.Thread(
+                target=self._capture,
+                args=(root, key, self._number, hosted, simple),
+                daemon=True,
+                name="environment-snapshot",
+            )
+            try:
+                worker.start()
+            except RuntimeError:
+                self._snapshot_request = ""
+                self.warning = "Не удалось запустить проверку среды."
+                return ""
+            return key
+
+    def _capture(self, root: Path, key: str, number: int, hosted: bool, simple: bool) -> None:
+        from route_manager.system_probes import collect as sample
+
+        start = time.monotonic_ns()
+        try:
+            item = Incident(
+                key,
+                self.session,
+                VERSION,
+                "environment",
+                simple,
+                int(time.time()),
+                Environment.current(),
+                ((int(Stage.ENVIRONMENT), 0),),
+            )
+            snap = sample(root, self.session, key, number, hosted=hosted)
+            snap.encode(local=True)
+            partial = any(
+                r.status not in ("ok", "not_applicable") or r.data.get("problems", 0)
+                for r in snap.readings
+            )
+            item = replace(
+                item,
+                result="partial" if partial else "success",
+                elapsed=(time.monotonic_ns() - start) // 1_000_000,
+                snapshot_id=key,
+            )
+            with self._lock:
+                if self._snapshot_request != key:
+                    return
+                self._snapshots[key] = snap
+                self._active_snapshot = key
+                self._store(item)
+        except (OSError, ValueError, OverflowError, RuntimeError, TypeError, KeyError):
+            with self._lock:
+                if self._snapshot_request == key:
+                    self.warning = "Снимок среды недоступен. Остальная диагностика работает."
+        finally:
+            with self._lock:
+                if self._snapshot_request == key:
+                    self._snapshot_request = ""
+
     def publish(self, item: Incident) -> None:
         """Publish a validated snapshot without waiting on a busy disk."""
         with self._lock:
@@ -59,9 +143,26 @@ class IncidentHistory:
                 if item.result != "running":
                     self._discarded.discard(item.operation)
                 return
+            prior = self._items.get(item.operation)
+            if item.schema == 2 and item.session == self.session and not item.snapshot_id:
+                item = replace(
+                    item, snapshot_id=prior.snapshot_id if prior else self._active_snapshot
+                )
             self._store(item)
+            if (
+                item.action in ("install", "install-chat", "remove", "remove-chat", "rollback")
+                and item.result != "running"
+            ):
+                self._active_snapshot = ""
+                self._snapshot_request = ""
             if item.result == "failed" and item.session == self.session and sources(item.stage):
-                self._recent[item.operation] = (time.time_ns() // 1_000_000, time.monotonic())
+                delay = 0
+                if item.detail and item.detail.first_error_ms is not None:
+                    delay = max(0, item.elapsed - item.detail.first_error_ms)
+                self._recent[item.operation] = (
+                    time.time_ns() // 1_000_000 - delay,
+                    time.monotonic() - delay / 1000,
+                )
                 if self.remaining():
                     self._start_scan(item)
 
@@ -71,6 +172,12 @@ class IncidentHistory:
         self._items[item.operation] = item
         if len(self._items) > MAX_HISTORY:
             expired, old = self._items.popitem(last=False)
+            if old.snapshot_id and not any(
+                r.snapshot_id == old.snapshot_id for r in self._items.values()
+            ):
+                self._snapshots.pop(old.snapshot_id, None)
+                if self._active_snapshot == old.snapshot_id:
+                    self._active_snapshot = ""
             self._recent.pop(expired, None)
             if old.result != "running":
                 self._private.discard(expired)
@@ -179,6 +286,8 @@ class IncidentHistory:
             self._stop_scans()
             self._recent.clear()
             self.persistent = keep
+            self._snapshot_request = ""
+            self._active_snapshot = ""
             if not keep:
                 self._private.update(
                     key for key, item in self._items.items() if item.result == "running"
@@ -192,6 +301,9 @@ class IncidentHistory:
                 self._items = OrderedDict(
                     (key, item) for key, item in self._items.items() if item.session == self.session
                 )
+                self._snapshots = {
+                    key: s for key, s in self._snapshots.items() if s.session_id == self.session
+                }
 
     def clear(self, *, memory_only: bool = False) -> None:
         """Queue a deletion barrier before accepting subsequent writes."""
@@ -203,6 +315,9 @@ class IncidentHistory:
             )
             self._private.clear()
             self._items.clear()
+            self._snapshots.clear()
+            self._active_snapshot = ""
+            self._snapshot_request = ""
             self._pending.clear()
             self._loading = False
             if memory_only:
@@ -245,6 +360,8 @@ class IncidentHistory:
             try:
                 if clear:
                     for path, _ in self._files():
+                        path.unlink(missing_ok=True)
+                    for path, _ in self._directory_files(self.snapshots):
                         path.unlink(missing_ok=True)
                 elif load:
                     self._restore()
@@ -291,9 +408,45 @@ class IncidentHistory:
                 kept.append(path)
         return kept
 
+    def _snapshot_files(self, kept: list[Path]) -> dict[str, Path]:
+        """Count each shared snapshot once. Prioritize the incident when space runs out."""
+        files = list(self._directory_files(self.snapshots))
+        if not files:
+            return {}
+        links: dict[str, float] = {}
+        total = 0
+        for path in kept:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            total += info.st_size
+            if path.parent == self.root:
+                try:
+                    item = Incident.read(path)
+                    if item.snapshot_id:
+                        links.setdefault(item.snapshot_id, info.st_mtime)
+                except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+                    continue
+        accepted = {}
+        for path, info in sorted(files, key=lambda row: links.get(row[0].stem, 0), reverse=True):
+            if (
+                path.suffix != ".json"
+                or path.stem not in links
+                or info.st_size > MAX_SNAPSHOT
+                or info.st_mtime < time.time() - MAX_AGE
+                or total + info.st_size > MAX_BYTES
+            ):
+                path.unlink(missing_ok=True)
+            else:
+                total += info.st_size
+                accepted[path.stem] = path
+        return accepted
+
     def _restore(self) -> None:
         saved: OrderedDict[str, Incident] = OrderedDict()
-        for path in reversed(self._prune()):
+        kept = self._prune()
+        for path in reversed(kept):
             try:
                 item = Incident.read(path)
                 if (path.parent == self.previous) != (item.schema == 1):
@@ -305,28 +458,56 @@ class IncidentHistory:
                     saved[item.operation] = item
             except (OSError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
                 self.warning = "Часть записей недоступна или повреждена."
+        restored: dict[str, Snapshot] = {}
+        try:
+            files = self._snapshot_files(kept)
+        except (OSError, ValueError):
+            files = {}
+            self.warning = "Нет доступа к снимкам среды. История операций сохранена."
+        for item in saved.values():
+            key = item.snapshot_id
+            if key and key in files and key not in restored:
+                try:
+                    restored[key] = Snapshot.read(files[key], item.session)
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError, OSError):
+                    self.warning = (
+                        "Снимок среды повреждён или недоступен. Запись операции сохранена."
+                    )
         with self._lock:
             if self.persistent and not self._clearing:
                 saved.update(self._items)
                 while len(saved) > MAX_HISTORY:
                     saved.popitem(last=False)
                 self._items = saved
+                restored.update(self._snapshots)
+                needed = {item.snapshot_id for item in saved.values()}
+                self._snapshots = {k: v for k, v in restored.items() if k in needed}
 
     def _write(self, item: Incident) -> None:
-        root = private_directory(self.root)
-        destination = root / f"{item.operation}.json"
+        self._write_file(self.root, item.operation, item.encode(), item.operation)
+        if item.snapshot_id and item.action == "environment":
+            snap = self.snapshot_for(item)
+            if snap:
+                try:
+                    self._write_file(
+                        self.snapshots, item.snapshot_id, snap.encode(local=True), item.operation
+                    )
+                except (OSError, ValueError):
+                    self.warning = "Снимок доступен только в памяти. Не удалось сохранить файл."
+        if item.result != "running":
+            self._snapshot_files(self._prune())
+
+    def _write_file(self, folder: Path, key: str, data: bytes, operation: str) -> None:
+        root = private_directory(folder)
+        destination = root / f"{key}.json"
         temp = root / f"{uuid.uuid4().hex[:16]}.part"
         stream = temp.open("xb")
         try:
             with stream:
-                stream.write(item.encode())
+                stream.write(data)
             with self._lock:
-                allowed = (
-                    self.persistent and not self._clearing and item.operation not in self._private
-                )
+                allowed = self.persistent and not self._clearing and operation not in self._private
             if allowed:
                 temp.replace(destination)
         finally:
             temp.unlink(missing_ok=True)
-        if item.result != "running":
-            self._prune()

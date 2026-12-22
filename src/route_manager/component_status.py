@@ -32,6 +32,7 @@ class Stage(IntEnum):
     LAUNCH = 26
     HELPER = 27
     VERIFY = 28
+    ENVIRONMENT = 29
     PREPARE_ROUTE = 40
     START_ROUTE = 41
     BOOTSTRAP = 42
@@ -68,6 +69,7 @@ LABELS = {
     Stage.LAUNCH: "Запуск помощника",
     Stage.HELPER: "Обслуживание компонентов",
     Stage.VERIFY: "Проверка установленной базы",
+    Stage.ENVIRONMENT: "Снимок среды Windows",
     Stage.PREPARE_ROUTE: "Проверка параметров маршрута",
     Stage.START_ROUTE: "Запуск маршрута",
     Stage.BOOTSTRAP: "Подключение Tor",

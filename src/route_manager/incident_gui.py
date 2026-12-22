@@ -27,6 +27,7 @@ class IncidentDialog(EditorDialog):
         self.entries: tuple[Incident, ...] = ()
         self.report = ""
         self._selected = ""
+        self._requested = ""
         self._future_only = False
         self._timer = ""
         self.bind("<Destroy>", self._cancel_timer)
@@ -78,11 +79,20 @@ class IncidentDialog(EditorDialog):
         extra.grid(row=5, column=0, sticky="ew", padx=16, pady=(8, 0))
         self.extended = ttk.Button(extra, command=self._windows)
         self.extended.pack(side="left")
+        self.capture = ttk.Button(extra, text="Снимок среды", command=self._capture)
+        self.capture.pack(side="left", padx=8)
+        self.models = tk.BooleanVar(self, False)
+        self.show_models = ttk.Checkbutton(
+            extra, text="Показать модели локально", variable=self.models, command=self._preview
+        )
+        self.show_models.pack(side="left")
         self.hint = tk.StringVar(self)
-        ttk.Label(extra, textvariable=self.hint, wraplength=340).pack(side="left", padx=(10, 0))
+        ttk.Label(self, textvariable=self.hint, wraplength=540).grid(
+            row=6, column=0, sticky="w", padx=16, pady=(6, 0)
+        )
         self.status = tk.StringVar(self)
         ttk.Label(self, textvariable=self.status, wraplength=540).grid(
-            row=6, column=0, sticky="w", padx=16, pady=(6, 12)
+            row=7, column=0, sticky="w", padx=16, pady=(6, 12)
         )
         self._preview()
         self._refresh()
@@ -95,13 +105,26 @@ class IncidentDialog(EditorDialog):
     def _pick(self, event: "tk.Event[tk.Misc]") -> None:
         index = self.picker.current()
         if 0 <= index < len(self.entries):
+            self.models.set(False)
             self._selected = self.entries[index].operation
             self._preview()
 
     def select_attempt(self, operation: str) -> None:
         """Pin the requested attempt, including after a later retry."""
         self._selected = operation
+        self.models.set(False)
         self._sync(force=True)
+
+    def _capture(self) -> None:
+        if self.app.admin or self.app.closing:
+            return
+        self._requested = self.history.request_snapshot(
+            self.app.entry.parent,
+            hosted=self.app.hosted,
+            simple=self.app.dashboard_simple if self.app.hosted else self.app.dumb_mode.get(),
+        )
+        if self._requested:
+            self.select_attempt(self._requested)
 
     def _refresh(self) -> None:
         self._sync()
@@ -118,6 +141,15 @@ class IncidentDialog(EditorDialog):
         self._sync()
 
     def _sync(self, *, force: bool = False) -> None:
+        capturing = self.history.capturing
+        self.capture.configure(
+            state="disabled" if capturing or self.app.closing or self.app.admin else "normal",
+            text="Проверяем среду…" if capturing else "Снимок среды",
+        )
+        if self._requested and not capturing:
+            if self._selected == self._requested:
+                force = True
+            self._requested = ""
         entries = self.history.items()
         if entries != self.entries or force:
             self.entries = entries
@@ -163,11 +195,20 @@ class IncidentDialog(EditorDialog):
 
     def _preview(self) -> None:
         index = self.picker.current()
-        self.report = (
-            self.entries[index].summary(timeline=self.timeline.get())
-            if 0 <= index < len(self.entries)
-            else ""
-        )
+        item = self.entries[index] if 0 <= index < len(self.entries) else None
+        snap = self.history.snapshot_for(item) if item and item.snapshot_id else None
+        self.show_models.configure(state="normal" if snap else "disabled")
+        if not snap:
+            self.models.set(False)
+        self.report = item.summary(timeline=self.timeline.get()) if item else ""
+        display = self.report
+        if item and item.snapshot_id:
+            detail = snap.describe() if snap else "Снимок недоступен. Запись операции сохранена."
+            if item.action == "environment":
+                self.report = detail + "\n\n" + self.report
+            else:
+                self.report += "\n\n" + detail
+            display = snap.describe(local=True) if snap and self.models.get() else self.report
         self.body.configure(state="normal")
         self.body.delete("1.0", "end")
         empty = (
@@ -175,10 +216,15 @@ class IncidentDialog(EditorDialog):
             if self._selected
             else "Пока нет записей. Здесь появятся результаты подключений, тестов и обслуживания компонентов."
         )
-        self.body.insert("1.0", self.report or empty)
+        if self._requested and self._selected == self._requested:
+            empty = "Читаем данные Windows. Можно продолжать работу. Результат появится в истории."
+        self.body.insert("1.0", display or empty)
         self.body.configure(state="disabled")
-        for control in (self.copy, self.save, self.bundle):
-            control.configure(state="normal" if self.report else "disabled")
+        self.bundle.configure(state="normal" if self.report else "disabled")
+        for control in (self.copy, self.save):
+            control.configure(
+                state="normal" if self.report and not self.models.get() else "disabled"
+            )
         self.compare.configure(
             state="normal"
             if self.report and support_report.references(self.entries[index], self.entries)
@@ -266,6 +312,7 @@ class ReportPreview(EditorDialog):
     def __init__(self, parent: IncidentDialog, item: Incident, *, compare: bool) -> None:
         super().__init__(parent, background=BG)
         self.item = item
+        self.snapshot = parent.history.snapshot_for(item)
         self.choices = support_report.references(item, parent.entries) if compare else ()
         self.files: dict[str, bytes] = {}
         self.options: dict[str, tk.BooleanVar] = {}
@@ -291,6 +338,15 @@ class ReportPreview(EditorDialog):
                 ttk.Checkbutton(row, text=label, variable=variable, command=self.rebuild).pack(
                     side="left", padx=(0, 10)
                 )
+            if self.snapshot:
+                hardware = tk.BooleanVar(self, False)
+                self.options[support_report.HARDWARE] = hardware
+                ttk.Checkbutton(
+                    self,
+                    text="Оборудование без названий моделей",
+                    variable=hardware,
+                    command=self.rebuild,
+                ).pack(anchor="w", padx=14, pady=(4, 0))
         self.pick = named(
             ttk.Combobox(self, width=72, state="readonly"),
             "Успешная попытка" if compare else "Файл архива",
@@ -325,7 +381,9 @@ class ReportPreview(EditorDialog):
         else:
             try:
                 self.files = support_report.prepare(
-                    self.item, frozenset(k for k, v in self.options.items() if v.get())
+                    self.item,
+                    frozenset(k for k, v in self.options.items() if v.get()),
+                    self.snapshot,
                 )
             except (TypeError, ValueError, KeyError, OverflowError):
                 self.files = {}
@@ -361,7 +419,7 @@ class ReportPreview(EditorDialog):
         )
         if target:
             try:
-                support_report.save_bundle(Path(target), self.item, self.files)
+                support_report.save_bundle(Path(target), self.item, self.files, self.snapshot)
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 messagebox.showerror(
                     "FLURUX",

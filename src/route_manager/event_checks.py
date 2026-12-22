@@ -236,7 +236,12 @@ def collect(item: "Incident", data: Path, end: int, deadline: float) -> tuple[Ev
     since = item.steps[-1][1]
     if item.stage in WRITES or item.stage in (Stage.RUNTIME, Stage.CHECK_STAGE):
         since = next((ms for step, ms in reversed(item.steps) if step == Stage.HELPER), since)
-    start = end - min(30_000, item.elapsed - since)
+    elapsed = (
+        item.detail.first_error_ms
+        if item.detail and item.detail.first_error_ms is not None
+        else item.elapsed
+    )
+    start = end - min(30_000, max(0, elapsed - since))
     upper = min(end + 10_000, time.time_ns() // 1_000_000)
     if upper < end:
         raise ValueError("Системное время изменилось.")

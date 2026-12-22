@@ -8,7 +8,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-0.9.4-dev-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-0.9.5-dev-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1

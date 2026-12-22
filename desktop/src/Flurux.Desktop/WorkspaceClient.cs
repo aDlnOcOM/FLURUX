@@ -48,6 +48,10 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
             options.Environment["TCL_LIBRARY"] = Path.Combine(runtime, "tcl", "tcl8.6");
             options.Environment["TK_LIBRARY"] = Path.Combine(runtime, "tcl", "tk8.6");
             options.Environment.Remove("TCLLIBPATH");
+            var tier = System.Windows.Media.RenderCapability.Tier >> 16;
+            var remote = System.Windows.SystemParameters.IsRemoteSession ? 1 : 0;
+            var motion = System.Windows.SystemParameters.ClientAreaAnimation ? 1 : 0;
+            options.Environment["FLURUX_WPF_INFO"] = $"{tier},{remote},{motion}";
             foreach (var arg in new[] { "-I", "-B", entry, "--workspace" }) options.ArgumentList.Add(arg);
             worker?.Dispose();
             job?.Dispose();

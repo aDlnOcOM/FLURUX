@@ -12,8 +12,10 @@ from route_manager.component_incident import ACTIONS, ERRORS, RESULTS, Incident
 from route_manager.component_status import LABELS, Stage
 from route_manager.event_checks import PHASES
 from route_manager.route_facts import PURPOSES
+from route_manager.system_snapshot import Snapshot
 
 OPTIONAL = ("environment.json", "events.jsonl", "windows.json")
+HARDWARE = "hardware.json"
 
 
 def references(item: Incident, entries: tuple[Incident, ...]) -> tuple[Incident, ...]:
@@ -101,9 +103,11 @@ def _json(data: object) -> bytes:
     ).encode("utf-8")
 
 
-def prepare(item: Incident, sections: frozenset[str]) -> dict[str, bytes]:
+def prepare(
+    item: Incident, sections: frozenset[str], snapshot: Snapshot | None = None
+) -> dict[str, bytes]:
     """Build the exact files shown in the preview, with no reads from disk or the network."""
-    if not sections.issubset(OPTIONAL):
+    if not sections.issubset((*OPTIONAL, HARDWARE)):
         raise ValueError("Неизвестный раздел.")
     item.__post_init__()
     if item.route:
@@ -113,7 +117,9 @@ def prepare(item: Incident, sections: frozenset[str]) -> dict[str, bytes]:
     stage = Stage(item.route.failure) if item.route and item.route.failure else item.stage
     title = ACTIONS[item.action] + (" · " + PURPOSES[item.route.purpose] if item.route else "")
     status = "Зафиксирован результат операции."
-    if item.result in ("failed", "partial"):
+    if item.action == "environment":
+        status = "Снимок отражает состояние среды на момент проверки."
+    elif item.result in ("failed", "partial"):
         status = "Подтверждён этап сбоя. Причина на уровне системы не установлена."
     elif item.result in ("incomplete", "running", "skipped"):
         status = "Данных для окончательного вывода недостаточно."
@@ -162,6 +168,14 @@ def prepare(item: Incident, sections: frozenset[str]) -> dict[str, bytes]:
         files["windows.json"] = _json(
             {"phase": item.phase, "sources": [asdict(row) for row in item.evidence]}
         )
+    if HARDWARE in sections:
+        if (
+            snapshot is None
+            or snapshot.snapshot_id != item.snapshot_id
+            or snapshot.session_id != item.session
+        ):
+            raise ValueError("Нет снимка для этой операции.")
+        files[HARDWARE] = snapshot.encode()
     files["manifest.json"] = _json(
         {
             "schema": 1,
@@ -177,9 +191,9 @@ def prepare(item: Incident, sections: frozenset[str]) -> dict[str, bytes]:
     return files
 
 
-def archive(item: Incident, preview: dict[str, bytes]) -> bytes:
+def archive(item: Incident, preview: dict[str, bytes], snapshot: Snapshot | None = None) -> bytes:
     """Fail closed if any section differs from the reviewed, allowlisted bytes."""
-    if preview != prepare(item, frozenset(preview).intersection(OPTIONAL)):
+    if preview != prepare(item, frozenset(preview).intersection((*OPTIONAL, HARDWARE)), snapshot):
         raise ValueError("Состав отчёта изменился. Подготовьте его снова.")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as target:
@@ -188,9 +202,11 @@ def archive(item: Incident, preview: dict[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
-def save_bundle(path: Path, item: Incident, preview: dict[str, bytes]) -> None:
+def save_bundle(
+    path: Path, item: Incident, preview: dict[str, bytes], snapshot: Snapshot | None = None
+) -> None:
     """Replace the user-selected ZIP only after writing the entire validated report."""
-    data = archive(item, preview)
+    data = archive(item, preview, snapshot)
     if path.suffix.lower() != ".zip":
         raise ValueError("Выберите файл ZIP.")
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:

@@ -20,12 +20,12 @@ internal static class Program
         Console.WriteLine("PASS " + step);
     }
 
-    private static async Task Until(Func<bool> condition)
+    private static async Task Until(Func<bool> condition, int timeoutSeconds = 10)
     {
         var elapsed = Stopwatch.StartNew();
         while (!condition())
         {
-            if (elapsed.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException();
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(timeoutSeconds)) throw new TimeoutException();
             await Task.Delay(30);
         }
     }
@@ -135,7 +135,7 @@ internal static class Program
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
         await Until(() => window.MovingBlocks == 0);
         Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
-        Capture(window, folder, "FLURUX-0.9.4-dev");
+        Capture(window, folder, "FLURUX-0.9.5-dev");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -151,7 +151,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-0.9.4-dev-detail");
+        Capture(window, folder, "FLURUX-0.9.5-dev-detail");
         var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
             window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");
@@ -225,6 +225,29 @@ internal static class Program
                 await Until(() => window.MovingBlocks == 0);
                 Check(state.Editor!.Content.Kind.Length > 0 && window.EditorBody.Children.Count > 0, "inline " + key);
                 Capture(window,folder,key);
+                if (key == "incidents")
+                {
+                    Click(Children<Button>(window.EditorBody).First(b => b.Content is TextBlock { Text: "Снимок среды" }));
+                    await Until(() => Children<TextBox>(window.EditorBody).Any(box =>
+                        box.IsReadOnly && box.Text.Contains("Снимок среды №") && box.Text.Contains("WPF · уровень")), 35);
+                    Capture(window, folder, "environment");
+                    Click(Children<Button>(window.EditorBody).First(b => b.Content is TextBlock { Text: "Подготовить ZIP…" }));
+                    await Until(() => state.Editor?.Key == "dialog2");
+                    var hardware = Children<CheckBox>(window.EditorBody).Single(b =>
+                        b.Content is TextBlock { Text: "Оборудование без названий моделей" });
+                    ComboBox Files() => Children<ComboBox>(window.EditorBody).Single();
+                    Check(hardware.IsChecked == false && !Files().Items.Contains("hardware.json"), "hardware is opt-in");
+                    var peer = new CheckBoxAutomationPeer(hardware);
+                    ((IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!).Toggle();
+                    await Until(() => Files().Items.Contains("hardware.json"));
+                    Files().SelectedItem = "hardware.json";
+                    await Until(() => Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly
+                        && box.Text.Contains("\"sources\"") && !box.Text.Contains("\"name\"")
+                        && !box.Text.Contains("\"session_id\"") && !box.Text.Contains("\"model\"")));
+                    Capture(window, folder, "hardware-preview");
+                    Click(window.EditorBack);
+                    await Until(() => state.Editor?.Key == "dialog1");
+                }
                 if (key == "flurux")
                 {
                     Click(Children<Button>(window.EditorBody).First(b => b.Content is "Итог"));
