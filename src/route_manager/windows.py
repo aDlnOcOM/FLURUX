@@ -299,14 +299,11 @@ def managed_process(
                 stderr=subprocess.STDOUT,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-        handle = KERNEL.OpenProcess(0x101, False, process.pid)  # SET_QUOTA | TERMINATE
-        if not handle:
+        # CPython owns the Windows handle returned by CreateProcess. Borrow it for
+        # this call only. Reopening by PID can fail under a restricted desktop token.
+        child_handle = int(getattr(process, "_handle"))
+        if not KERNEL.AssignProcessToJobObject(job, child_handle):
             raise ct.WinError(ct.get_last_error())
-        try:
-            if not KERNEL.AssignProcessToJobObject(job, handle):
-                raise ct.WinError(ct.get_last_error())
-        finally:
-            close_handle(handle)
         if input_data is not None and process.stdin is not None:
             try:
                 process.stdin.write(input_data)

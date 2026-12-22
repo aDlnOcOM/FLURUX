@@ -15,6 +15,7 @@ from pathlib import Path
 
 from route_manager import offline, route_trace
 from route_manager.operation_detail import source_attempt
+from route_manager.private_files import private_directory
 from route_manager.release_pins import TOR_FILES
 
 VERSION = "16.0.1"
@@ -35,7 +36,7 @@ HASHES = {
 FILES = frozenset(HASHES)
 
 
-def bundle_issues(root: Path) -> list[str]:
+def bundle_issues(root: Path, *, strict_access: bool = False) -> list[str]:
     """Check all five managed files without following redirected directories."""
     issues = []
     for name, expected in HASHES.items():
@@ -54,6 +55,8 @@ def bundle_issues(root: Path) -> list[str]:
         except FileNotFoundError:
             issues.append(f"{name} — отсутствует")
         except OSError:
+            if strict_access:
+                raise
             issues.append(f"{name} — нет доступа")
         except ValueError as exc:
             issues.append(f"{name} — {exc}")
@@ -147,7 +150,9 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                     "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
                 ) from last
         route_trace.mark("unpack")
-        stage = scratch / "unpacked"
+        # The bundle outlives the temporary download folder. Give new files
+        # the actual user's SID, including on a restricted administrator desktop.
+        stage = private_directory(scratch / "unpacked")
         found = set()
         with tarfile.open(archive, mode="r:gz") as bundle:
             for item in bundle:
@@ -167,7 +172,7 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                     shutil.copyfileobj(source, out)
                 found.add(item.name)
                 route_trace.mark("unpack")
-        if found != FILES or bundle_issues(stage):
+        if found != FILES or bundle_issues(stage, strict_access=True):
             raise ValueError("Файлы Tor не прошли проверку.")
         if stop.is_set():
             raise InterruptedError("Загрузка отменена.")

@@ -225,7 +225,11 @@ class Session:
                 self.emit(engine, "status", "Остановлен")
                 return
             if getattr(exc, "winerror", None) == 1223:
-                message = "Запуск zapret2 отменён при подтверждении прав."
+                message = (
+                    "Запуск zapret2 отменён при подтверждении прав."
+                    if engine == "zapret"
+                    else "Запуск Tor отменён."
+                )
                 status = "Запуск отменён"
             self.emit(engine, "status", status)
             self.emit(engine, "log", message)

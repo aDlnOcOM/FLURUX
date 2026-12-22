@@ -1,5 +1,6 @@
 """Windows connection flows for the compact workspace, using no real network or UAC."""
 
+import ctypes as ct
 import os
 import sys
 import tempfile
@@ -25,7 +26,9 @@ from route_manager.exits import ExitIP  # noqa: E402
 from route_manager.flurux_policy import MODE, WORKERS, Policy  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402
-from route_manager.simple_mode import PROFILES, ROUTES, SERVICES, SimpleOptions  # noqa: E402
+from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions  # noqa: E402
+from route_manager.tor_access import TorAccessError  # noqa: E402
+from route_manager.tor_bundle import installed_tor  # noqa: E402
 
 
 class TemplateTests(TestCase):
@@ -368,6 +371,98 @@ class SimpleDesktopTests(TestCase):
         app.mode_switch.invoke()
         p.action.invoke()
         self.assertTrue(session.stop.is_set())
+
+    def test_recover_managed_tor_once_and_keep_simple_request(self) -> None:
+        """Restore a denied managed bundle without changing the route or exit country."""
+        p, app = self.panel, self.app
+        exe = installed_tor(app.data)
+        app.tor.set(str(exe))
+        p.route.set(ROUTES["both"])
+        p.region.set("NL")
+        p.bridge.set(BRIDGES["snowflake"])
+        p.profile.set("Баланс")
+        p.services.set(SERVICES["youtube"])
+        denied = TorAccessError("tor_files", "tor_read_denied", ct.WinError(5))
+        with (
+            patch("route_manager.simple_gui.packages.chat_ready", return_value=True),
+            patch(
+                "route_manager.config.flowseal_install.require_pinned_base", return_value=self.temp
+            ),
+            patch("route_manager.gui.offline.enabled", return_value=True),
+            patch("route_manager.gui.messagebox.askokcancel") as prompt,
+            patch("route_manager.gui.install_bundle", return_value=exe) as install,
+            patch(
+                "route_manager.gui.prepare_tor",
+                side_effect=[denied, TorConfig(exe, None, "snowflake", (), 19050)],
+            ) as prepare,
+            patch("route_manager.gui.Session.start") as start,
+        ):
+            p.action.invoke()
+            self.assertTrue(app.downloading)
+            start.assert_not_called()
+            deadline = time.monotonic() + 3
+            while app.downloading and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.01)
+            self.assertFalse(app.downloading)
+            self.assertIsNone(app.tor_resume)
+            prompt.assert_not_called()
+            install.assert_called_once()
+            start.assert_called_once()
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(prepare.call_args_list[0], prepare.call_args_list[1])
+            draft = prepare.call_args.args[0]
+            self.assertEqual(
+                (draft.mode, draft.transport, draft.exit_country), ("both", "snowflake", "NL")
+            )
+            self.assertEqual(start.call_args.args[0].adaptive, p.options().policy())
+
+    def test_tor_retry_never_repeats_or_changes_external_file(self) -> None:
+        """External copies, a declined download and a second denial must stay stopped."""
+        app = self.app
+        managed = str(installed_tor(app.data))
+        denied = TorAccessError("tor_files", "tor_read_denied", ct.WinError(5))
+        with (
+            patch("route_manager.gui.offline.enabled", return_value=False),
+            patch("route_manager.gui.messagebox.askokcancel", return_value=False) as prompt,
+            patch("route_manager.gui.install_bundle") as install,
+            patch("route_manager.gui.prepare_tor", side_effect=denied),
+            patch("route_manager.gui.Session.start") as start,
+        ):
+            app.start(Settings(tor=str(self.temp / "tor.exe")), simple=True)
+            app.start(Settings(tor=managed), simple=True, tor_retried=True)
+            self.assertIn("После восстановления", app.simple.message.get())
+            prompt.assert_not_called()
+            app.start(Settings(tor=managed), simple=True)
+            prompt.assert_called_once()
+            install.assert_not_called()
+            start.assert_not_called()
+            self.assertIsNone(app.tor_resume)
+            self.assertIn("Windows 5", app.simple.message.get())
+            self.assertNotIn(str(self.temp), app.simple.message.get())
+
+    def test_cancel_tor_repair_ignores_late_success(self) -> None:
+        """Never resume a cancelled connection when its recovery worker returns."""
+        app = self.app
+        exe = installed_tor(app.data)
+        denied = TorAccessError("tor_files", "tor_read_denied", ct.WinError(5))
+        with (
+            patch("route_manager.gui.offline.enabled", return_value=True),
+            patch("route_manager.gui.install_bundle", return_value=exe),
+            patch("route_manager.gui.prepare_tor", side_effect=denied) as prepare,
+            patch("route_manager.gui.Session.start") as start,
+        ):
+            app.start(Settings(tor=str(exe)), simple=True)
+            self.assertIsNotNone(app.tor_resume)
+            app.stop()
+            deadline = time.monotonic() + 3
+            while app.downloading and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.01)
+            self.assertFalse(app.downloading)
+            self.assertIsNone(app.tor_resume)
+            prepare.assert_called_once()
+            start.assert_not_called()
 
     def test_download_chain_and_single_launch(self) -> None:
         p = self.panel

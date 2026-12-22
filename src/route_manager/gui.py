@@ -3,7 +3,7 @@ import subprocess
 import threading
 import tkinter as tk
 import webbrowser
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -69,6 +69,7 @@ from route_manager.theme import (
     apply_style,
     text_navigation,
 )
+from route_manager.tor_access import TorAccessError, tor_file_access
 from route_manager.tor_bundle import install_bundle, installed_tor
 from route_manager.tor_exits import TorExits
 from route_manager.youtube_backup import BackupError, edge_args, edge_path
@@ -147,6 +148,7 @@ class App:
         self.download_stop = threading.Event()
         self.downloading = False
         self.repair_only = False
+        self.tor_resume: Callable[[], None] | None = None
         self.session: Session | None = None
         self.pending: set[str] = set()
         self.tor_ready = False
@@ -170,7 +172,14 @@ class App:
         self.winws = tk.StringVar(value=saved.winws)
         self.strategy = tk.StringVar(value=STRATEGIES.get(saved.strategy, STRATEGIES["split"]))
         cached = installed_tor(data)
-        self.tor = tk.StringVar(value=saved.tor or (str(cached) if cached.is_file() else ""))
+        cached_path = saved.tor
+        try:
+            if not cached_path and cached.is_file():
+                cached_path = str(cached)
+        except PermissionError:
+            # Keep the managed path so the connection can diagnose and repair it.
+            cached_path = str(cached)
+        self.tor = tk.StringVar(value=cached_path)
         self.transport = tk.StringVar(
             value=TRANSPORTS.get(saved.transport, TRANSPORTS["webtunnel"])
         )
@@ -1071,7 +1080,7 @@ class App:
         else:
             self.start(draft)
 
-    def _get_tor(self, *, repair: bool = False) -> bool:
+    def _get_tor(self, *, repair: bool = False, resume: Callable[[], None] | None = None) -> bool:
         if (
             self.admin
             or self.closing
@@ -1087,7 +1096,15 @@ class App:
             return False
         if repair and self.simple.request:
             return False
-        if not messagebox.askokcancel(
+        if resume:
+            if not offline.enabled() and not messagebox.askokcancel(
+                "Восстановление Tor",
+                "Windows отказала в доступе к файлам Tor. Скачать проверенный комплект (23 МБ) "
+                "и повторить подключение один раз? Старая папка останется в резервной копии.",
+                parent=self.root,
+            ):
+                return False
+        elif not messagebox.askokcancel(
             "Восстановление Tor" if repair else "Первое подключение через Tor",
             (
                 "Проверить и восстановить Tor из локального комплекта?"
@@ -1104,18 +1121,23 @@ class App:
             return False
         self.downloading = True
         self.repair_only = repair
+        self.tor_resume = resume
         if repair:
             self.settings_feedback.set("Проверяем файлы Tor…")
         self.download_stop.clear()
         self.status["tor"].configure(
-            text="Распаковка Tor…" if offline.enabled() else "Загрузка Tor…"
+            text="Восстановление Tor…"
+            if resume
+            else "Распаковка Tor…"
+            if offline.enabled()
+            else "Загрузка Tor…"
         )
         self._refresh_controls()
         attempt = Attempt(self.incidents, "tor", "download", simple=self.dumb_mode.get())
 
         def download() -> None:
             try:
-                with attempt.watch(self.download_stop):
+                with attempt.watch(self.download_stop), tor_file_access("tor_repair"):
                     exe = install_bundle(
                         self.data,
                         self.download_stop,
@@ -1144,7 +1166,12 @@ class App:
         return True
 
     def start(
-        self, prepared: Settings | None = None, *, simple: bool = False, temporary: bool = False
+        self,
+        prepared: Settings | None = None,
+        *,
+        simple: bool = False,
+        temporary: bool = False,
+        tor_retried: bool = False,
     ) -> None:
         """Validate and launch the chosen session."""
         if (
@@ -1175,6 +1202,8 @@ class App:
             if not simple and not temporary:
                 save_settings(self.settings_path, settings)
         except (OSError, ValueError) as exc:
+            if tor_retried and isinstance(exc, TorAccessError) and exc.can_repair:
+                exc = TorAccessError(exc.stage, "tor_retry_denied", exc)
             if settings is not None:
                 attempt = Attempt(
                     self.incidents,
@@ -1190,12 +1219,28 @@ class App:
                 attempt.finish()
                 if simple and attempt.item:
                     self.simple.failed_operation = attempt.item.operation
+                if (
+                    not tor_retried
+                    and isinstance(exc, TorAccessError)
+                    and exc.can_repair
+                    and Path(settings.tor) == installed_tor(self.data)
+                ):
+                    self._log("tor", str(exc))
+                    resume = partial(
+                        self.start, settings, simple=simple, temporary=temporary, tor_retried=True
+                    )
+                    if self._get_tor(resume=resume):
+                        return
             if simple:
                 self.simple.message.set(str(exc))
                 self._log("app", str(exc))
                 self._refresh_controls()
                 return
-            if not temporary and (prepared is not None or self.mode.get() == MODES["zapret"]):
+            if (
+                not temporary
+                and not isinstance(exc, TorAccessError)
+                and (prepared is not None or self.mode.get() == MODES["zapret"])
+            ):
                 self.show_zapret()
                 if not self.zapret.present:
                     self.zapret.show_setup_for_profile()
@@ -1444,6 +1489,7 @@ class App:
                         self.settings_feedback.set(event.message)
             elif event.kind in ("downloaded", "download-error"):
                 repair, self.repair_only = self.repair_only, False
+                resume, self.tor_resume = self.tor_resume, None
                 self.downloading = False
                 if repair:
                     self.settings_feedback.set("Восстановление отменено.")
@@ -1452,7 +1498,10 @@ class App:
                 if not self.closing and not self.download_stop.is_set():
                     if event.kind == "downloaded":
                         self.tor.set(event.message)
-                        if repair:
+                        if resume:
+                            self.simple.failed_operation = ""
+                            resume()
+                        elif repair:
                             try:
                                 saved = load_settings(self.settings_path)
                                 save_settings(self.settings_path, replace(saved, tor=event.message))
@@ -1468,8 +1517,14 @@ class App:
                         self.settings_feedback.set(event.message)
                     elif self.simple.request:
                         self.simple.cancel()
+                    elif resume and self.dumb_mode.get():
+                        self._log("tor", event.message)
                     else:
-                        messagebox.showerror("Загрузка Tor", event.message, parent=self.root)
+                        messagebox.showerror(
+                            "Восстановление Tor" if resume else "Загрузка Tor",
+                            event.message,
+                            parent=self.root,
+                        )
             elif event.kind == "status":
                 if self.services.busy and event.engine == "zapret" and not event.ready:
                     self.diagnostics.cancel.set()

@@ -11,6 +11,7 @@ from route_manager.noise import Noise, https_path, stored
 from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
 from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
+from route_manager.tor_access import TorAccessError, tor_file_access
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -315,8 +316,9 @@ def socks_port(value: str) -> int:
 
 def prepare_tor(settings: Settings) -> TorConfig:
     """Validate Tor settings before a session starts."""
-    exe = executable(settings.tor, "tor.exe")
-    verify_external(exe, "tor")
+    with tor_file_access("tor_files"):
+        exe = executable(settings.tor, "tor.exe")
+        verify_external(exe, "tor")
     transport = settings.transport
     if transport not in TRANSPORTS:
         raise ValueError("Выберите транспорт Tor.")
@@ -331,7 +333,10 @@ def prepare_tor(settings: Settings) -> TorConfig:
     bridges = parse_bridge_lines(bridge_sets[transport], transport)
     if not bridges and transport == "snowflake":
         try:
-            bridges = bundled_snowflake(exe)
+            with tor_file_access("tor_bridges"):
+                bridges = bundled_snowflake(exe)
+        except TorAccessError:
+            raise
         except (KeyError, OSError, TypeError, ValueError):
             bridges = ()
     if not bridges:
@@ -344,14 +349,16 @@ def prepare_tor(settings: Settings) -> TorConfig:
         exe.parent.parent / "pluggable_transports",
         exe.parent,
     )
-    plugin = next(
-        (folder / name for name in names for folder in folders if (folder / name).is_file()), None
-    )
-    if plugin is None:
-        raise ValueError(
-            "Распакуйте Tor Expert Bundle целиком. Для моста нужен транспорт из сборки."
+    with tor_file_access("tor_transport"):
+        plugin = next(
+            (folder / name for name in names for folder in folders if (folder / name).is_file()),
+            None,
         )
-    verify_external(plugin, plugin.stem)
+        if plugin is None:
+            raise ValueError(
+                "Распакуйте Tor Expert Bundle целиком. Для моста нужен транспорт из сборки."
+            )
+        verify_external(plugin, plugin.stem)
     return TorConfig(exe, plugin, transport, bridges, port, settings.noise())
 
 
