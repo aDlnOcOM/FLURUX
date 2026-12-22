@@ -34,6 +34,27 @@ def configured(kind: str) -> dict:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_zapret_comparison_is_searchable_offline(self) -> None:
+        """Find both engine generations and the FLURUX workflow in one article."""
+        for query in (
+            "Сравнение Zapret",
+            "Zapret, Zapret2, Zapret-FLURUX",
+            "winws.exe winws2.exe",
+            "zapret2 что выбрать",
+            "запрет 2",
+        ):
+            with self.subTest(query=query):
+                first = search(query)[0]
+                self.assertEqual(first.key, "zapret_comparison")
+                for term in (
+                    "winws.exe",
+                    "winws2.exe",
+                    "Flowseal 2.0.0",
+                    "Автоподбор",
+                    "внешний IP",
+                ):
+                    self.assertIn(term, first.text)
+
     def test_offline_help_covers_every_strategy(self) -> None:
         self.assertEqual(set(ROUTES), set(STRATEGIES))
         self.assertEqual(len(ARTICLES), len({a.key for a in ARTICLES}))

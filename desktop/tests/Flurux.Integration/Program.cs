@@ -251,6 +251,13 @@ internal static class Program
                     query.Text = "Discord";
                     await Until(() => Children<ListBox>(window.EditorBody).Single().Items.Count is >0 and <40);
                     Check(query.Text == "Discord", "help search survives refresh");
+                    Children<TextBox>(window.EditorBody).First(b => !b.IsReadOnly).Text = "Сравнение Zapret";
+                    await Until(() => Children<TextBox>(window.EditorBody).Any(box =>
+                        box.IsReadOnly && box.Text.Contains("winws.exe") && box.Text.Contains("winws2.exe")
+                        && box.Text.Contains("Zapret-FLURUX") && box.Text.Contains("Автоподбор")));
+                    await Until(() => window.MovingBlocks == 0);
+                    Check(window.Editor.IsVisible && !window.Home.IsVisible, "inline Zapret comparison");
+                    Capture(window, folder, "zapret-comparison");
                 }
                 Click(window.EditorBack);
                 await Until(() => window.Home.IsVisible);
