@@ -1,5 +1,9 @@
 # FLURUX
 
+**[Скачать 0.9.3-dev для Windows x64](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.3-dev/FLURUX-0.9.3-dev-Setup-x64.exe)** · [Файлы и описание](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.9.3-dev) · [Стабильная 0.8.2](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.8.2)
+
+В тестовой версии откройте **Zapret-FLURUX → Итог → Этапы**. Здесь видно, где возникла задержка, сколько раз перезапускался маршрут и сколько ресурсов использовал winws2. Чтобы изучить отчёт без подключения, распакуйте [документацию и примеры](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.3-dev/FLURUX-0.9.3-dev-Docs-ru.zip) и откройте `examples/DEMO-COST.json` через **Итог → Открыть JSON…**.
+
 **Ветка 0.9.3-dev** · [Установка и изменения интерфейса](releases/v0.9.3-dev.md). В обычном режиме FLURUX открывает настройки, диагностику, помощника и редакторы в главном окне WPF. **Esc** возвращает назад. **Ctrl+Tab** и **Ctrl+Shift+Tab** переключают вкладки полного режима. Кнопка паузы на главной странице отключает вращение колец и появление блоков. Системный VPN запрашивает подтверждение перед запуском отдельного окна с правами администратора. Установщик использует папку «FLURUX Dev» и отдельный профиль.
 
 Для сборки Dev используйте 64-разрядный Python 3.12, .NET SDK 10, Rust из `core/rust-toolchain.toml`, Visual Studio 2022 с компонентами C++ и Windows SDK. Подготовьте среду командой `uv sync --python 3.12`. Запустите `tools\Build-Dev.ps1 -Runtime <путь-к-архиву-CPython> -TestInstaller`. Поддерживается архив с SHA-256 из раздела сборки ниже. Результаты находятся в `artifacts\dev`. Запуск `run.pyw` из исходников открывает только редакторы.
