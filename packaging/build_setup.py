@@ -247,7 +247,16 @@ def compile_gui(
     subprocess.run(
         ["mt.exe", "-nologo", f"-inputresource:{target};#1", f"-out:{manifest}"], check=True
     )
-    levels = ET.parse(manifest).findall(".//{*}requestedExecutionLevel")
+    embedded = ET.parse(manifest)
+    levels = embedded.findall(".//{*}requestedExecutionLevel")
+    if components and not any(
+        item.get("name") == "Microsoft.Windows.Common-Controls"
+        and item.get("version") == "6.0.0.0"
+        and item.get("publicKeyToken") == "6595b64144ccf1df"
+        and item.get("processorArchitecture") in ("*", "amd64")
+        for item in embedded.findall(".//{*}dependentAssembly/{*}assemblyIdentity")
+    ):
+        raise ValueError("Component dialog requires Common Controls 6")
     expected = "requireAdministrator" if components else "asInvoker"
     if (
         len(levels) != 1
@@ -257,7 +266,50 @@ def compile_gui(
         raise ValueError(f"{target.name} has an unexpected Windows execution level")
 
 
-def build_setup(guard: Path, runtime: Path, output: Path) -> None:
+def _test_dialog(temp: Path, pair: Path, installer: Path, app: Path, desktop: Path) -> None:
+    exe = temp / "test-setup-dialog.exe"
+    subprocess.run(
+        [
+            "cl.exe",
+            "/nologo",
+            "/utf-8",
+            "/std:c++17",
+            "/EHsc",
+            "/W4",
+            "/DUNICODE",
+            "/D_UNICODE",
+            "/FI" + str(pair),
+            str(ROOT / "tests/native/setup_dialog.cpp"),
+            "/Fe" + str(exe),
+            "user32.lib",
+            "shell32.lib",
+            "msi.lib",
+            "ole32.lib",
+            "uuid.lib",
+            "gdi32.lib",
+            "bcrypt.lib",
+            "advapi32.lib",
+            "wevtapi.lib",
+            "oleaut32.lib",
+        ],
+        cwd=temp,
+        check=True,
+    )
+    fixture = temp / "folders"
+    for label in ("empty", "foreign", "intact", "mixed"):
+        (fixture / label).mkdir(parents=True)
+    (fixture / "foreign" / "notes.txt").write_text("other", encoding="ascii")
+    for label in ("intact", "mixed"):
+        folder = fixture / label
+        shutil.copyfile(app, folder / "FLURUX.exe")
+        if label == "intact":
+            shutil.copyfile(desktop, folder / "FLURUX.Desktop.exe")
+        else:
+            (folder / "FLURUX.Desktop.exe").write_bytes(b"wrong")
+    subprocess.run([exe, installer, fixture], cwd=temp, check=True, timeout=45)
+
+
+def build_setup(guard: Path, runtime: Path, output: Path, *, test_dialog: bool = False) -> None:
     """Build launcher, runtime MSI and single-file Setup without adding Python packages."""
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +363,11 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         max_folder = 258 - max(len(str(p).encode("utf-16le")) // 2 for p in paths)
         pair = temp / "dev_pair.h"
         declarations = ["#define FLURUX_DEV_PAIR 1"]
-        for key, binary in (("launcher", app), ("desktop", files[Path("FLURUX.Desktop.exe")])):
+        for key, binary in (
+            ("launcher", app),
+            ("desktop", files[Path("FLURUX.Desktop.exe")]),
+            ("devGuard", guard),
+        ):
             with binary.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").digest()
             values = ",".join(str(byte) for byte in digest)
@@ -365,6 +421,8 @@ def build_setup(guard: Path, runtime: Path, output: Path) -> None:
         )
         # Copy out of the private build directory so a shared release inherits its destination ACL.
         check_x64(installer)
+        if test_dialog:
+            _test_dialog(temp, pair, installer, app, files[Path("FLURUX.Desktop.exe")])
         shutil.copyfile(components, output.parent / components.name)
         staged = output.with_name("." + uuid.uuid4().hex + ".tmp")
         try:
@@ -379,5 +437,6 @@ if __name__ == "__main__":
     parser.add_argument("guard", type=Path)
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--test-dialog", action="store_true")
     opts = parser.parse_args()
-    build_setup(opts.guard, opts.runtime, opts.output)
+    build_setup(opts.guard, opts.runtime, opts.output, test_dialog=opts.test_dialog)

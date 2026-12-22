@@ -12,7 +12,9 @@ $setup = Join-Path $output 'FLURUX-0.9.5-dev-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1
-    & .\packaging\build_dev.cmd $archive $setup
+    $testArgs = @()
+    if ($TestInstaller) { $testArgs += '--test-dialog' }
+    & .\packaging\build_dev.cmd $archive $setup @testArgs
     if ($LASTEXITCODE -ne 0) { throw "Dev setup failed ($LASTEXITCODE)" }
     if ($TestInstaller) {
         & .\.venv\Scripts\python.exe -B .\packaging\check_dev.py $setup

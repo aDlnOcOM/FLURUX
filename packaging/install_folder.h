@@ -30,7 +30,9 @@ static fs::path known_folder(REFKNOWNFOLDERID id) {
     return folder;
 }
 
-static bool valid_folder(const fs::path& folder, std::wstring& problem, bool recover = false) {
+static bool valid_folder(const fs::path& folder, std::wstring& problem, bool recover = false,
+                         bool* desktopFound = nullptr) {
+    if (desktopFound) *desktopFound = false;
     problem.clear();
     const auto reject = [&problem](const std::wstring& message) {
         problem = message;
@@ -73,7 +75,10 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem, bool rec
     if (!fs::exists(folder, error)) return error ? reject(inaccessible) : true;
     if (fs::is_empty(folder, error)) return true;
     if (error) return reject(inaccessible);
-    if (recover && known_flurux_desktop(folder)) return true;
+    if (recover && known_flurux_desktop(folder)) {
+        if (desktopFound) *desktopFound = true;
+        return true;
+    }
     if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev").c_str()))
         return reject(occupied);
     // Uninstall leaves manually added engines and administrator profiles in place.
@@ -86,4 +91,29 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem, bool rec
         if (!(attributes&FILE_ATTRIBUTE_DIRECTORY)) return reject(occupied);
     }
     return true;
+}
+
+// Cleanup can re-register files with MSI before removal. Never offer it on
+// the strength of a shortcut, an unrelated file or an unreadable directory.
+static bool cleanup_available(const fs::path& folder) noexcept {
+    try {
+        bool desktop = false;
+        std::wstring problem;
+        if (!valid_folder(folder, problem, true, &desktop)) return false;
+        if (desktop) return true;
+#ifdef FLURUX_DEV_PAIR
+        if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev").c_str()))
+            return false;
+        const auto security = folder / L"Security";
+        std::set<fs::path> checked;
+        if (!inventory::ordinary_tree(security, checked)) return false;
+        inventory::Algorithm alg;
+        return BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+               inventory::matches(security / L"FluruxGuard.exe", alg.value, devGuardSize, devGuardDigest);
+#else
+        return false;
+#endif
+    } catch (...) {
+        return false;
+    }
 }

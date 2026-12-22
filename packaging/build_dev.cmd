@@ -11,5 +11,7 @@ if defined _CL_ exit /b 2
 if /i not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 2
 call "%~dp0..\security\Build-Guard.cmd"
 if errorlevel 1 exit /b 1
-"%~dp0..\.venv\Scripts\python.exe" -B "%~dp0build_setup.py" "%~dp0..\security\build\FluruxGuard.exe" "%~1" "%~2"
+set "DIALOG_TEST="
+if "%~3"=="--test-dialog" set "DIALOG_TEST=--test-dialog"
+"%~dp0..\.venv\Scripts\python.exe" -B "%~dp0build_setup.py" "%~dp0..\security\build\FluruxGuard.exe" "%~1" "%~2" %DIALOG_TEST%
 exit /b %errorlevel%

@@ -232,13 +232,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
             !installed ? Action::Install : choice.older ? Action::Update : Action::Repair);
         trace.note(Step::Prepare);
         MsiSetInternalUI(INSTALLUILEVEL_BASIC,nullptr);
-        if (remove && !installed && !known_flurux_desktop(choice.folder)) {
-            const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev";
-            if (_wcsicmp(choice.folder.c_str(), system.c_str()) || !leftovers(system)) {
-                MessageBoxW(nullptr, L"В этой папке не найдено остатков установки FLURUX. "
-                    L"Проверьте путь к прежней версии.", L"FLURUX", MB_OK | MB_ICONINFORMATION);
-                return trace.result(Step::Result,Kind::Check,ERROR_UNKNOWN_PRODUCT);
-            }
+        if (remove && !installed && !cleanup_available(choice.folder)) {
+            MessageBoxW(nullptr, L"В этой папке не найдено остатков установки FLURUX. "
+                L"Проверьте путь к прежней версии.", L"FLURUX", MB_OK | MB_ICONINFORMATION);
+            return trace.result(Step::Result,Kind::Check,ERROR_UNKNOWN_PRODUCT);
         }
         trace.note(Step::Prepare,Kind::Check);
         trace.note(Step::Payload);

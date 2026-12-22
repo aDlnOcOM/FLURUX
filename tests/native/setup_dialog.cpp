@@ -30,8 +30,25 @@ static bool fits(HWND label) {
     return need.bottom <= bounds.bottom && need.right <= bounds.right;
 }
 
+static bool cleanup_state(HWND window, SetupChoice& choice, const fs::path& path, bool expected) {
+    SetDlgItemTextW(window, IDC_FOLDER, path.c_str());
+    const auto remove = GetDlgItem(window, IDC_REMOVE);
+    auto visible = [&] { return (GetWindowLongW(remove, GWL_STYLE) & WS_VISIBLE) != 0; };
+    if (visible() || IsWindowEnabled(remove)) return false;
+    for (int i=0; i<500; ++i) {
+        SendMessageW(window, WM_TIMER, cleanupTimer, 0);
+        if (!choice.changed && !choice.scan.valid()) {
+            if (visible() != expected || !!IsWindowEnabled(remove) != expected) return false;
+            if (!expected) SendMessageW(window, WM_COMMAND, IDC_REMOVE, 0);
+            return IsWindow(window) && IsWindowEnabled(GetDlgItem(window,IDOK));
+        }
+        Sleep(10);
+    }
+    return false;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2 && argc != 5) return 1;
+    if (argc != 2 && argc != 3 && argc != 5) return 1;
     const auto file = fs::absolute(argv[1]);
     auto exe = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!exe) return 2;
@@ -78,8 +95,21 @@ int wmain(int argc, wchar_t** argv) {
         if (std::wstring(text) != (mode == 0 ? L"&Установить" :
                 mode == 2 ? L"&Обновить и восстановить" : L"&Восстановить")) return 9;
         if (mode) {
+            if (!IsWindowEnabled(GetDlgItem(dlg,IDC_REMOVE)) ||
+                !(GetWindowLongW(GetDlgItem(dlg,IDC_REMOVE),GWL_STYLE) & WS_VISIBLE)) return 23;
             if (!fits(GetDlgItem(dlg, IDC_DETAIL))) return 10;
         } else {
+            if (!cleanup_state(dlg, choice, target, false)) return 24;
+            if (argc == 3) {
+                const auto fixture = fs::absolute(argv[2]);
+                if (!cleanup_state(dlg, choice, fixture / L"empty", false)) return 25;
+                if (!cleanup_state(dlg, choice, fixture / L"foreign", false)) return 26;
+                if (!cleanup_state(dlg, choice, fixture / L"intact", true)) return 27;
+                if (!cleanup_state(dlg, choice, fixture / L"mixed", false)) return 28;
+                SetDlgItemTextW(dlg, IDC_FOLDER, (fixture / L"intact").c_str());
+                SendMessageW(dlg, WM_TIMER, cleanupTimer, 0);
+                if (!cleanup_state(dlg, choice, target, false)) return 29;
+            }
             for (auto item = GetWindow(dlg, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT)) {
                 GetClassNameW(item, text, ARRAYSIZE(text));
                 if (!_wcsicmp(text, L"Static") && !fits(item)) return 11;

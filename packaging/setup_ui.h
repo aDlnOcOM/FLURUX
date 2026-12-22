@@ -1,5 +1,6 @@
 #pragma once
 #include <shobjidl.h>
+#include <future>
 #include <wrl/client.h>
 #include "setup_ids.h"
 
@@ -10,6 +11,9 @@ struct SetupChoice {
     bool newer = false;
     std::wstring detail;
     void (*diagnostics)(HWND) = nullptr;
+    std::future<bool> scan;
+    fs::path checking;
+    bool changed = false;
 };
 
 #include "install_folder.h"
@@ -82,6 +86,49 @@ static void browse(HWND owner) {
     }
 }
 
+constexpr UINT_PTR cleanupTimer = 56;
+
+static fs::path dialog_folder(HWND window) {
+    wchar_t text[32768]{};
+    GetDlgItemTextW(window, IDC_FOLDER, text, ARRAYSIZE(text));
+    return entered_folder(text);
+}
+
+static void cleanup_button(HWND window, bool enabled) {
+    const HWND button = GetDlgItem(window, IDC_REMOVE);
+    EnableWindow(button, enabled);
+    ShowWindow(button, enabled ? SW_SHOWNA : SW_HIDE);
+}
+
+static void schedule_cleanup_check(HWND window, SetupChoice& choice) {
+    cleanup_button(window, false);
+    choice.changed = true;
+    SetTimer(window, cleanupTimer, 250, nullptr);
+}
+
+// One worker at a time. Discard the result if the path changed while reading.
+static void update_cleanup(HWND window, SetupChoice& choice) {
+    if (choice.scan.valid()) {
+        if (choice.scan.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+            return;
+        const bool found = choice.scan.get();
+        if (!choice.changed && choice.checking == dialog_folder(window)) {
+            KillTimer(window, cleanupTimer);
+            cleanup_button(window, found);
+            return;
+        }
+    }
+    choice.changed = false;
+    choice.checking = dialog_folder(window);
+    try {
+        choice.scan = std::async(std::launch::async, cleanup_available, choice.checking);
+        SetTimer(window, cleanupTimer, 70, nullptr);
+    } catch (...) {
+        KillTimer(window, cleanupTimer);
+        cleanup_button(window, false);
+    }
+}
+
 static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
     auto choice = reinterpret_cast<SetupChoice*>(GetWindowLongPtrW(window, DWLP_USER));
     try {
@@ -94,8 +141,20 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
                 SetDlgItemTextW(window, IDC_DETAIL, choice->detail.c_str());
                 if (choice->older) SetDlgItemTextW(window, IDOK, L"&Обновить и восстановить");
                 if (choice->newer) EnableWindow(GetDlgItem(window, IDOK), FALSE);
+            } else {
+                schedule_cleanup_check(window, *choice);
             }
             return TRUE;
+        }
+        if (choice && choice->version.empty()) {
+            if (msg == WM_TIMER && wparam == cleanupTimer) {
+                update_cleanup(window, *choice);
+                return TRUE;
+            }
+            if ((msg == WM_COMMAND && LOWORD(wparam) == IDC_FOLDER && HIWORD(wparam) == EN_CHANGE) ||
+                (msg == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE))
+                schedule_cleanup_check(window, *choice);
+            if (msg == WM_DESTROY) KillTimer(window, cleanupTimer);
         }
         if (msg == WM_CLOSE) { EndDialog(window, IDCANCEL); return TRUE; }
         if (msg != WM_COMMAND || !choice) return FALSE;
@@ -115,9 +174,13 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
         case IDOK:
             if (choice->newer && LOWORD(wparam) == IDOK) return TRUE;
             if (choice->version.empty()) {
-                wchar_t text[32768]{};
-                GetDlgItemTextW(window, IDC_FOLDER, text, ARRAYSIZE(text));
-                const auto folder = entered_folder(text);
+                const auto folder = dialog_folder(window);
+                if (LOWORD(wparam) == IDC_REMOVE &&
+                    (!IsWindowEnabled(GetDlgItem(window, IDC_REMOVE)) ||
+                     folder != choice->checking || !cleanup_available(folder))) {
+                    schedule_cleanup_check(window, *choice);
+                    return TRUE;
+                }
                 std::wstring hint;
                 if (!valid_folder(folder, hint, true)) {
                     MessageBoxW(window, hint.c_str(),
@@ -134,7 +197,7 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
                 choice->folder = folder;
             }
             if (LOWORD(wparam) == IDC_REMOVE) {
-                const auto prompt = L"Удалить FLURUX и оба ярлыка?\n" + choice->folder.native() +
+                const auto prompt = (choice->version.empty() ? L"Удалить остатки FLURUX Dev и ярлыки?\n" : L"Удалить FLURUX Dev и оба ярлыка?\n") + choice->folder.native() +
                     L"\n\nНастройки, профили и отдельно загруженные движки сохранятся. "
                     L"Если включена блокировка сети, сначала снимите её в разделе «Каскады».";
                 if (MessageBoxW(window, prompt.c_str(), L"Удаление FLURUX",
