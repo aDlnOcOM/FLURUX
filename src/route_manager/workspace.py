@@ -149,17 +149,39 @@ class DesktopChannel:
                     "error": options.get("-icon") == "error",
                 }
             }
-            sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
-            sys.stdout.buffer.flush()
-            self.answer.wait()
+            try:
+                sys.stdout.buffer.write(
+                    json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
+                )
+                sys.stdout.buffer.flush()
+                self.answer.wait()
+            except OSError:
+                self._disconnect()
+        confirmed = self.confirmed and not self.closed
         if kind == "yesno":
-            return "yes" if self.confirmed else "no"
-        return "ok" if kind == "ok" or self.confirmed else "cancel"
+            return "yes" if confirmed else "no"
+        return "ok" if kind == "ok" or confirmed else "cancel"
+
+    def _disconnect(self) -> None:
+        # A full queue must not delay shutdown or start another route without its owner.
+        with self._admission:
+            if self.closed:
+                return
+            self.closed = True
+            self.answer.set()
+            while True:
+                try:
+                    self.inbox.get_nowait()
+                except Empty:
+                    break
+            self.inbox.put_nowait(("close", ""))
 
     def _enqueue(self, command: tuple[str, str]) -> None:
         # Once an edit is refused, do not execute a dependent save/start behind it.
         # Keep consuming input so prompt answers and EOF still reach the owner.
         with self._admission:
+            if self.closed:
+                return
             if not self._rejected:
                 try:
                     self.inbox.put_nowait(command)
@@ -178,7 +200,7 @@ class DesktopChannel:
 
     def _read(self) -> None:
         try:
-            while data := sys.stdin.buffer.readline(EDIT_LIMIT + 1):
+            while not self.closed and (data := sys.stdin.buffer.readline(EDIT_LIMIT + 1)):
                 command = parse(data)
                 if command[0] == "close":
                     break
@@ -191,9 +213,7 @@ class DesktopChannel:
         except (OSError, ValueError, RecursionError):
             pass
         finally:
-            self.closed = True
-            self.answer.set()
-            self.inbox.put(("close", ""))
+            self._disconnect()
 
 
 class Workspace:
@@ -469,6 +489,9 @@ class Workspace:
         app = self.app
         if app.closing:
             return
+        if self.channel and self.channel.closed:
+            app.close()
+            return
         try:
             # Poll the lightweight queue frequently. Only traverse idle forms five times per second.
             changed = bool(app.editor_request)
@@ -480,6 +503,9 @@ class Workspace:
                     op, value = self.inbox.get_nowait()
                 except Empty:
                     break
+                if self.channel and self.channel.closed:
+                    app.close()
+                    return
                 if op == "display-stats":
                     if len(value) <= 96:
                         os.environ["FLURUX_WPF_STATS"] = value

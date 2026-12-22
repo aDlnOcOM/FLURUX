@@ -64,6 +64,39 @@ class MigrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(data)
 
+    def test_disconnect_preempts_a_full_queue(self) -> None:
+        """Drop pending commands on EOF, a malformed frame or an explicit close."""
+        for ending in (b"", b"bad\n", b'["close",""]\n'):
+            with (
+                self.subTest(ending=ending),
+                patch("route_manager.workspace.enable_inline"),
+                patch("sys.stdin") as source,
+            ):
+                source.buffer = io.BytesIO(b'["start",""]\n' * 80 + ending)
+                channel = DesktopChannel(Mock())
+                self.assertTrue(channel.answer.wait(2))
+                # Synchronize with the end of the queue drain before inspecting it.
+                channel._enqueue(("start", ""))
+                self.assertTrue(channel.closed)
+                self.assertEqual(channel.inbox.get_nowait(), ("close", ""))
+                self.assertTrue(channel.inbox.empty())
+
+    def test_lost_output_cancels_confirmation(self) -> None:
+        """Refuse a pending action when the dashboard cannot display the question."""
+        with (
+            patch("route_manager.workspace.enable_inline"),
+            patch("route_manager.workspace.threading.Thread"),
+            patch("sys.stdout") as sink,
+        ):
+            channel = DesktopChannel(Mock())
+            channel._enqueue(("start", ""))
+            sink.buffer.flush.side_effect = BrokenPipeError()
+            self.assertEqual(channel._prompt("-type", "yesno"), "no")
+            self.assertTrue(channel.closed)
+            self.assertEqual(channel._prompt("-type", "okcancel"), "cancel")
+            self.assertEqual(channel.inbox.get_nowait(), ("close", ""))
+            self.assertTrue(channel.inbox.empty())
+
     def test_overload_acknowledges_refused_commands_and_resumes(self) -> None:
         """A burst must not impersonate a client shutdown or delay a question response."""
         for count in (64, 65, 256):
@@ -115,6 +148,26 @@ class DashboardTests(unittest.TestCase):
         for task in self.root.tk.call("after", "info"):
             self.root.after_cancel(task)
         self.root.destroy()
+
+    def test_owner_loss_stops_the_dashboard_before_dispatch(self) -> None:
+        """Close the controller even when a command was dequeued during a disconnect."""
+        with patch("route_manager.workspace.threading.Thread"):
+            channel = DesktopChannel(self.root)
+        self.view.channel = channel
+        self.view.inbox = channel.inbox
+
+        def disconnected() -> tuple[str, str]:
+            channel.closed = True
+            return "start", ""
+
+        with (
+            patch.object(channel.inbox, "get_nowait", side_effect=disconnected),
+            patch.object(self.view, "execute") as execute,
+        ):
+            self.view._poll()
+            execute.assert_not_called()
+            self.assertTrue(self.app.closing)
+            self.assertTrue(self.app.check_stop.is_set())
 
     def test_network_history_and_review(self) -> None:
         """Use the visible summary controls to forget a group and replay a report."""
