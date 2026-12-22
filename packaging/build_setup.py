@@ -25,6 +25,15 @@ with (ROOT / "pyproject.toml").open("rb") as project:
     VERSION = tomllib.load(project)["project"]["version"]
 RUNTIME_SHA256 = "93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5"
 SOURCE = ROOT / "packaging"
+# Published Full-STANDALONE 0.9.6-dev (0f2b776). A failed MSI rollback can
+# restore these exact files but lose the registration and the cached package.
+PREVIOUS_STANDALONE = {
+    "oldLauncher": (195584, "43ef53b7910ccb916c5d8c34a564e28cc52ed289b18a3b1d21aeb72ef8219014"),
+    "oldDesktop": (64792612, "93a83405674c934dc30c92cb6dd4c087f44914596f2154d278f8ed5aa75f4397"),
+    "oldInventory": (94334, "596f0c2a3ac9cad23b082983cfcdb38f0d5c45e528a604931d184d2accb5cdea"),
+    "oldArchive": (23767908, "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b"),
+    "oldNotes": (8549, "ef95fe658fbe82ec2031454f250b65d443de704caa1348e5b09a3a2d8163b0ff"),
+}
 
 
 def identity() -> str:
@@ -421,17 +430,27 @@ def build_setup(
         max_folder = 258 - max(len(str(p).encode("utf-16le")) // 2 for p in paths)
         pair = temp / "dev_pair.h"
         declarations = ["#define FLURUX_DEV_PAIR 1"]
+        package_pins: dict[str, tuple[int, str]] = {}
+        if standalone:
+            declarations.append("#define FLURUX_PREVIOUS_STANDALONE 1")
+            package_pins.update(PREVIOUS_STANDALONE)
         for key, binary in (
             ("launcher", app),
             ("desktop", files[Path("FLURUX.Desktop.exe")]),
             ("devGuard", guard),
         ):
             with binary.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").digest()
-            values = ",".join(str(byte) for byte in digest)
+                package_pins[key] = (
+                    binary.stat().st_size,
+                    hashlib.file_digest(stream, "sha256").hexdigest(),
+                )
+        for key, (size, checksum) in package_pins.items():
+            if not re.fullmatch("[0-9a-f]{64}", checksum):
+                raise ValueError(f"Invalid package pin for {key}")
+            values = ",".join(str(byte) for byte in bytes.fromhex(checksum))
             declarations.extend(
                 (
-                    f"constexpr unsigned long long {key}Size={binary.stat().st_size};",
+                    f"constexpr unsigned long long {key}Size={size};",
                     f"constexpr unsigned char {key}Digest[]={{{values}}};",
                 )
             )

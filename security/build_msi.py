@@ -104,6 +104,22 @@ def build(
             "InstallFolderAcl", feature, 0, uuid="{F38B4475-B34E-454B-AE04-FB984A4A5608}"
         )
         msilib.add_data(db, "CreateFolder", [(app.logical, "InstallFolderAcl")])
+        if Path("src/route_manager/standalone.txt") in desktop:
+            # FolderCheck sets each private directory only for a verified obsolete file.
+            msilib.add_data(
+                db,
+                "RemoveFile",
+                [
+                    (
+                        "OldTorArchive",
+                        "InstallFolderAcl",
+                        "tor-expert.tar.gz",
+                        "FluruxOldArchive",
+                        1,
+                    ),
+                    ("OldDevNotes", "InstallFolderAcl", "v0.9.6-dev.md", "FluruxOldNotes", 1),
+                ],
+            )
         msilib.add_data(
             db,
             "MsiLockPermissionsEx",

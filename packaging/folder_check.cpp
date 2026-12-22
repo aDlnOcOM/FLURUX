@@ -24,7 +24,29 @@ extern "C" __declspec(dllexport) UINT __stdcall CheckInstallFolder(MSIHANDLE ses
             DWORD n=ARRAYSIZE(repair);
             const bool recover=MsiGetPropertyW(session,L"FLURUXRECOVER",repair,&n)==ERROR_SUCCESS &&
                                n==1 && repair[0]==L'1';
-            if(valid_folder(folder, hint, recover))return ERROR_SUCCESS;
+            bool known = false;
+            if (valid_folder(folder, hint, recover, &known)) {
+#ifdef FLURUX_PREVIOUS_STANDALONE
+                if (known) {
+                    inventory::Algorithm alg;
+                    if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                        return ERROR_INSTALL_FAILURE;
+                    // Only the confirmed previous package owns these retired files.
+                    // Private properties keep their destinations out of the command line.
+                    if (previous_standalone(folder, alg.value)) {
+                        const auto archive = folder / L"Offline";
+                        const auto notes = folder / L"releases";
+                        if (inventory::matches(archive / L"tor-expert.tar.gz", alg.value, oldArchiveSize, oldArchiveDigest) &&
+                            MsiSetPropertyW(session, L"FluruxOldArchive", archive.c_str()) != ERROR_SUCCESS)
+                            return ERROR_INSTALL_FAILURE;
+                        if (inventory::matches(notes / L"v0.9.6-dev.md", alg.value, oldNotesSize, oldNotesDigest) &&
+                            MsiSetPropertyW(session, L"FluruxOldNotes", notes.c_str()) != ERROR_SUCCESS)
+                            return ERROR_INSTALL_FAILURE;
+                    }
+                }
+#endif
+                return ERROR_SUCCESS;
+            }
         }
     } catch (...) {}
     PMSIHANDLE message=MsiCreateRecord(0);

@@ -12,15 +12,15 @@ from urllib.parse import unquote, urlsplit
 
 try:
     import msilib
+
+    HAS_MSI = bool(msilib.AMD64)
 except ImportError:
-    msilib = None
+    HAS_MSI = False
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(
-    msilib and msilib.AMD64, "The installer is built with Windows CPython 3.12 x64"
-)
+@unittest.skipUnless(HAS_MSI, "The installer is built with Windows CPython 3.12 x64")
 class InstallerTests(unittest.TestCase):
     def test_shortcuts_repair_and_privileged_component_locations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +56,7 @@ class InstallerTests(unittest.TestCase):
             with inventory.open("rb") as stream:
                 (count,) = struct.unpack("<I", stream.read(4))
                 self.assertEqual(count, len(rows("SELECT File FROM File", 1)))
-                entries = {}
+                entries: dict[str, tuple[int, bytes]] = {}
                 for _ in range(count):
                     size, digest, chars = struct.unpack("<Q32sH", stream.read(42))
                     name = stream.read(chars).decode("utf-8")
@@ -138,4 +138,28 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='ProductVersion'", 1),
                 {(version,)},
+            )
+            retired = "SELECT FileName,DirProperty,InstallMode FROM RemoveFile WHERE Component_='InstallFolderAcl'"
+            self.assertEqual(rows(retired, 3), set())
+            package = folder / "standalone.msi"
+            builder.build(
+                guard,
+                package,
+                desktop={
+                    Path("FLURUX.exe"): guard,
+                    Path("src/route_manager/standalone.txt"): guard,
+                },
+                validator=guard,
+            )
+            self.assertEqual(
+                rows(retired, 3),
+                {
+                    ("tor-expert.tar.gz", "FluruxOldArchive", "1"),
+                    ("v0.9.6-dev.md", "FluruxOldNotes", "1"),
+                },
+            )
+            self.assertTrue(
+                {"FluruxOldArchive", "FluruxOldNotes"}.isdisjoint(
+                    row[0] for row in rows("SELECT Property FROM Property", 1)
+                )
             )

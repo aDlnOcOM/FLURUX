@@ -1,16 +1,28 @@
 #pragma once
 #include "setup_inventory.h"
 
-// Do not adopt a stable installation. The MSI validator and Setup use the same pinned pair.
+#ifdef FLURUX_PREVIOUS_STANDALONE
+static bool previous_standalone(const fs::path& folder, BCRYPT_ALG_HANDLE alg) {
+    return inventory::matches(folder / L"FLURUX.exe", alg, oldLauncherSize, oldLauncherDigest) &&
+           inventory::matches(folder / L"FLURUX.Desktop.exe", alg, oldDesktopSize, oldDesktopDigest) &&
+           inventory::matches(folder / L"FLURUX-files.bin", alg, oldInventorySize, oldInventoryDigest);
+}
+#endif
+
+// Setup and the MSI validator accept the same pinned sets, never a mixture.
 static bool known_flurux_desktop(const fs::path& folder) {
     std::set<fs::path> dirs;
     if (!inventory::ordinary_tree(folder, dirs)) return false;
 #ifdef FLURUX_DEV_PAIR
     inventory::Algorithm alg;
     if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
-    if (!inventory::matches(folder / L"FLURUX.exe", alg.value, launcherSize, launcherDigest) ||
-        !inventory::matches(folder / L"FLURUX.Desktop.exe", alg.value, desktopSize, desktopDigest))
-        return false;
+    const bool current = inventory::matches(folder / L"FLURUX.exe", alg.value, launcherSize, launcherDigest) &&
+        inventory::matches(folder / L"FLURUX.Desktop.exe", alg.value, desktopSize, desktopDigest);
+#ifdef FLURUX_PREVIOUS_STANDALONE
+    if (!current && !previous_standalone(folder, alg.value)) return false;
+#else
+    if (!current) return false;
+#endif
 #else
     return false;
 #endif

@@ -95,9 +95,12 @@ with private_session(Path('sessions-v3')) as folder:
         sys.stdin.buffer.read(1)
         os._exit(41)
 """
+        # Use the interpreter directly. The venv launcher adds an intermediate
+        # process and its returned PID is not the Python process holding the cwd.
+        interpreter = Path(sys.base_prefix) / "python.exe"
         with (
             subprocess.Popen(
-                [sys.executable, "-I", "-B", "-c", owner, str(SRC), worker],
+                [interpreter, "-I", "-B", "-c", owner, str(SRC), worker],
                 stdin=subprocess.PIPE,
                 creationflags=subprocess.CREATE_NO_WINDOW,
                 cwd=self.base,
