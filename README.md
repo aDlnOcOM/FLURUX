@@ -1,10 +1,12 @@
 # FLURUX
 
-**[Скачать Full-STANDALONE 0.9.5-dev для Windows x64](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.5-dev/FLURUX-0.9.5-dev-Full-STANDALONE-x64.exe)** · [Обычный установщик](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.5-dev/FLURUX-0.9.5-dev-Setup-x64.exe) · [Файлы и описание](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.9.5-dev) · [Стабильная 0.8.2](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.8.2)
+**[Скачать Full-STANDALONE 0.9.6-dev для Windows x64](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.6-dev/FLURUX-0.9.6-dev-Full-STANDALONE-x64.exe)** · [Обычный установщик](https://github.com/aDlnOcOM/FLURUX/releases/download/v0.9.6-dev/FLURUX-0.9.6-dev-Setup-x64.exe) · [Файлы и описание](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.9.6-dev) · [Стабильная 0.8.2](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.8.2)
 
 Для установки без сети выберите **Full-STANDALONE**. В него входят Tor Expert Bundle, Flowseal 2.0.0 с базами и профилями, sing-box и Xray. Скачайте только один EXE. Оба варианта обслуживают одну копию FLURUX Dev.
 
-**[Что изменилось в 0.9.5-dev](releases/v0.9.5-dev.md)**. Мастер предлагает очистку только при обнаружении файлов FLURUX Dev. Помощник позволяет отдельно восстановить Zapret и Zapret-FLURUX при ошибке 740. В диагностике появилась кнопка **Снимок среды**. Аппаратные сведения можно включить в ZIP отдельным флажком.
+**[Что изменилось в 0.9.6-dev](releases/v0.9.6-dev.md)**. Улучшен запуск Zapret из встроенной учётной записи администратора. Откройте FLURUX Dev через «Пуск» и подтвердите запрошенное действие. Если рабочий стол уже имеет полные права и у Windows нет парного токена, подтверждение покажет сам FLURUX. Guard проверяет свои права до запуска движка. Причина отказа видна в диагностике.
+
+**[Что изменилось в 0.9.5-dev](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.9.5-dev)**. Мастер предлагает очистку только при обнаружении файлов FLURUX Dev. Помощник позволяет отдельно восстановить Zapret и Zapret-FLURUX при ошибке 740. В диагностике появилась кнопка **Снимок среды**. Аппаратные сведения можно включить в ZIP отдельным флажком.
 
 **[Что изменилось в 0.9.4-dev](https://github.com/aDlnOcOM/FLURUX/releases/tag/v0.9.4-dev)**. Откройте **Журнал → Диагностика** или **Параметры → Диагностика** в простом режиме. В отчёте видны первая причина сбоя, результат отключения и идентификатор сборки. Записи v1 доступны для чтения.
 

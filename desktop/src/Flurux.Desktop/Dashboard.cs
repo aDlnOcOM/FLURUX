@@ -163,7 +163,7 @@ internal sealed class Dashboard : INotifyPropertyChanged, IDisposable
     {
         if (!CanExport || current == null) throw new InvalidOperationException();
         // Only enums and numeric fields from one validated snapshot leave this process.
-        return $"FLURUX 0.9.5-dev · Локальная проверка\nПротокол 1.0\n" +
+        return $"FLURUX 0.9.6-dev · Локальная проверка\nПротокол 1.0\n" +
             $"Результат — {Status}\nЭтапы — {Stage}\n" +
             $"Завершение — {Result}\nРевизия — {current.StateRevision}\n" +
             "Использован тестовый процесс. Сетевая доступность не измерялась.\n";
