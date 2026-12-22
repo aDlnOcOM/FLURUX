@@ -127,6 +127,12 @@ class CompatibilityTests(TestCase):
             self.assertEqual(item.result, expected, order)
             self.assertEqual(self.link.revoke.call_count, int(ready))
             self.assertEqual(d.cleanup is not None, ready and not ack)
+            if ready and not ack:
+                notices = []
+                while not run.messages.empty():
+                    notices.append(run.messages.get_nowait())
+                self.assertIn("не подтвердил", notices[-1])
+                self.assertNotIn("отключён", " ".join(notices))
             if first == "owner_lost":
                 self.assertEqual(d.first, Finding("owner_lost"))
 

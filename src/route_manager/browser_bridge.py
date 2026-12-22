@@ -235,10 +235,11 @@ class BrowserLink:
                 playback = Playback()
             self._status = BrowserStatus(platform, state, playback.height, monotonic(), playback)
             response = f"ok|{nonce}|{self._lease}|{self._port}".encode()
+            # Both versions receive the port. Only v2 can acknowledge an explicit revoke.
+            # Track delivery even if shutdown races the first active status.
+            if self._port:
+                self._port_sent = True
             if version == "v2":
-                if self._port:
-                    # Revocation may race the first active acknowledgement.
-                    self._port_sent = True
                 command = (
                     1
                     if self._revoking

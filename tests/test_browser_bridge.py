@@ -87,6 +87,33 @@ class BrowserTests(TestCase):
         with self.assertRaises(BrowserError):
             self.link.activate(19051)
 
+    def test_legacy_revoke_requires_a_terminal_status_after_port_delivery(self) -> None:
+        """A legacy browser cannot acknowledge an explicit revoke while still active."""
+        for state in ("offered", "active", "closed"):
+            with self.subTest(state=state):
+                link = BrowserLink(CODE)
+                link.exchange(packet("ready"))
+                link.activate(19051)
+                reply = link.exchange(packet("ready"))
+                assert reply
+                self.assertIn(b"|19051.", reply)
+                lease = reply.split(b"|")[2].decode()
+                if state != "offered":
+                    link.exchange(packet("active", lease))
+                if state == "closed":
+                    link.exchange(packet("closed", lease))
+                self.assertEqual(link.revoke(), state == "closed")
+                self.assertEqual(link.revoke(), state == "closed")
+
+    def test_revoke_before_port_delivery_needs_no_ack(self) -> None:
+        """Do not warn when the extension never received a rule."""
+        self.link.exchange(packet("ready"))
+        self.link.activate(19051)
+        self.assertTrue(self.link.revoke())
+        reply = self.link.exchange(packet("ready"))
+        assert reply
+        self.assertNotIn(b"|19051.", reply)
+
     def test_windows_proxy_change_revokes_chromium_without_publishing_a_new_port(self) -> None:
         with patch("route_manager.browser_bridge.windows_direct", side_effect=[True, False]):
             reply = self.link.exchange(packet("system"))

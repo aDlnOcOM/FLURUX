@@ -229,7 +229,7 @@ class BackupRun:
     def _alive(self) -> None:
         origin = self._origin()
         if origin == "owner_lost":
-            raise BackupError("Связь с основным маршрутом потеряна. Резерв отключён.", "owner_lost")
+            raise BackupError("Связь с основным маршрутом потеряна.", "owner_lost")
         if origin:
             raise InterruptedError
 
@@ -414,7 +414,8 @@ class BackupRun:
                 elif self.windows or monotonic() > deadline:
                     raise BrowserError(ISSUES["failed"], "rule_rejected")
                 self.stop.wait(0.2)
-        self.messages.put("Резерв YouTube отключён.")
+        if not self._unconfirmed:
+            self.messages.put("Резерв YouTube отключён.")
 
     def _run(self) -> None:
         self.trace.update(Stage.START_ROUTE)
@@ -474,13 +475,14 @@ class BackupRun:
             origin = self._origin()
             if not self.windows and not self._unconfirmed:
                 self.trace.outcome = "cancelled"
-            self.messages.put(
-                "Основное подключение остановлено. Резерв отключён."
-                if origin == "owner_stop"
-                else "Резерв YouTube отключён."
-                if self.windows
-                else "Подключение резерва отменено."
-            )
+            if not self._unconfirmed:
+                self.messages.put(
+                    "Основное подключение остановлено. Резерв отключён."
+                    if origin == "owner_stop"
+                    else "Резерв YouTube отключён."
+                    if self.windows
+                    else "Подключение резерва отменено."
+                )
         except (BackupError, BrowserError) as error:
             self.trace.fail(error)
             self.messages.put(str(error))
