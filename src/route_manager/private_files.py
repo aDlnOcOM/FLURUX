@@ -8,7 +8,7 @@ import shutil
 import stat
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -98,22 +98,51 @@ def private_directory(path: Path, *, admin: bool = False) -> Path:
     return path
 
 
+def _remove_session(folder: Path) -> None:
+    if not safe_directory(folder):
+        return
+    lease = folder / "lease"
+    info = lease.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        return
+    # Keep the marker until every payload file is gone. A busy log or browser
+    # profile must not prevent a later sweep from identifying this session.
+    with lease.open("r+b") as stream:
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        if stream.read(2) != b"1":
+            return
+        complete = True
+        for item in folder.iterdir():
+            if item.name in ("initializing", "lease"):
+                continue
+            try:
+                if safe_directory(item):
+                    shutil.rmtree(item)
+                elif item.is_junction():
+                    item.rmdir()
+                else:
+                    item.unlink()
+            except OSError:
+                complete = False
+        if not complete:
+            return
+    (folder / "initializing").unlink(missing_ok=True)
+    lease.unlink()
+    folder.rmdir()
+
+
 def clean_sessions(root: Path) -> None:
     """Remove only recognized sessions whose owner's exclusive lease has ended."""
-    for folder in root.glob("session-*"):
-        if not re.fullmatch(r"session-[0-9a-f]{32}", folder.name):
-            continue
-        try:
-            if not safe_directory(folder):
-                continue
-            lease = folder / "lease"
-            if lease.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                continue
-            with lease.open("r+b") as stream:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            shutil.rmtree(folder)
-        except OSError:
-            continue
+    with suppress(OSError):
+        if not safe_directory(root):
+            return
+        for folder in root.glob("session-*"):
+            if re.fullmatch(r"session-[0-9a-f]{32}", folder.name):
+                with suppress(OSError):
+                    _remove_session(folder)
 
 
 @contextmanager
@@ -122,6 +151,7 @@ def private_session(root: Path, *, admin: bool = False) -> Iterator[Path]:
     private_directory(root, admin=admin)
     clean_sessions(root)
     folder = private_directory(root / ("session-" + uuid.uuid4().hex), admin=admin)
+    published = False
     try:
         # Publish the lease only after acquiring the lock. No secret is written before this.
         with (folder / "initializing").open("x+b") as stream:
@@ -130,6 +160,12 @@ def private_session(root: Path, *, admin: bool = False) -> Iterator[Path]:
             stream.seek(0)
             msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             os.link(folder / "initializing", folder / "lease")
+            published = True
             yield folder
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        with suppress(OSError):
+            if published:
+                _remove_session(folder)
+            else:
+                (folder / "initializing").unlink(missing_ok=True)
+                folder.rmdir()

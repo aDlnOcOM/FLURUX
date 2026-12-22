@@ -46,7 +46,7 @@ from route_manager.incident_gui import IncidentDialog
 from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise, https_path, with_noise
 from route_manager.noise_gui import edit_noise
-from route_manager.private_files import private_directory
+from route_manager.private_files import clean_sessions, private_directory
 from route_manager.recovery import MODES as RECOVERY_MODES
 from route_manager.recovery import RestartRequest
 from route_manager.route_motion import RouteMotion
@@ -113,6 +113,10 @@ class App:
             data = private_directory(app_dir / "AdminData", admin=True)
         else:
             data = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
+            # An abandoned browser cache can be large. Keep it off the UI thread.
+            threading.Thread(
+                target=clean_sessions, args=(data / "youtube-sessions",), daemon=True
+            ).start()
         self.data = data
         self.entry = entry
         self.settings_path = data / "settings.json"
