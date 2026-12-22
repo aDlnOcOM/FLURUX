@@ -29,6 +29,7 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
     public event Action<EditorPrompt>? Asked;
     public event Action<string>? Lost;
     public int Sent { get; private set; }
+    public Func<string>? DisplayStats { get; set; }
     public bool Connected => worker is { HasExited: false } && !closing;
 
     public void Start()
@@ -110,6 +111,8 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
         if (!Connected) return;
         try
         {
+            if ((op == "open" && value == "incidents" || op == "press") && DisplayStats != null)
+                worker!.StandardInput.WriteLine(JsonSerializer.Serialize(new[] { "display-stats", DisplayStats() }));
             worker!.StandardInput.WriteLine(JsonSerializer.Serialize(new[] { op, value }));
             if (op != "answer") Sent++;
         }

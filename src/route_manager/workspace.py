@@ -342,7 +342,7 @@ class Workspace:
             app.dashboard_simple = value == "on"
             app.dumb_mode.set(app.dashboard_simple)
             app._show_mode()
-        elif op == "motion" and value in ("on", "off", "system"):
+        elif op == "motion" and value in ("on", "off", "system", "reduced"):
             save_settings(
                 app.settings_path, replace(load_settings(app.settings_path), motion=value)
             )
@@ -464,6 +464,10 @@ class Workspace:
                     op, value = self.inbox.get_nowait()
                 except Empty:
                     break
+                if op == "display-stats":
+                    if len(value) <= 96:
+                        os.environ["FLURUX_WPF_STATS"] = value
+                    continue
                 if op == "close":
                     app.close()
                     return

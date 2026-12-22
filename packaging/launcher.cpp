@@ -47,7 +47,7 @@ static DWORD choose_package(std::wstring& target) {
     dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
     dialog.pszWindowTitle = L"FLURUX · Компоненты";
     dialog.pszMainInstruction = L"Какой пакет установить?";
-    dialog.pszContent = L"Остановите Zapret перед установкой. Выберите один пакет. FLURUX загрузит архив и проверит его перед заменой файлов.";
+    dialog.pszContent = L"Остановите Zapret перед установкой. Выберите один пакет. FLURUX проверит архив перед заменой файлов. В Full-STANDALONE используется локальная копия.";
     dialog.cButtons = ARRAYSIZE(choices);
     dialog.pButtons = choices;
     dialog.nDefaultButton = IDCANCEL;
@@ -78,6 +78,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return launch(Request::maintenance, tab);
 #else
     if (argc==1) return launch(Request::desktop, L"");
+    if (argc==2 && operation==L"/software") return launch(Request::desktop, L"software");
     if (argc==2 && operation==L"/system") return launch(Request::vpn, L"");
     if (argc==3 && (operation==L"/ordinary" || operation==L"/open") &&
         (tab==L"connection" || tab==L"settings" || tab==L"mesh" || tab==L"zapret" || tab==L"flurux"))
@@ -182,7 +183,9 @@ static int launch(Request requestType, const std::wstring& tab) {
     std::wstring args = L"\"" + python.wstring() + L"\" -I -B \"" + entry.wstring() + L"\"";
     if (dashboard) args = L"\"" + python.wstring() + L"\"";
     if(package) args+=L" --flowseal "+operation;
-    else if(!tab.empty())args+=L" --tab "+tab;
+    else if(requestType==Request::desktop && tab==L"software"){
+        if(dashboard) args+=L" --software";
+    } else if(!tab.empty())args+=L" --tab "+tab;
     std::wstring environment;
     if(package){
         wchar_t win[MAX_PATH]{};

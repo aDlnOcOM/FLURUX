@@ -78,8 +78,10 @@ class RouteMotion:
     ) -> None:
         self.root = root
         self.save = save
-        self.preference = preference if preference in ("on", "off") else "system"
-        self.playing = self.preference == "on" or (self.preference == "system" and system_motion())
+        self.preference = preference if preference in ("on", "off", "reduced") else "system"
+        self.playing = self.preference == "on" or (
+            self.preference in ("system", "reduced") and system_motion()
+        )
         self.timer: str | None = None
         self.view: tk.Canvas | None = None
         self.views: set[tk.Canvas] = set()
@@ -158,7 +160,9 @@ class RouteMotion:
     def apply_preference(self, preference: str) -> None:
         """Reflect an already confirmed animation choice without another disk write."""
         self.preference = preference
-        self.playing = preference == "on" or (preference == "system" and system_motion())
+        self.playing = preference == "on" or (
+            preference in ("system", "reduced") and system_motion()
+        )
         self._labels()
         if self.playing:
             self._resume()
@@ -176,7 +180,10 @@ class RouteMotion:
         active = bool(focus) and str(self.root.tk.call("winfo", "toplevel", focus)) == str(
             self.root
         )
-        return max(1 / 30 if active else 1 / 8, min(0.16, self.cost * 12))
+        return max(
+            1 / (12 if self.preference == "reduced" else 30) if active else 1 / 8,
+            min(0.16, self.cost * 12),
+        )
 
     def _tick(self) -> None:
         self.timer = None

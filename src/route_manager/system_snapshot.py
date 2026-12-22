@@ -14,7 +14,7 @@ SOURCES = {
     "processor": "Модель CPU · WMI",
     "device_guard": "Защита Windows · WMI",
     "video": "Видеоконтроллеры · WMI",
-    "wpf": "Графика WPF при запуске",
+    "wpf": "Графика WPF и DXGI",
     "inventory": "Установленные компоненты",
 }
 STATUS = {
@@ -101,7 +101,40 @@ def _valid(source: str, data: dict[str, Any]) -> bool:
         )
     if source == "wpf":
         return (
-            set(data) == {"tier", "remote", "animation"}
+            (
+                set(data) == {"tier", "remote", "animation"}
+                or (
+                    set(data)
+                    == {
+                        "tier",
+                        "remote",
+                        "animation",
+                        "dpi",
+                        "software",
+                        "mode",
+                        "active_ms",
+                        "background_ms",
+                        "input_ms",
+                        "dxgi",
+                    }
+                    and type(data["software"]) is bool
+                    and _number(data["dpi"], 1920)
+                    and data["dpi"] > 0
+                    and data["mode"] in ("system", "off", "on", "reduced")
+                    and all(
+                        data[k] is None or _number(data[k], 60000)
+                        for k in ("active_ms", "background_ms", "input_ms")
+                    )
+                    and (
+                        data["dxgi"] is None
+                        or (
+                            type(data["dxgi"]) is list
+                            and len(data["dxgi"]) == 2
+                            and all(_number(n, 32) for n in data["dxgi"])
+                        )
+                    )
+                )
+            )
             and _number(data["tier"], 2)
             and all(type(data[k]) is bool for k in ("remote", "animation"))
         )
@@ -198,7 +231,23 @@ class Reading:
                 for i, row in enumerate(d["adapters"], 1)
             )
         if self.source == "wpf":
-            return f"WPF · уровень {d['tier']} · удалённый сеанс — {yes[d['remote']]} · системная анимация — {yes[d['animation']]}"
+            label = f"WPF · уровень {d['tier']} · удалённый сеанс — {yes[d['remote']]} · системная анимация — {yes[d['animation']]}"
+            if "dpi" not in d:
+                return label
+            modes = {"system": "авто", "off": "выкл.", "on": "вкл.", "reduced": "упрощённая"}
+            dxgi = d["dxgi"]
+            adapters = (
+                "нет данных" if dxgi is None else f"аппаратных {dxgi[0]}, программных {dxgi[1]}"
+            )
+            times = [
+                "—" if d[k] is None else str(d[k])
+                for k in ("active_ms", "background_ms", "input_ms")
+            ]
+            return (
+                label
+                + f"\nDXGI · {adapters} · масштаб {round(d['dpi'] * 100 / 96)}% · программный режим — {yes[d['software']]}"
+                + f"\nАнимация · {modes[d['mode']]} · интервал обновления, мс · окно {times[0]}, фон {times[1]} · задержка ввода, мс · {times[2]}"
+            )
         return f"Проверено файлов · {d['files']}, отклонений · {d['problems']}, Core проверен · {yes[d['core_verified']]}"
 
 

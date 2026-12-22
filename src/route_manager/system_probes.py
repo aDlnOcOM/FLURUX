@@ -111,7 +111,27 @@ def _wpf() -> dict[str, Any]:
     tier, remote, animation = os.environ["FLURUX_WPF_INFO"].split(",")
     if remote not in ("0", "1") or animation not in ("0", "1"):
         raise ValueError
-    return {"tier": int(tier), "remote": remote == "1", "animation": animation == "1"}
+    result: dict[str, Any] = {
+        "tier": int(tier),
+        "remote": remote == "1",
+        "animation": animation == "1",
+    }
+    if stats := os.environ.get("FLURUX_WPF_STATS"):
+        from route_manager.dxgi import adapter_counts
+
+        dpi, active, background, latency, software, mode = stats.split(",")
+        if software not in ("0", "1"):
+            raise ValueError
+        result.update(
+            dpi=int(dpi),
+            software=software == "1",
+            mode=mode,
+            active_ms=int(active) if active else None,
+            background_ms=int(background) if background else None,
+            input_ms=int(latency) if latency else None,
+            dxgi=adapter_counts(),
+        )
+    return result
 
 
 def observe(source: str, probe: Callable[[], dict[str, Any]]) -> Reading:

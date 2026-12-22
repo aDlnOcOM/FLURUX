@@ -338,6 +338,15 @@ internal static class Program
             var frames = window.Rotor.Frames;
             await Until(() => window.Rotor.Frames > frames + 3);
             Check(true, "3D animation advances");
+            await Until(() => window.Rotor.ActiveInterval.HasValue || window.Rotor.BackgroundInterval.HasValue);
+            Check(backend.DisplayStats?.Invoke().Split(',').Length == 6, "WPF frame statistics");
+            var menu = window.Motion.ContextMenu!;
+            var reduced = menu.Items.OfType<MenuItem>().Single(i => (string)i.Tag == "reduced");
+            reduced.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Until(() => state.Motion == "reduced" && window.Rotor.Preference == "reduced");
+            Check(menu.Items.Count == 4, "motion menu and reduced mode");
+            backend.Send("motion","on");
+            await Until(() => state.Motion == "on" && window.Rotor.Moving);
             var motion = new ButtonAutomationPeer(window.Motion);
             ((IInvokeProvider)motion.GetPattern(PatternInterface.Invoke)!).Invoke();
             await Until(() => state.Motion == "off" && !window.Rotor.Moving);

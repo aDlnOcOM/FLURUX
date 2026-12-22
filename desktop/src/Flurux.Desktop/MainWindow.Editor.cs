@@ -15,7 +15,7 @@ public partial class MainWindow
     internal int MovingBlocks => transition.Count;
 
     private void AnimatePage(IEnumerable<FrameworkElement> blocks) =>
-        transition.Enter(IsLoaded && WindowState != WindowState.Minimized && Rotor.MotionEnabled, blocks);
+        transition.Enter(IsLoaded && WindowState != WindowState.Minimized && Rotor.MotionEnabled && Rotor.Preference != "reduced", blocks);
 
     private static readonly (string Key,string Title)[] Sections = [
         ("connection","Маршруты"),("zapret","Zapret"),("flurux","Zapret-FLURUX"),("cascade","Каскады"),

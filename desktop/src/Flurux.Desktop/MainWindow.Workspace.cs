@@ -14,6 +14,25 @@ public partial class MainWindow
 
     private void InitializeWorkspace(WorkspaceClient client)
     {
+        int? input = null;
+        PreviewMouseDown += (_, e) => input = Math.Clamp(unchecked(Environment.TickCount - e.Timestamp), 0, 60000);
+        PreviewKeyDown += (_, e) => input = Math.Clamp(unchecked(Environment.TickCount - e.Timestamp), 0, 60000);
+        client.DisplayStats = () => {
+            var dpi = (int)Math.Round(System.Windows.Media.VisualTreeHelper.GetDpi(this).PixelsPerInchX);
+            var software = System.Windows.Media.RenderOptions.ProcessRenderMode == System.Windows.Interop.RenderMode.SoftwareOnly;
+            return FormattableString.Invariant($"{dpi},{Rotor.ActiveInterval},{Rotor.BackgroundInterval},{input},{(software ? 1 : 0)},{Rotor.Preference}");
+        };
+        var modes = new ContextMenu { Background = Motion.Background, Foreground = Motion.Foreground };
+        foreach (var (key, title) in new[] { ("system", "Авто · как в Windows"), ("reduced", "Упрощённая анимация"), ("off", "Без анимации"), ("on", "Всегда включена") })
+        {
+            var item = new MenuItem { Header = title, Tag = key };
+            item.Click += (_, _) => client.Send("motion", key);
+            modes.Items.Add(item);
+        }
+        modes.Opened += (_, _) => {
+            foreach (MenuItem item in modes.Items) item.IsChecked = (string)item.Tag == Rotor.Preference;
+        };
+        Motion.ContextMenu = modes;
         editorSurface = new EditorSurface(EditorBody,client);
         BuildNavigation();
         client.Asked += ShowPrompt;
@@ -145,11 +164,11 @@ public partial class MainWindow
             Recovery.Visibility = ShowIf(state.Recovery.Length > 0);
             Rotor.Running = state.Active;
             Rotor.Preference = state.Motion;
-            if (state.Motion == "off") transition.Stop();
+            if (state.Motion is "off" or "reduced") transition.Stop();
             if (state.Revision >= workspace.Sent) DisplayEditor(state);
             var active = Rotor.MotionEnabled;
             Motion.Content = active ? "\uE769" : "\uE768";
-            Motion.ToolTip = active ? "Пауза анимации" : "Включить анимацию";
+            Motion.ToolTip = (active ? "Пауза анимации" : "Включить анимацию") + " · Режимы — правая кнопка или Shift+F10";
             AutomationProperties.SetName(Motion, (string)Motion.ToolTip);
             if (before == null || !before.Saved.SelectMany(x=>x).SequenceEqual(state.Saved.SelectMany(x=>x)))
             {

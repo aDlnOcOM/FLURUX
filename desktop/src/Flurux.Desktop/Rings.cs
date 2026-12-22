@@ -20,6 +20,31 @@ public sealed class Rings : Grid
         set { if (value == preference) return; preference = value; Update(); }
     }
     public bool MotionEnabled => preference == "on" || preference != "off" && SystemParameters.ClientAreaAnimation;
+    internal int? ActiveInterval { get; private set; }
+    internal int? BackgroundInterval { get; private set; }
+    private bool? previousFocus;
+    private TimeSpan previousFrame;
+    private bool observing;
+
+    private void StopObservation()
+    {
+        if (observing) CompositionTarget.Rendering -= ObserveFrame;
+        observing = false;
+    }
+
+    private void ObserveFrame(object? sender, EventArgs e)
+    {
+        StopObservation();
+        if (e is not RenderingEventArgs frame || host == null) return;
+        if (previousFocus == host.IsActive && frame.RenderingTime > previousFrame)
+        {
+            int ms = (int)Math.Min((frame.RenderingTime - previousFrame).TotalMilliseconds, 60000);
+            if (host.IsActive) ActiveInterval = ms;
+            else BackgroundInterval = ms;
+        }
+        previousFocus = host.IsActive;
+        previousFrame = frame.RenderingTime;
+    }
     internal bool Moving => timer.IsEnabled;
     internal long Frames { get; private set; }
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
@@ -89,6 +114,7 @@ public sealed class Rings : Grid
             SystemParameters.StaticPropertyChanged -= OnState;
             host = null;
             timer.Stop();
+            StopObservation();
         };
         IsVisibleChanged += (_, _) => Update();
         SizeChanged += (_, _) =>
@@ -106,12 +132,15 @@ public sealed class Rings : Grid
             !MotionEnabled || ActualWidth < 1 || ActualHeight < 1)
         {
             timer.Stop();
+            StopObservation();
+            previousFocus = null;
             return;
         }
-        int fps = !host.IsActive ? 8 : RenderCapability.Tier == 0 ? (Running ? 22 : 14) : (Running ? 45 : 26);
+        int fps = !host.IsActive ? 8 : preference == "reduced" ? 12 : RenderCapability.Tier == 0 ? (Running ? 22 : 14) : (Running ? 45 : 26);
         timer.Interval = TimeSpan.FromSeconds(1.0 / fps);
         if (!timer.IsEnabled)
         {
+            previousFocus = null;
             last = Stopwatch.GetTimestamp();
             timer.Start();
         }
@@ -120,7 +149,12 @@ public sealed class Rings : Grid
     private void Advance(object? sender, EventArgs e)
     {
         long now = Stopwatch.GetTimestamp();
-        double dt = Math.Min(.1, Stopwatch.GetElapsedTime(last,now).TotalSeconds);
+        var elapsed = Stopwatch.GetElapsedTime(last,now);
+        double dt = Math.Min(.1, elapsed.TotalSeconds);
+        if (!observing) {
+            observing = true;
+            CompositionTarget.Rendering += ObserveFrame;
+        }
         last = now;
         blend += ((Running ? 1 : 0) - blend) * (1 - Math.Exp(-dt * 3.5));
         phase += dt * (.56 + blend * .86);
