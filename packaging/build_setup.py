@@ -211,6 +211,7 @@ def compile_gui(
             "/guard:cf",
             "/DUNICODE",
             "/D_UNICODE",
+            "/I" + str(target.parent),
             *(["/DFLURUX_COMPONENTS"] if components else []),
             *(["/FI" + str(target.parent / "dev_pair.h")] if package else []),
             f"/DFLURUX_VERSION_PARTS={VERSION.replace('.', ',')}",
@@ -246,14 +247,14 @@ def compile_gui(
     )
     embedded = ET.parse(manifest)
     levels = embedded.findall(".//{*}requestedExecutionLevel")
-    if components and not any(
+    if package is None and not any(
         item.get("name") == "Microsoft.Windows.Common-Controls"
         and item.get("version") == "6.0.0.0"
         and item.get("publicKeyToken") == "6595b64144ccf1df"
         and item.get("processorArchitecture") in ("*", "amd64")
         for item in embedded.findall(".//{*}dependentAssembly/{*}assemblyIdentity")
     ):
-        raise ValueError("Component dialog requires Common Controls 6")
+        raise ValueError("The confirmation dialog requires Common Controls 6")
     expected = "requireAdministrator" if components else "asInvoker"
     if (
         len(levels) != 1
@@ -264,6 +265,35 @@ def compile_gui(
 
 
 def _test_dialog(temp: Path, pair: Path, installer: Path, app: Path, desktop: Path) -> None:
+    """Check the desktop-only consent protocol and run the installer dialog tests."""
+    consent = temp / "test-session-consent.exe"
+    subprocess.run(
+        [
+            "cl.exe",
+            "/nologo",
+            "/utf-8",
+            "/std:c++17",
+            "/EHsc",
+            "/W4",
+            "/DUNICODE",
+            "/D_UNICODE",
+            str(ROOT / "tests/native/session_consent.cpp"),
+            "/Fe" + str(consent),
+            "advapi32.lib",
+            "bcrypt.lib",
+        ],
+        cwd=temp,
+        check=True,
+    )
+    subprocess.run(
+        [
+            consent,
+            (Path(sys.base_prefix) / "python.exe").resolve(strict=True),
+            ROOT / "tests/test_session_consent.py",
+        ],
+        check=True,
+        timeout=35,
+    )
     exe = temp / "test-setup-dialog.exe"
     subprocess.run(
         [
@@ -321,16 +351,25 @@ def build_setup(
         temp = Path(tmp)
         ico = temp / "FLURUX.ico"
         icon(ico)
-        app = temp / "FLURUX.exe"
-        compile_gui(SOURCE / "launcher.cpp", app, ico)
         helper = temp / "FLURUX-Components.exe"
         compile_gui(SOURCE / "launcher.cpp", helper, ico, components=True)
+        # The launcher verifies both fixed helpers independently of the ordinary client.
+        pins = []
+        for name, path in (("guard", guard), ("components", helper)):
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").digest()
+            values = ",".join(str(byte) for byte in digest)
+            pins.append(f"constexpr unsigned long long {name}Size = {path.stat().st_size};")
+            pins.append(f"constexpr unsigned char {name}Digest[] = {{{values}}};")
+        (temp / "consent_pins.h").write_text("\n".join(pins) + "\n", encoding="ascii")
+        app = temp / "FLURUX.exe"
+        compile_gui(SOURCE / "launcher.cpp", app, ico)
         files = runtime_files(temp, runtime)
-        for binary in ("FLURUX.Desktop.exe", "FLURUX.Core.exe"):
-            path = ROOT / "artifacts" / "dev" / "bin" / binary
+        for filename in ("FLURUX.Desktop.exe", "FLURUX.Core.exe"):
+            path = ROOT / "artifacts" / "dev" / "bin" / filename
             if not path.is_file():
-                raise FileNotFoundError(f"Run tools/Build-Dev.ps1 first. Missing {binary}")
-            files[Path(binary)] = path
+                raise FileNotFoundError(f"Run tools/Build-Dev.ps1 first. Missing {filename}")
+            files[Path(filename)] = path
         files[Path(helper.name)] = helper
         motion = temp / "RouteMotion.dll"
         subprocess.run([sys.executable, SOURCE / "build_motion.py", motion], check=True)

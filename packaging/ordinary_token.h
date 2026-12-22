@@ -2,26 +2,9 @@
 #include <windows.h>
 #include <winsafer.h>
 #include <string>
+#include "../security/helper_rights.h"
 
 namespace flurux {
-
-struct OwnedHandle {
-    HANDLE value = nullptr;
-    OwnedHandle() = default;
-    OwnedHandle(const OwnedHandle&) = delete;
-    OwnedHandle& operator=(const OwnedHandle&) = delete;
-    ~OwnedHandle() { if (value) CloseHandle(value); }
-};
-
-inline DWORD integrity_level(HANDLE token, DWORD& rid) {
-    struct { TOKEN_MANDATORY_LABEL label; BYTE sid[SECURITY_MAX_SID_SIZE]; } info{};
-    DWORD used = 0;
-    if (!GetTokenInformation(token, TokenIntegrityLevel, &info, sizeof(info), &used)) return GetLastError();
-    auto sid = info.label.Label.Sid;
-    if (!IsValidSid(sid) || !*GetSidSubAuthorityCount(sid)) return ERROR_INVALID_SID;
-    rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
-    return ERROR_SUCCESS;
-}
 
 // "Run as administrator" from the ordinary desktop keeps its dedicated VPN window.
 // When the whole desktop is elevated, a normal double-click should open the full UI.
@@ -36,7 +19,8 @@ inline bool ordinary_desktop() {
     return integrity_level(token.value, rid) == ERROR_SUCCESS && rid <= SECURITY_MANDATORY_MEDIUM_RID;
 }
 
-inline DWORD ordinary_token(OwnedHandle& result) {
+inline DWORD ordinary_token(OwnedHandle& result, bool* synthetic = nullptr) {
+    if (synthetic) *synthetic = false;
     OwnedHandle current, limited;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &current.value))
         return GetLastError();
@@ -58,6 +42,7 @@ inline DWORD ordinary_token(OwnedHandle& result) {
             ? ERROR_SUCCESS : GetLastError();
         SaferCloseLevel(level);
         if (rc != ERROR_SUCCESS) return rc;
+        if (synthetic) *synthetic = true;
     }
 
     constexpr DWORD rights = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;

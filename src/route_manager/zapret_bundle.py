@@ -61,7 +61,7 @@ class MaintenanceError(OSError):
             1610: "Windows Installer не подтвердил путь к FLURUX. Восстановите установку.",
             31: "Не удалось проверить выпуск или записать файлы. Повторите попытку.",
             740: "Windows требует повышения прав для этой операции.",
-            1223: "Вы отменили операцию в окне Windows.",
+            1223: "Вы отменили операцию при подтверждении прав.",
             1460: "Истекло время проверки файлов. Повторите установку.",
         }
         self.stage = stage
@@ -131,7 +131,7 @@ def install(
         raise ValueError("Проверка SHA-256 не пройдена.")
     if stop.is_set():
         raise InterruptedError("Установка отменена.")
-    progress("Подтвердите установку в окне Windows.")
+    progress("Подтвердите установку в окне Windows или FLURUX Dev.")
     mark(Stage.TRANSFER)
     nonce = uuid.uuid4().hex
     with mmap.mmap(-1, feed.MAX_ARCHIVE + 4, tagname="Local\\FLURUX-flow-" + nonce) as packet:

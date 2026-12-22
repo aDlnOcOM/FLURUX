@@ -15,6 +15,7 @@ from route_manager.component_incident import MAX_STEPS, Environment, Incident, _
 from route_manager.component_status import Stage
 from route_manager.operation_detail import Detail, Finding, classify, transfers
 from route_manager.route_facts import FAMILY, TRANSPORT, RouteFacts
+from route_manager.security import GuardRightsError
 
 if TYPE_CHECKING:
     from route_manager.diagnostics import Result
@@ -178,6 +179,10 @@ class Attempt:
             if not self.item:
                 return
         domain, code, raw = _error(error)
+        if isinstance(error, GuardRightsError):
+            self.mark("guard_rights")
+            if not self.item:
+                return
         if self.item.action in ("flurux", "zapret") and domain == "win32" and code == 1275:
             # ERROR_DRIVER_BLOCKED is specific. Never infer this from an exit code or timeout.
             self.mark("driver")

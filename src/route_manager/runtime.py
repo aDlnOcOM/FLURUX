@@ -225,7 +225,7 @@ class Session:
                 self.emit(engine, "status", "Остановлен")
                 return
             if getattr(exc, "winerror", None) == 1223:
-                message = "Запуск zapret2 отменён в окне UAC."
+                message = "Запуск zapret2 отменён при подтверждении прав."
                 status = "Запуск отменён"
             self.emit(engine, "status", status)
             self.emit(engine, "log", message)
@@ -239,7 +239,7 @@ class Session:
 
     def _zapret(self, config: ZapretConfig) -> None:
         route_trace.mark("files")
-        self.emit("zapret", "status", "Ожидание Windows UAC")
+        self.emit("zapret", "status", "Ожидание подтверждения прав")
         if config.adaptive:
             started = False
 

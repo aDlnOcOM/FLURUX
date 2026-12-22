@@ -15,7 +15,7 @@ from route_manager import flowseal, route_trace
 from route_manager.config import ZapretConfig
 from route_manager.engine_metrics import EngineReading, engine_reading
 from route_manager.private_files import kernel
-from route_manager.security import guard_path
+from route_manager.security import check_guard_rights, guard_path
 from route_manager.task_policy import IPSETS
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
 from route_manager.zapret_lists import Lists, shared_lists
@@ -120,6 +120,7 @@ class Benchmark:
         def alive() -> None:
             if wait_handle(self.process):
                 rc = process_exit_code(self.process)
+                check_guard_rights(rc)
                 route_trace.process_exit(rc)
                 if cfg.adaptive and rc == 87:
                     raise OSError(

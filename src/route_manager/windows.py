@@ -10,6 +10,8 @@ from ctypes import wintypes as wt
 from pathlib import Path
 from time import monotonic, sleep
 
+from route_manager.session_consent import request_helper
+
 KERNEL = ct.WinDLL("kernel32", use_last_error=True)
 SHELL = ct.WinDLL("shell32", use_last_error=True)
 OLE = ct.WinDLL("ole32", use_last_error=True)
@@ -223,7 +225,10 @@ def parent_handle(pid: int) -> int:
 
 
 def elevated_process(exe: Path, args: list[str], folder: Path) -> int:
-    """Start the winws2 worker through UAC and return its process handle."""
+    """Start one approved helper and return its waitable process handle."""
+    approved = request_helper(exe, args)
+    if approved is not None:
+        return approved
     initialized = OLE.CoInitializeEx(None, 0x2 | 0x4) >= 0
     try:
         info = ShellExecuteInfo()

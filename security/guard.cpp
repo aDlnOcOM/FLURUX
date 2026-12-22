@@ -21,6 +21,7 @@
 #include <cwctype>
 #include <iostream>
 #include "hashes.h"
+#include "helper_rights.h"
 #include "engine_metrics.h"
 #include "driver_check.h"
 
@@ -350,6 +351,9 @@ int wmain(int argc,wchar_t** argv){
             const auto root=fs::absolute(argv[2]);
             verify_chat_base(root);verify_flow(root,false);return 0;
         }
+        // Read-only validation above must work inside the unprivileged client.
+        // Never enter the engine lease or touch the firewall with a filtered token.
+        if (const auto status = flurux::helper_rights()) return static_cast<int>(status);
         auto dir=installed();installed_paths(dir);
         if(argc==2 && wstring(argv[1])==L"unlock"){unlock_network();return 0;}
         if(argc==3 && wstring(argv[1])==L"install-engine"){manage_engine(dir,argv[2],false);return 0;}

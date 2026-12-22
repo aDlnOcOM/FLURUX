@@ -7,32 +7,64 @@
 #include "ordinary_token.h"
 #include "diagnostic_trace.h"
 
-#ifdef FLURUX_COMPONENTS
 #include <commctrl.h>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-// Return the original Win32 code and a separate stage. Elevation alone does
-// not imply enabled administrator membership on a restricted desktop.
-static DWORD component_rights() {
-    constexpr DWORD query = 0x461f0000, integrity = 0x461e0000;
-    alignas(DWORD) BYTE admins[SECURITY_MAX_SID_SIZE]{};
-    DWORD size = sizeof(admins);
-    BOOL enabled = FALSE;
-    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &size) ||
-        !CheckTokenMembership(nullptr, admins, &enabled))
-        return query | GetLastError();
-    if (!enabled) return 0x10000 | ERROR_ELEVATION_REQUIRED;
-    flurux::OwnedHandle token;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value))
-        return query | GetLastError();
-    DWORD rid = 0;
-    const auto error = flurux::integrity_level(token.value, rid);
-    if (error) return query | error;
-    if (rid < SECURITY_MANDATORY_HIGH_RID) return integrity | ERROR_ELEVATION_REQUIRED;
-    return ERROR_SUCCESS;
+#ifndef FLURUX_COMPONENTS
+#include "session_consent.h"
+#include <consent_pins.h>
+
+static flurux::consent::Reply approved_helper(const flurux::consent::Session& session,
+        const PROCESS_INFORMATION& ui, const std::filesystem::path& root, DWORD pid,
+        const flurux::consent::Request& request) try {
+    if (!request.question) return {ERROR_INVALID_PARAMETER};
+    flurux::OwnedHandle client;
+    client.value = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_DUP_HANDLE, FALSE, pid);
+    const auto expected = root / L"runtime" / (pid == ui.dwProcessId ? L"pythonw.exe" : L"python.exe");
+    if (!client.value || !session.requester(client.value, ui, expected)) return {ERROR_ACCESS_DENIED};
+    flurux::consent::Prompt prompt{ui.hProcess, client.value};
+    if (!prompt.approve(request)) return {ERROR_CANCELLED};
+
+    flurux::InstallLock install, security;
+    if (flurux::helper_rights()) return {ERROR_ELEVATION_REQUIRED};
+    if (flurux::admin_tree(root / L"FLURUX.exe", install) != flurux::InstallStatus::ok)
+        return {ERROR_BAD_CONFIGURATION};
+    auto exe = root / L"FLURUX-Components.exe";
+    if (!request.components) {
+        PWSTR known = nullptr;
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &known)))
+            return {ERROR_PATH_NOT_FOUND};
+        exe = std::filesystem::path(known) / L"FLURUX Dev" / L"Security" / L"FluruxGuard.exe";
+        CoTaskMemFree(known);
+        if (!security.check_directories(exe.parent_path())) return {ERROR_INVALID_SECURITY_DESCR};
+    }
+    inventory::Algorithm sha;
+    if (!flurux::trustworthy(exe, false) ||
+        BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
+        !inventory::matches(exe, sha.value, request.components ? componentsSize : guardSize,
+                            request.components ? componentsDigest : guardDigest))
+        return {ERROR_INVALID_IMAGE_HASH};
+    if (!prompt.active()) return {ERROR_CANCELLED};
+
+    std::wstring line = L"\"" + exe.wstring() + L"\" " + request.parameters;
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, exe.parent_path().c_str(), &startup, &child)) return {GetLastError()};
+    flurux::OwnedHandle worker, thread;
+    worker.value = child.hProcess;
+    thread.value = child.hThread;
+    HANDLE waitOnly = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), worker.value, client.value, &waitOnly,
+                         SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0))
+        return {GetLastError()};
+    return {0, reinterpret_cast<ULONG_PTR>(waitOnly)};
+} catch (...) {
+    return {ERROR_INVALID_DATA};
 }
 
+#else
 static DWORD choose_package(std::wstring& target) {
     // Only these two fixed operations can be chosen. No paths, commands or URLs
     // from the client enter the interactive repair process.
@@ -107,7 +139,7 @@ static int launch(Request requestType, const std::wstring& tab) {
     const bool select_tab = requestType==Request::tab;
 #ifdef FLURUX_COMPONENTS
     if (!package) return ERROR_INVALID_PARAMETER;
-    const DWORD rights = component_rights();
+    const DWORD rights = flurux::helper_rights();
     const bool elevated = rights == ERROR_SUCCESS;
     if (!elevated) {
         if (interactive) MessageBoxW(nullptr,
@@ -198,9 +230,18 @@ static int launch(Request requestType, const std::wstring& tab) {
     PROCESS_INFORMATION child{};
     DWORD error = ERROR_SUCCESS;
     trace.note(Step::Create);
+#ifndef FLURUX_COMPONENTS
+    flurux::consent::Session session;
+    bool listening = false;
+    SetEnvironmentVariableW(flurux::consent::variable, nullptr);
+#endif
     if (ordinary) {
         flurux::OwnedHandle token;
-        error = flurux::ordinary_token(token);
+        bool synthetic = false;
+        error = flurux::ordinary_token(token, &synthetic);
+#ifndef FLURUX_COMPONENTS
+        if (!error && synthetic && !flurux::helper_rights()) listening = session.open();
+#endif
         if (!error) error = flurux::start_ordinary(token.value,python.c_str(),args,root.c_str(),child);
     } else if (!CreateProcessW(python.c_str(), args.data(), nullptr, nullptr, FALSE,
                                package ? CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW : 0, package ? environment.data() : nullptr, root.c_str(), &startup, &child)) {
@@ -217,6 +258,14 @@ static int launch(Request requestType, const std::wstring& tab) {
     }
     trace.note(Step::Create,Kind::Windows);
     CloseHandle(child.hThread);
+#ifndef FLURUX_COMPONENTS
+    if (listening) {
+        SetEnvironmentVariableW(flurux::consent::variable, nullptr);
+        session.serve(child.hProcess, [&](DWORD pid, const flurux::consent::Request& request) {
+            return approved_helper(session, child, root, pid, request);
+        });
+    }
+#endif
     if(privileged){
         // Keep the directory pinned for later imports as well as interpreter startup.
         if(WaitForSingleObject(child.hProcess,INFINITE)!=WAIT_OBJECT_0 ||

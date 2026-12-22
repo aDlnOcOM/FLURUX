@@ -16,6 +16,8 @@ from threading import Event
 from time import monotonic
 
 from route_manager import FOLDER, PRODUCT
+from route_manager.component_status import Stage, decode_status
+from route_manager.operation_detail import REASONS
 from route_manager.pe_image import check_x64
 from route_manager.private_files import adv, kernel, ptr
 from route_manager.release_pins import ENGINE_FILES, GUARD_HASH, TOR_FILES
@@ -210,6 +212,27 @@ def guard_path() -> Path:
     return exe
 
 
+class GuardRightsError(OSError):
+    """Report a native token check separately from the exit of a network engine."""
+
+    def __init__(self, reason: str, code: int) -> None:
+        super().__init__(f"Проверка прав FluruxGuard · Windows {code}. {REASONS[reason]}")
+        self.incident_reason = reason
+        self.winerror = code
+
+
+def check_guard_rights(status: int) -> None:
+    """Decode only the three native helper preflight failures."""
+    stage, code = decode_status(status)
+    if stage == Stage.HELPER_TOKEN:
+        raise GuardRightsError("guard_token", code)
+    if code == 740:
+        if stage == Stage.RIGHTS:
+            raise GuardRightsError("guard_admin", code)
+        if stage == Stage.HELPER_INTEGRITY:
+            raise GuardRightsError("guard_integrity", code)
+
+
 @contextmanager
 def guard_session(mode: str, args: list[str], stop: Event) -> Iterator[int]:
     """Wait for verified startup and release the worker on exit or parent death."""
@@ -230,6 +253,7 @@ def guard_session(mode: str, args: list[str], stop: Event) -> Iterator[int]:
             while not wait_handle(handles[1], 100):
                 if wait_handle(child):
                     code = process_exit_code(child)
+                    check_guard_rights(code)
                     if mode == "zapret" and len(args) == 7 and code == 50:
                         raise OSError(
                             "В активных правилах нет действия Fake. Выберите штатные повторы в настройках шума."
@@ -252,7 +276,9 @@ def unlock_network() -> None:
     exe = guard_path()
     handle = elevated_process(exe, ["unlock"], exe.parent)
     try:
-        if not wait_handle(handle, 15000) or process_exit_code(handle):
+        code = process_exit_code(handle) if wait_handle(handle, 15000) else 1460
+        check_guard_rights(code)
+        if code:
             raise OSError(
                 "Не удалось снять сетевую блокировку. Остановите активный TUN и повторите."
             )
