@@ -181,6 +181,21 @@ def check(setup: Path, root: Path) -> None:
                 raise ValueError(f"Component mismatch: {path}")
     logging.info("Verified build ID %s", expected)
     check_components(app, root)
+    full = (app / "src/route_manager/standalone.txt").is_file()
+    if ("Full-STANDALONE" in setup.name) != full:
+        raise ValueError("Wrong package edition")
+    if full:
+        subprocess.run(
+            [
+                app / "runtime/python.exe",
+                "-I",
+                "-B",
+                Path(__file__).with_name("check_offline.py"),
+                app,
+            ],
+            check=True,
+            timeout=120,
+        )
     local = root / "profile"
     settings = local / FOLDER / "settings.json"
     save_settings(

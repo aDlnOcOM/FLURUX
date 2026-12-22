@@ -20,6 +20,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 with (ROOT / "pyproject.toml").open("rb") as project:
     VERSION = tomllib.load(project)["project"]["version"]
 RUNTIME_SHA256 = "93584a7bee14bf6b91a03efdbb128419147279a64934fbc95934c9f53e1191e5"
@@ -36,13 +37,9 @@ def identity() -> str:
 
 def check_x64(binary: Path) -> None:
     """Verify the PE machine type of every Windows executable before bundling."""
-    with binary.open("rb") as stream:
-        header = stream.read(64)
-        if len(header) != 64 or header[:2] != b"MZ":
-            raise ValueError(f"Missing DOS header in {binary.name}")
-        stream.seek(int.from_bytes(header[60:64], "little"))
-        if stream.read(6) != b"PE\x00\x00\x64\x86":
-            raise ValueError(f"Expected x64 PE in {binary.name}")
+    from route_manager.pe_image import check_x64 as inspect
+
+    inspect(binary)
 
 
 def icon(target: Path) -> None:
@@ -309,7 +306,14 @@ def _test_dialog(temp: Path, pair: Path, installer: Path, app: Path, desktop: Pa
     subprocess.run([exe, installer, fixture], cwd=temp, check=True, timeout=45)
 
 
-def build_setup(guard: Path, runtime: Path, output: Path, *, test_dialog: bool = False) -> None:
+def build_setup(
+    guard: Path,
+    runtime: Path,
+    output: Path,
+    *,
+    test_dialog: bool = False,
+    standalone: Path | None = None,
+) -> None:
     """Build launcher, runtime MSI and single-file Setup without adding Python packages."""
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -335,10 +339,15 @@ def build_setup(guard: Path, runtime: Path, output: Path, *, test_dialog: bool =
         marker = temp / "build-id.txt"
         marker.write_text(identity(), encoding="ascii")
         files[Path("src/route_manager/build-id.txt")] = marker
+        if standalone is not None:
+            from offline_bundle import standalone_files
+
+            files.update(standalone_files(standalone, temp, guard))
         hashes = {}
         for rel, path in [*files.items(), (Path("Security/FluruxGuard.exe"), guard)]:
-            if path.suffix.lower() in {".exe", ".dll", ".pyd"}:
+            if path.suffix.lower() in {".exe", ".dll", ".pyd", ".sys"}:
                 check_x64(path)
+            if path.suffix.lower() in {".exe", ".dll", ".pyd", ".sys"} or rel.parts[0] == "Offline":
                 with path.open("rb") as source:
                     hashes[rel.as_posix()] = hashlib.file_digest(source, "sha256").hexdigest()
         components = temp / "build-components.json"
@@ -438,5 +447,12 @@ if __name__ == "__main__":
     parser.add_argument("runtime", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--test-dialog", action="store_true")
+    parser.add_argument("--standalone", type=Path)
     opts = parser.parse_args()
-    build_setup(opts.guard, opts.runtime, opts.output, test_dialog=opts.test_dialog)
+    build_setup(
+        opts.guard,
+        opts.runtime,
+        opts.output,
+        test_dialog=opts.test_dialog,
+        standalone=opts.standalone,
+    )
