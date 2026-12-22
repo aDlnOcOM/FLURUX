@@ -28,7 +28,7 @@ from route_manager.gui import App  # noqa: E402
 from route_manager.runtime import Update  # noqa: E402
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions  # noqa: E402
 from route_manager.tor_access import TorAccessError  # noqa: E402
-from route_manager.tor_bundle import installed_tor  # noqa: E402
+from route_manager.tor_bundle import installed_tor, packaged_tor  # noqa: E402
 
 
 class TemplateTests(TestCase):
@@ -390,10 +390,10 @@ class SimpleDesktopTests(TestCase):
             ),
             patch("route_manager.gui.offline.enabled", return_value=True),
             patch("route_manager.gui.messagebox.askokcancel") as prompt,
-            patch("route_manager.gui.install_bundle", return_value=exe) as install,
+            patch("route_manager.gui.install_bundle", return_value=packaged_tor()) as install,
             patch(
                 "route_manager.gui.prepare_tor",
-                side_effect=[denied, TorConfig(exe, None, "snowflake", (), 19050)],
+                side_effect=[denied, TorConfig(packaged_tor(), None, "snowflake", (), 19050)],
             ) as prepare,
             patch("route_manager.gui.Session.start") as start,
         ):
@@ -410,8 +410,11 @@ class SimpleDesktopTests(TestCase):
             install.assert_called_once()
             start.assert_called_once()
             self.assertEqual(prepare.call_count, 2)
-            self.assertEqual(prepare.call_args_list[0], prepare.call_args_list[1])
             draft = prepare.call_args.args[0]
+            self.assertEqual(
+                draft, replace(prepare.call_args_list[0].args[0], tor=str(packaged_tor()))
+            )
+            self.assertEqual(app.tor.get(), str(packaged_tor()))
             self.assertEqual(
                 (draft.mode, draft.transport, draft.exit_country), ("both", "snowflake", "NL")
             )

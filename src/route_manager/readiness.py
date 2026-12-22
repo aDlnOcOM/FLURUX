@@ -26,7 +26,7 @@ from route_manager.operation_detail import BUILD_ID
 from route_manager.security import guard_path, program_files, protected_path
 from route_manager.task_policy import TASK_MODE
 from route_manager.tor_bundle import VERSION as TOR_VERSION
-from route_manager.tor_bundle import bundle_issues, installed_tor
+from route_manager.tor_bundle import bundle_issues, check_packaged_tor, installed_tor, packaged_tor
 
 
 def desktop_issues(root: Path, system: Path) -> tuple[int, list[str]]:
@@ -337,9 +337,16 @@ def inspect_route(
         checks.append(_compare_core(root, core_verified))
 
     try:
-        managed = installed_tor(data).parents[1]
-        if managed.exists():
-            issues = bundle_issues(managed)
+        managed = installed_tor(data)
+        if managed == packaged_tor():
+            check_packaged_tor()
+            checks.append(
+                Check(
+                    "bundle", "ok", details=(f"Tor {TOR_VERSION} · проверены 5 файлов установки",)
+                )
+            )
+        elif managed.parents[1].exists():
+            issues = bundle_issues(managed.parents[1])
             checks.append(
                 Check(
                     "bundle",

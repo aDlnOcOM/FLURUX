@@ -1,7 +1,7 @@
 import base64
 import json
 import re
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
@@ -12,6 +12,7 @@ from route_manager.profiles import protect
 from route_manager.security import program_files, verify_external
 from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
 from route_manager.tor_access import TorAccessError, tor_file_access
+from route_manager.tor_bundle import check_packaged_tor, packaged_tor, preferred_tor
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -198,6 +199,7 @@ def load_settings(path: Path) -> Settings:
     """Read saved strings and fill missing fields from defaults."""
     if not path.exists():
         return Settings(
+            tor=preferred_tor(path.parent, ""),
             auto_flow="off" if offline.enabled() else "on",
             flow_profile="general",
             domains="\n".join(BASE_DOMAINS),
@@ -206,6 +208,7 @@ def load_settings(path: Path) -> Settings:
             exclude_ips="\n".join(BASE_EXCLUDED_IPS),
         )
     settings, encrypted = read_settings_file(path)
+    settings = replace(settings, tor=preferred_tor(path.parent, settings.tor))
     if not encrypted:
         save_settings(path, settings)
     return settings
@@ -316,7 +319,10 @@ def socks_port(value: str) -> int:
 
 def prepare_tor(settings: Settings) -> TorConfig:
     """Validate Tor settings before a session starts."""
-    with tor_file_access("tor_files"):
+    packaged = Path(settings.tor) == packaged_tor()
+    if packaged:
+        check_packaged_tor()
+    with tor_file_access("tor_packaged" if packaged else "tor_files"):
         exe = executable(settings.tor, "tor.exe")
         verify_external(exe, "tor")
     transport = settings.transport

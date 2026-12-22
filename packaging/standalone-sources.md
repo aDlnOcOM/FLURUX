@@ -1,6 +1,6 @@
 # FLURUX Full-STANDALONE · компоненты Windows x64
 
-Исполняемые файлы поставляются без изменений. Права на каждый компонент определяет его лицензия. Копии лицензий находятся в `Offline/licenses` и в оригинальных архивах Tor и Flowseal. Исходный код доступен бесплатно по ссылкам ниже.
+Исполняемые файлы поставляются без изменений. Права на каждый компонент определяет его лицензия. Копии лицензий находятся в `Offline/licenses`, `Offline/Tor/docs` и в оригинальном архиве Flowseal. Исходный код доступен бесплатно по ссылкам ниже.
 
 * [Tor Expert Bundle 16.0.1](https://archive.torproject.org/tor-package-archive/torbrowser/16.0.1/) включает Tor, Lyrebird и GeoIP. [Исходные материалы сборки](https://gitlab.torproject.org/tpo/applications/tor-browser-build).
 * [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/tree/2.0.0) включает [zapret2](https://github.com/bol-van/zapret2), WinDivert и Cygwin. Установщик копирует необходимые файлы и извлекает шаблоны профилей без исполнения сценариев поставщика.

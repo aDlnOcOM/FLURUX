@@ -70,7 +70,7 @@ from route_manager.theme import (
     text_navigation,
 )
 from route_manager.tor_access import TorAccessError, tor_file_access
-from route_manager.tor_bundle import install_bundle, installed_tor
+from route_manager.tor_bundle import cached_tor, install_bundle, installed_tor, preferred_tor
 from route_manager.tor_exits import TorExits
 from route_manager.youtube_backup import BackupError, edge_args, edge_path
 from route_manager.youtube_backup_gui import BackupPanel
@@ -148,7 +148,7 @@ class App:
         self.download_stop = threading.Event()
         self.downloading = False
         self.repair_only = False
-        self.tor_resume: Callable[[], None] | None = None
+        self.tor_resume: Callable[[str], None] | None = None
         self.session: Session | None = None
         self.pending: set[str] = set()
         self.tor_ready = False
@@ -172,7 +172,7 @@ class App:
         self.winws = tk.StringVar(value=saved.winws)
         self.strategy = tk.StringVar(value=STRATEGIES.get(saved.strategy, STRATEGIES["split"]))
         cached = installed_tor(data)
-        cached_path = saved.tor
+        cached_path = preferred_tor(data, saved.tor)
         try:
             if not cached_path and cached.is_file():
                 cached_path = str(cached)
@@ -783,13 +783,18 @@ class App:
 
     def _tor_folder(self) -> None:
         exe = Path(self.tor.get().strip()) if self.tor.get().strip() else installed_tor(self.data)
-        if not exe.is_absolute() or exe.name.lower() != "tor.exe" or not exe.parent.is_dir():
-            self.settings_feedback.set(
-                "Папка Tor не найдена. Выберите файл или нажмите «Восстановить»."
-            )
-            return
         try:
-            os.startfile(exe.parent)
+            with tor_file_access("tor_files"):
+                if (
+                    not exe.is_absolute()
+                    or exe.name.lower() != "tor.exe"
+                    or not exe.parent.is_dir()
+                ):
+                    self.settings_feedback.set(
+                        "Папка Tor не найдена. Выберите файл или нажмите «Восстановить»."
+                    )
+                    return
+                os.startfile(exe.parent)
         except OSError as exc:
             self.settings_feedback.set(str(exc))
 
@@ -1080,7 +1085,9 @@ class App:
         else:
             self.start(draft)
 
-    def _get_tor(self, *, repair: bool = False, resume: Callable[[], None] | None = None) -> bool:
+    def _get_tor(
+        self, *, repair: bool = False, resume: Callable[[str], None] | None = None
+    ) -> bool:
         if (
             self.admin
             or self.closing
@@ -1107,9 +1114,9 @@ class App:
         elif not messagebox.askokcancel(
             "Восстановление Tor" if repair else "Первое подключение через Tor",
             (
-                "Проверить и восстановить Tor из локального комплекта?"
+                "Проверить и выбрать Tor из папки программы? При повреждении файлов запустите восстановление через установщик."
                 if repair
-                else "Распаковать Tor из локального комплекта и подключиться?"
+                else "Проверить встроенный Tor и подключиться?"
             )
             if offline.enabled()
             else "Проверить и выбрать комплект FLURUX? При необходимости приложение скачает 23 МБ. "
@@ -1128,7 +1135,7 @@ class App:
         self.status["tor"].configure(
             text="Восстановление Tor…"
             if resume
-            else "Распаковка Tor…"
+            else "Проверка Tor…"
             if offline.enabled()
             else "Загрузка Tor…"
         )
@@ -1223,12 +1230,18 @@ class App:
                     not tor_retried
                     and isinstance(exc, TorAccessError)
                     and exc.can_repair
-                    and Path(settings.tor) == installed_tor(self.data)
+                    and Path(settings.tor) == cached_tor(self.data)
                 ):
                     self._log("tor", str(exc))
-                    resume = partial(
-                        self.start, settings, simple=simple, temporary=temporary, tor_retried=True
-                    )
+
+                    def resume(path: str, draft: Settings = settings) -> None:
+                        self.start(
+                            replace(draft, tor=path),
+                            simple=simple,
+                            temporary=temporary,
+                            tor_retried=True,
+                        )
+
                     if self._get_tor(resume=resume):
                         return
             if simple:
@@ -1500,7 +1513,7 @@ class App:
                         self.tor.set(event.message)
                         if resume:
                             self.simple.failed_operation = ""
-                            resume()
+                            resume(event.message)
                         elif repair:
                             try:
                                 saved = load_settings(self.settings_path)

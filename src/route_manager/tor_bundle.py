@@ -1,4 +1,4 @@
-"""Install the pinned Tor Expert Bundle in the current user's FLURUX directory."""
+"""Select the installed Tor runtime or install a verified per-user download."""
 
 import hashlib
 import http.client
@@ -10,15 +10,18 @@ import threading
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from route_manager import offline, route_trace
 from route_manager.operation_detail import source_attempt
-from route_manager.private_files import private_directory
+from route_manager.private_files import private_directory, safe_directory
 from route_manager.release_pins import TOR_FILES
+from route_manager.tor_access import TorPackageError, tor_file_access
 
 VERSION = "16.0.1"
+PACKAGED = Path("Offline/Tor")
 SHA256 = "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b"
 SIZE = 23767908
 FILE = f"tor-expert-bundle-windows-x86_64-{VERSION}.tar.gz"
@@ -63,36 +66,84 @@ def bundle_issues(root: Path, *, strict_access: bool = False) -> list[str]:
     return issues
 
 
-def installed_tor(data: Path) -> Path:
-    """Return the executable path for the version managed by FLURUX."""
+def cached_tor(data: Path) -> Path:
+    """Return the path used by Setup and older standalone builds."""
     return data / f"tor-bundle-{VERSION}" / "tor" / "tor.exe"
 
 
+def packaged_tor() -> Path:
+    """Return the fixed path owned by the Full-STANDALONE installer."""
+    return offline.ROOT / PACKAGED / "tor/tor.exe"
+
+
+def installed_tor(data: Path) -> Path:
+    """Locate this edition's managed runtime without touching the old cache."""
+    return packaged_tor() if offline.enabled() else cached_tor(data)
+
+
+def preferred_tor(data: Path, selected: str) -> str:
+    """Migrate only known managed paths on edition changes, without resolving them."""
+    if selected and Path(selected) not in (cached_tor(data), packaged_tor()):
+        return selected
+    if offline.enabled():
+        return str(packaged_tor())
+    return "" if Path(selected) == packaged_tor() else selected
+
+
+def check_packaged_tor() -> Path:
+    """Fail closed on a damaged installation. Never extract, download or change ACLs."""
+    exe = packaged_tor()
+    with tor_file_access("tor_packaged"):
+        try:
+            if not safe_directory(exe.parents[2]) or bundle_issues(
+                exe.parents[1], strict_access=True
+            ):
+                raise TorPackageError()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise TorPackageError() from exc
+    return exe
+
+
+@contextmanager
+def _scratch(data: Path) -> Iterator[Path]:
+    with tor_file_access("tor_repair_temp"):
+        folder = tempfile.TemporaryDirectory(prefix="tor-download-", dir=data)
+    try:
+        yield Path(folder.name)
+    except Exception:
+        # Preserve the original failure if an open handle also prevents cleanup.
+        try:
+            folder.cleanup()
+        except OSError:
+            pass
+        raise
+    else:
+        with tor_file_access("tor_repair_cleanup"):
+            folder.cleanup()
+
+
 def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], None]) -> Path:
-    """Download an authenticated archive and atomically publish its required files."""
-    route_trace.mark("files")
-    exe = installed_tor(data)
+    """Verify installed files or atomically publish a checked per-user download."""
+    if stop.is_set():
+        raise InterruptedError("Установка отменена.")
+    if offline.enabled():
+        exe = check_packaged_tor()
+        if stop.is_set():
+            raise InterruptedError("Проверка отменена.")
+        progress(100)
+        return exe
+    exe = cached_tor(data)
     target_root = exe.parents[1]
-    if target_root.exists():
-        if (
-            target_root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not target_root.is_dir()
-        ):
-            raise ValueError("Проверьте папку Tor. Выберите обычную папку без ссылок.")
-        if not bundle_issues(target_root):
-            return exe
-    route_trace.mark("write")
-    with tempfile.TemporaryDirectory(prefix="tor-download-", dir=data) as temp:
-        scratch = Path(temp)
+    with tor_file_access("tor_repair_cache"):
+        if target_root.exists():
+            if not safe_directory(target_root):
+                raise ValueError("Проверьте папку Tor. Выберите обычную папку без ссылок.")
+            if not bundle_issues(target_root):
+                return exe
+    with _scratch(data) as scratch:
         archive = scratch / "bundle.tar.gz"
         last: Exception | None = None
-        local = offline.archive(offline.TOR, SIZE, SHA256)
-        if local:
-            if stop.is_set():
-                raise InterruptedError("Установка отменена.")
-            archive = local
-            progress(100)
-        for url in () if local else URLS:
+        for url in URLS:
             route_trace.mark("source")
             if stop.is_set():
                 raise InterruptedError("Загрузка отменена.")
@@ -143,18 +194,18 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                 last = error
                 continue
         else:
-            if not local:
-                if last:
-                    route_trace.failure(last)
-                raise OSError(
-                    "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
-                ) from last
+            if last:
+                route_trace.failure(last)
+            raise OSError(
+                "Оба сервера Tor Project недоступны. Повторите загрузку или укажите tor.exe из распакованного Tor Expert Bundle 16.0.1 в настройках."
+            ) from last
         route_trace.mark("unpack")
         # The bundle outlives the temporary download folder. Give new files
         # the actual user's SID, including on a restricted administrator desktop.
-        stage = private_directory(scratch / "unpacked")
+        with tor_file_access("tor_repair_unpack"):
+            stage = private_directory(scratch / "unpacked")
         found = set()
-        with tarfile.open(archive, mode="r:gz") as bundle:
+        with tor_file_access("tor_repair_unpack"), tarfile.open(archive, mode="r:gz") as bundle:
             for item in bundle:
                 if stop.is_set():
                     raise InterruptedError("Загрузка отменена.")
@@ -172,20 +223,23 @@ def install_bundle(data: Path, stop: threading.Event, progress: Callable[[int], 
                     shutil.copyfileobj(source, out)
                 found.add(item.name)
                 route_trace.mark("unpack")
-        if found != FILES or bundle_issues(stage, strict_access=True):
-            raise ValueError("Файлы Tor не прошли проверку.")
+        with tor_file_access("tor_repair_verify"):
+            if found != FILES or bundle_issues(stage, strict_access=True):
+                raise ValueError("Файлы Tor не прошли проверку.")
         if stop.is_set():
             raise InterruptedError("Загрузка отменена.")
         # Only the managed folder can be exchanged. Preserve its entire prior
         # content outside the temporary download so unrelated files survive.
         route_trace.mark("replace")
         backup = data / ("tor-backup-" + uuid.uuid4().hex)
-        if target_root.exists():
-            if target_root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError("Обнаружена ссылка на папку Tor.")
-            target_root.rename(backup)
+        with tor_file_access("tor_repair_backup"):
+            if target_root.exists():
+                if not safe_directory(target_root):
+                    raise ValueError("Обнаружена ссылка на папку Tor.")
+                target_root.rename(backup)
         try:
-            stage.rename(target_root)
+            with tor_file_access("tor_repair_publish"):
+                stage.rename(target_root)
         except OSError as error:
             route_trace.failure(error)
             if backup.exists() and not target_root.exists():

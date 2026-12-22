@@ -16,7 +16,7 @@ from route_manager.component_status import Stage
 from route_manager.operation_detail import Detail, Finding, classify, transfers
 from route_manager.route_facts import FAMILY, TRANSPORT, RouteFacts
 from route_manager.security import GuardRightsError
-from route_manager.tor_access import TorAccessError
+from route_manager.tor_access import TorAccessError, TorPackageError
 
 if TYPE_CHECKING:
     from route_manager.diagnostics import Result
@@ -180,8 +180,8 @@ class Attempt:
             if not self.item:
                 return
         domain, code, raw = _error(error)
-        if isinstance(error, (GuardRightsError, TorAccessError)):
-            self.mark(error.stage if isinstance(error, TorAccessError) else "guard_rights")
+        if isinstance(error, (GuardRightsError, TorAccessError, TorPackageError)):
+            self.mark("guard_rights" if isinstance(error, GuardRightsError) else error.stage)
             if not self.item:
                 return
         if self.item.action in ("flurux", "zapret") and domain == "win32" and code == 1275:

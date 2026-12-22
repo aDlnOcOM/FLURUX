@@ -2,6 +2,7 @@
 
 import hashlib
 import subprocess
+import tarfile
 from pathlib import Path
 
 from route_manager import flowseal, flowseal_install, offline, tor_bundle
@@ -23,6 +24,33 @@ LICENSES = {
     "xray/LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5",
     "xray/LICENSE-Wintun": "183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2",
 }
+
+
+def _tor_files(archive: Path, temp: Path) -> dict[Path, Path]:
+    """Ship only the pinned runtime and upstream notices as MSI-managed files."""
+    root = temp / "tor-runtime"
+    notices = {
+        f"docs/{name}.txt" for name in ("conjure", "libevent", "lyrebird", "openssl", "tor", "zlib")
+    }
+    wanted = tor_bundle.FILES | notices
+    files: dict[Path, Path] = {}
+    with tarfile.open(archive, mode="r:gz") as bundle:
+        for member in bundle:
+            if member.name not in wanted:
+                continue
+            if not member.isreg():
+                raise ValueError("Unexpected Tor archive entry")
+            source = bundle.extractfile(member)
+            if source is None:
+                raise ValueError("Missing Tor archive entry")
+            path = root / member.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with source, path.open("xb") as output:
+                output.write(source.read())
+            files[tor_bundle.PACKAGED / member.name] = path
+    if len(files) != len(wanted) or tor_bundle.bundle_issues(root, strict_access=True):
+        raise ValueError("Incomplete or untrusted Tor runtime")
+    return files
 
 
 def standalone_files(source: Path, temp: Path, guard: Path) -> dict[Path, Path]:
@@ -53,7 +81,10 @@ def standalone_files(source: Path, temp: Path, guard: Path) -> dict[Path, Path]:
                 or hashlib.file_digest(stream, "sha256").hexdigest() != expected
             ):
                 raise ValueError(f"Archive mismatch: {file.name}")
-        output[Path("Offline") / file.name] = file
+        if file.name == offline.TOR:
+            output.update(_tor_files(file, temp))
+        else:
+            output[Path("Offline") / file.name] = file
     _, members = flowseal_install.contents(archive.read_bytes())
     inbox = temp / "flowseal-inbox"
     for member, data in members.items():

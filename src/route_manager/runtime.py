@@ -5,6 +5,7 @@ import socket
 import subprocess
 import threading
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from queue import SimpleQueue
@@ -28,6 +29,7 @@ from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.recovery import RecoveryControl
 from route_manager.security import guard_session
+from route_manager.tor_access import tor_file_access
 from route_manager.tor_exits import TorExits, control_args
 from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import (
@@ -345,11 +347,14 @@ class Session:
                 raise OSError(
                     f"Порт SOCKS5 {config.port} занят или недоступен. Выберите другой порт."
                 ) from exc
-        root = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
-        cache = private_directory(root / "tor-state")
-        with private_session(root / "sessions-v3") as folder:
-            config_file = folder / "torrc"
-            config_file.write_text(torrc(config), encoding="ascii")
+        with tor_file_access("tor_state"):
+            root = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
+            cache = private_directory(root / "tor-state")
+        with ExitStack() as session:
+            with tor_file_access("tor_session"):
+                folder = session.enter_context(private_session(root / "sessions-v3"))
+                config_file = folder / "torrc"
+                config_file.write_text(torrc(config), encoding="ascii")
             log_file = folder / "tor.log"
             tail = LogTail(log_file)
             cwd = config.plugin.parent if config.plugin else config.exe.parent
@@ -381,7 +386,9 @@ class Session:
 
             self.emit("tor", "status", "0 % · Запуск")
             self.emit("tor", "log", f"Транспорт · {TRANSPORTS[config.transport]}")
-            with managed_process(args, cwd, log_file) as process:
+            with ExitStack() as active:
+                with tor_file_access("tor_process"):
+                    process = active.enter_context(managed_process(args, cwd, log_file))
                 route_trace.step(Stage.BOOTSTRAP)
                 progress = TorProgress(monotonic())
                 while not self.stop.wait(0.15):

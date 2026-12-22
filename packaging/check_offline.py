@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,7 +23,7 @@ def deny_network(event: str, args: tuple[object, ...]) -> None:
 
 
 def verify(root: Path) -> None:
-    """Test local resolution, extraction, repair and both read-only guard modes."""
+    """Test the installed Tor runtime and both read-only guard modes."""
     sys.path.insert(0, str(root / "src"))
     from route_manager import (
         config,
@@ -48,19 +49,27 @@ def verify(root: Path) -> None:
     if bad:
         raise ValueError(bad[:4])
     stop = threading.Event()
+    old = tor_bundle.cached_tor(data)
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"previous bundle")
+    path = data / "settings.json"
+    config.save_settings(
+        path, config.Settings(tor=str(old), transport="snowflake", exit_country="NL")
+    )
     exe = tor_bundle.install_bundle(data, stop, lambda _: None)
+    if exe != root / "Offline/Tor/tor/tor.exe" or old.read_bytes() != b"previous bundle":
+        raise ValueError("Standalone Tor changed the user cache")
+    current = config.load_settings(path)
+    if config.prepare_tor(current).exe != exe or current.exit_country != "NL":
+        raise ValueError("Tor migration failed")
     check_x64(exe)
     check_x64(exe.parent / "pluggable_transports/lyrebird.exe")
-    (exe.parents[1] / "data/geoip").write_bytes(b"broken")
-    tor_bundle.install_bundle(data, stop, lambda _: None)
-    if tor_bundle.bundle_issues(exe.parents[1]):
-        raise ValueError("Tor repair failed")
+    if not (exe.parents[1] / "docs/tor.txt").is_file():
+        raise ValueError("Missing Tor notices")
     security = root / "Security"
     base = flowseal_install.active(security)
     if base != flowseal_install.require_pinned_base(security):
         raise ValueError("Base mismatch")
-    from dataclasses import replace
-
     from route_manager import flurux_policy, game_chat
 
     with (
@@ -94,7 +103,7 @@ def verify(root: Path) -> None:
                 raise ValueError("Wrong cascade engine")
             logging.info("%s", version.splitlines()[0])
     logging.info(
-        "PASS offline Tor install/repair, %d profiles, driver policy and three cascade binaries",
+        "PASS installed Tor, offline cache migration, Snowflake, %d profiles, driver policy and three cascade binaries",
         len(flowseal_install.profile_names(base)),
     )
 

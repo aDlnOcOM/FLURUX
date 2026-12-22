@@ -5,14 +5,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from queue import SimpleQueue
 from typing import Any
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from route_manager import config, windows  # noqa: E402
+from route_manager import config, runtime, windows  # noqa: E402
 from route_manager.incident_history import IncidentHistory  # noqa: E402
 from route_manager.route_trace import Attempt  # noqa: E402
 from route_manager.tor_access import TorAccessError  # noqa: E402
@@ -71,6 +73,47 @@ class TorPermissionTests(unittest.TestCase):
                     item.detail.first.reason, "tor_file_busy" if code == 32 else "tor_read_denied"
                 )
                 self.assertNotIn(str(root), str(caught.exception) + item.summary())
+            history.flush(5)
+
+    def test_tor_runtime_denials_are_distinct_from_bundle_repair(self) -> None:
+        """Preserve the first access error without reclassifying the entire Tor session."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            history = IncidentHistory(root, keep=False)
+            client = runtime.Session(root, root / "entry", SimpleQueue())
+            tor = config.TorConfig(root / "tor.exe", None, "direct", (), 0)
+            for stage, reason in (
+                ("tor_state", "tor_data_denied"),
+                ("tor_session", "tor_data_denied"),
+                ("tor_process", "tor_process_denied"),
+            ):
+                error = ct.WinError(5)
+                error.filename = str(root / "private")
+                with (
+                    self.subTest(stage=stage),
+                    patch.object(
+                        runtime,
+                        "private_directory",
+                        return_value=root,
+                        side_effect=error if stage == "tor_state" else None,
+                    ),
+                    patch.object(
+                        runtime,
+                        "private_session",
+                        return_value=nullcontext(root),
+                        side_effect=error if stage == "tor_session" else None,
+                    ),
+                    patch.object(runtime, "managed_process", side_effect=error),
+                    self.assertRaises(TorAccessError) as denied,
+                    Attempt(history, "tor", "live").watch(),
+                ):
+                    client._tor(tor, False)
+                item = history.items()[0]
+                assert item.detail and item.detail.first
+                self.assertEqual((item.detail.substage, item.detail.first.reason), (stage, reason))
+                self.assertEqual((item.domain, item.code), ("win32", 5))
+                self.assertFalse(denied.exception.can_repair)
+                self.assertNotIn(str(root), str(denied.exception) + item.summary())
             history.flush(5)
 
     def test_child_lifetime_without_pid_reopen(self) -> None:

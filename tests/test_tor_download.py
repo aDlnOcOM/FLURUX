@@ -1,5 +1,7 @@
+import ctypes as ct
 import hashlib
 import io
+import os
 import sys
 import tarfile
 import tempfile
@@ -11,8 +13,11 @@ from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from route_manager import tor_bundle
-from route_manager.config import Settings
+from route_manager.config import Settings, load_settings, prepare_tor, save_settings
+from route_manager.incident_history import IncidentHistory
+from route_manager.route_trace import Attempt
 from route_manager.runtime import TorProgress
+from route_manager.tor_access import TorAccessError, TorPackageError, tor_file_access
 
 
 class TorProgressTests(unittest.TestCase):
@@ -67,8 +72,120 @@ class TorDownloadTests(unittest.TestCase):
             patch.object(tor_bundle, "SHA256", hashlib.sha256(self.archive).hexdigest())
         )
 
+    def _full(self) -> Path:
+        self.enterContext(patch.object(tor_bundle.offline, "ROOT", self.root / "application"))
+        self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("network")))
+        runtime = tor_bundle.packaged_tor().parents[1]
+        for name in tor_bundle.FILES:
+            file = runtime / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(name.encode())
+        (runtime.parent / "SOURCES.md").touch()
+        return runtime
+
+    def test_standalone_does_not_touch_the_old_cache(self) -> None:
+        """Migrate only known managed paths even if the old directory is inaccessible."""
+        runtime = self._full()
+        path = self.root / "settings.json"
+        previous = tor_bundle.cached_tor(self.root)
+        current = runtime / "tor/tor.exe"
+        self.assertEqual(load_settings(path).tor, str(current))
+        save_settings(path, Settings(tor=str(previous), transport="snowflake", exit_country="NL"))
+        stat = Path.stat
+
+        def reject_cache(file: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+            if file.is_relative_to(previous.parents[1]):
+                raise AssertionError("opened old cache")
+            return stat(file, follow_symlinks=follow_symlinks)
+
+        with (
+            patch.object(Path, "stat", reject_cache),
+            patch.object(Path, "rename", side_effect=AssertionError("rename")),
+            patch.object(tor_bundle, "_scratch", side_effect=AssertionError("temp")),
+        ):
+            settings = load_settings(path)
+            self.assertEqual(
+                (settings.tor, settings.transport, settings.exit_country),
+                (str(current), "snowflake", "NL"),
+            )
+            self.assertEqual(
+                tor_bundle.install_bundle(self.root, self.stop, lambda _: None), current
+            )
+        custom = self.root / "my-tor/tor.exe"
+        save_settings(path, Settings(tor=str(custom)))
+        self.assertEqual(load_settings(path).tor, str(custom))
+        with patch.object(tor_bundle.offline, "enabled", return_value=False):
+            self.assertEqual(tor_bundle.preferred_tor(self.root, str(current)), "")
+            self.assertEqual(tor_bundle.preferred_tor(self.root, str(custom)), str(custom))
+
+    def test_standalone_rejects_tampering_and_never_downloads(self) -> None:
+        """All five MSI files must match, even when the active route is direct."""
+        runtime = self._full()
+        settings = load_settings(self.root / "settings.json")
+        with patch("route_manager.config.verify_external") as validate:
+            for name in tor_bundle.FILES:
+                target = runtime / name
+                target.write_bytes(b"changed")
+                with self.subTest(name=name), self.assertRaises(TorPackageError):
+                    prepare_tor(settings)
+                self.assertEqual(target.read_bytes(), b"changed")
+                target.write_bytes(name.encode())
+            validate.assert_not_called()
+        with patch.object(tor_bundle, "safe_directory", return_value=False):
+            with self.assertRaises(TorPackageError):
+                tor_bundle.install_bundle(self.root, self.stop, lambda _: None)
+        (runtime / "tor/tor.exe").unlink()
+        with self.assertRaisesRegex(TorPackageError, "установщик Full-STANDALONE"):
+            tor_bundle.install_bundle(self.root, self.stop, lambda _: None)
+        self.stop.set()
+        with self.assertRaises(InterruptedError):
+            tor_bundle.install_bundle(self.root, self.stop, lambda _: None)
+
+    def test_standalone_read_denial_is_not_a_repair_loop(self) -> None:
+        """An inaccessible program file is distinct from an inaccessible cache."""
+        self._full()
+        history = IncidentHistory(self.root, keep=False)
+        self.addCleanup(history.flush, 3)
+        with (
+            patch.object(tor_bundle, "bundle_issues", side_effect=ct.WinError(5)),
+            self.assertRaises(TorAccessError) as denied,
+            Attempt(history, "tor", "download").watch(),
+            tor_file_access("tor_repair"),
+        ):
+            tor_bundle.install_bundle(self.root, self.stop, lambda _: None)
+        self.assertFalse(denied.exception.can_repair)
+        item = history.items()[0]
+        assert item.detail and item.detail.first
+        self.assertEqual(item.detail.substage, "tor_packaged")
+        self.assertEqual(item.detail.first.reason, "tor_packaged_denied")
+        self.assertEqual((item.domain, item.code), ("win32", 5))
+        self.assertNotIn(str(self.root), str(denied.exception) + item.summary())
+
+    def test_cache_rename_denial_preserves_first_step_and_original(self) -> None:
+        """The old bundle must survive a failed move with the exact failing step recorded."""
+        original = tor_bundle.cached_tor(self.root)
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"old")
+        history = IncidentHistory(self.root, keep=False)
+        self.addCleanup(history.flush, 3)
+        with (
+            patch("urllib.request.urlopen", return_value=io.BytesIO(self.archive)),
+            patch.object(Path, "rename", side_effect=ct.WinError(5)),
+            self.assertRaises(TorAccessError) as denied,
+            Attempt(history, "tor", "download").watch(),
+            tor_file_access("tor_repair"),
+        ):
+            tor_bundle.install_bundle(self.root, self.stop, lambda _: None)
+        self.assertEqual(denied.exception.stage, "tor_repair_backup")
+        item = history.items()[0]
+        assert item.detail and item.detail.first
+        self.assertEqual(item.detail.substage, "tor_repair_backup")
+        self.assertEqual((item.domain, item.code), ("win32", 5))
+        self.assertEqual(original.read_bytes(), b"old")
+        self.assertFalse(list(self.root.glob("tor-download-*")))
+
     def test_download_retries_and_reuses_verified_bundle(self) -> None:
-        progress = []
+        progress: list[int] = []
         with patch(
             "route_manager.tor_bundle.urllib.request.urlopen",
             side_effect=[URLError("offline"), io.BytesIO(self.archive)],
