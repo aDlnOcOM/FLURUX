@@ -53,6 +53,7 @@ from route_manager.route_motion import RouteMotion
 from route_manager.route_trace import Attempt, StopSignal
 from route_manager.runtime import Session, Update, check_route
 from route_manager.security import program_files, protected_path
+from route_manager.session_log import SessionLog
 from route_manager.setup_gui import SetupPanel, recover_settings
 from route_manager.setup_guide import validate_preferences
 from route_manager.simple_gui import ModeSwitch, SimplePanel
@@ -137,8 +138,12 @@ class App:
         self.setup_history = saved.setup_history
         keep_history = not admin and startup.history_allowed(saved.diagnostic_history == "on")
         self.incidents = IncidentHistory(data, keep=keep_history)
+        self.session_log = SessionLog(data, self.incidents.session, keep=keep_history, admin=admin)
+        self.prior_count = 0
+        self.journal_note = tk.StringVar()
         self.incident_dialog: IncidentDialog | None = None
         self.applying_guide = False
+        self.last_journal_warning = ""
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
         self.dumb_mode = tk.BooleanVar(value=not admin and saved.dumb_mode != "off")
@@ -203,7 +208,7 @@ class App:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "FLURUX.Dev.SystemVPN" if admin else "FLURUX.Dev.Desktop"
+            "FLURUX.SystemVPN" if admin else "FLURUX.Desktop"
         )
         root.title("FLURUX · Системный VPN" if admin else "FLURUX")
         app_icon = entry.parent / "FLURUX.ico"
@@ -227,7 +232,7 @@ class App:
         shell.pack(fill="both", expand=True)
         header = ttk.Frame(shell, padding=(6, 0, 2, 0))
         header.pack(fill="x")
-        self.chrome = WindowBar(root, header, self.dismiss, VERSION + "-dev", admin, shell)
+        self.chrome = WindowBar(root, header, self.dismiss, VERSION, admin, shell)
         self.mode_switch = ModeSwitch(self.chrome.switch_slot, self)
         if not admin:
             self.mode_switch.pack(side="left", padx=(4, 12))
@@ -711,6 +716,9 @@ class App:
         ttk.Button(toolbar, text="Копировать", command=self.copy_log).pack(side="left", padx=(0, 7))
         ttk.Button(toolbar, text="Очистить", command=self.clear_log).pack(side="left")
         ttk.Button(toolbar, text="Диагностика…", command=self.show_incidents).pack(side="right")
+        ttk.Label(parent, textvariable=self.journal_note, wraplength=760).pack(
+            anchor="w", pady=(0, 6)
+        )
         log_border = NeonFrame(parent, gold=False)
         log_border.pack(fill="both", expand=True)
         log_frame = log_border.body
@@ -721,6 +729,36 @@ class App:
             yscrollcommand=scrollbar.set, font=("Consolas", 10), state="disabled"
         )
         scrollbar.configure(command=self.journal.yview)
+        self.refresh_journal()
+
+    def refresh_journal(self) -> None:
+        """Show earlier milestones above the current live log without copying private lines."""
+        current = self.log_count - self.prior_count
+        previous = self.session_log.previous()
+        if previous:
+            previous.append(f"—— Текущий сеанс {self.incidents.session[:8].upper()} ——")
+        previous = previous[max(0, len(previous) + current - 500) :]
+        self.journal.configure(state="normal")
+        if self.prior_count:
+            self.journal.delete("1.0", f"{self.prior_count + 1}.0")
+        if previous:
+            self.journal.insert("1.0", "\n".join(previous) + "\n")
+        self.prior_count = len(previous)
+        self.log_count = current + self.prior_count
+        self.journal.configure(state="disabled")
+        self.journal.see("end")
+        self._journal_status()
+
+    def _journal_status(self) -> None:
+        self.last_journal_warning = self.session_log.warning
+        self.journal_note.set(
+            self.session_log.warning
+            or (
+                "За 7 дней сохраняются до 300 событий без текста сообщений. Полный вывод доступен в этом сеансе."
+                if self.session_log.enabled
+                else "Журнал хранится только в памяти до закрытия окна."
+            )
+        )
 
     def _file_field(
         self, parent: ttk.Frame, title: str, variable: tk.StringVar, name: str, link: str
@@ -1023,6 +1061,7 @@ class App:
             messagebox.showerror("Настройки", str(exc), parent=self.root)
             return
         self.settings_feedback.set(f"Сохранено в {datetime.now():%H:%M:%S}")
+        self.session_log.record("save")
         self._log(
             "app",
             "Настройки сохранены. При активном подключении изменения вступят в силу после перезапуска маршрута.",
@@ -1236,6 +1275,7 @@ class App:
                 )
                 attempt.fail(exc)
                 attempt.finish()
+                self.session_log.record("failed", settings.mode, attempt.item)
                 if attempt.item:
                     self.simple.failed_operation = attempt.item.operation
                 if (
@@ -1289,6 +1329,7 @@ class App:
                 style="EngineState.TLabel",
             )
         self._log("app", f"Выбран режим {MODES[settings.mode]}.")
+        self.session_log.record("start", settings.mode)
         self.running_settings = settings
         if zapret and zapret.adaptive:
             self.flurux.engine.reset()
@@ -1560,6 +1601,9 @@ class App:
                 self._refresh_controls()
                 self.status["tor"].configure(text="Остановлен")
                 if not self.closing and not self.download_stop.is_set():
+                    self.session_log.record(
+                        "installed" if event.kind == "downloaded" else "failed", "tor"
+                    )
                     if event.kind == "downloaded":
                         self.tor.set(event.message)
                         if resume:
@@ -1597,12 +1641,20 @@ class App:
                 if self.services.busy and event.engine == "zapret" and not event.ready:
                     self.diagnostics.cancel.set()
                 if event.ready:
+                    if event.engine not in self.ready_engines:
+                        self.session_log.record("ready", event.engine)
                     self.ready_engines.add(event.engine)
                 else:
                     self.ready_engines.discard(event.engine)
                 style = "CardReady.TLabel" if event.ready else "EngineState.TLabel"
                 if event.message.startswith("Ошибка"):
+                    failed = next(
+                        (i for i in self.incidents.items() if i.operation == event.operation), None
+                    )
+                    self.session_log.record("failed", event.engine, failed)
                     style = "CardError.TLabel"
+                elif event.message.startswith("Запуск отменён"):
+                    self.session_log.record("cancel", event.engine)
                 self.status[event.engine].configure(text=event.message, style=style)
                 if event.engine == "zapret" and event.ready:
                     if (
@@ -1638,6 +1690,7 @@ class App:
             elif event.kind == "done":
                 if event.engine not in self.pending:
                     continue
+                self.session_log.record("stop", event.engine)
                 # Service probes and long-running service tests rely only on Zapret.
                 if self.diagnostics.uses_active and not (
                     event.engine == "tor"
@@ -1676,10 +1729,13 @@ class App:
                     self._refresh_controls()
                     continue
                 self.probe_result.set(event.message)
+                self.session_log.record("tested", "check")
                 self._log(event.engine, event.message)
                 self._refresh_controls()
             self.simple.event(event)
         self.diagnostics.poll()
+        if self.last_journal_warning != self.session_log.warning:
+            self._journal_status()
         self.services.poll()
         self._show_recovery()
         self.backup.poll()
@@ -1711,6 +1767,7 @@ class App:
             self.journal.insert("end", f"{datetime.now():%H:%M:%S}  {name}  {line}\n")
             self.log_count += 1
         if self.log_count > 500:
+            self.prior_count = max(0, self.prior_count - (self.log_count - 500))
             self.journal.delete("1.0", f"{self.log_count - 499}.0")
             self.log_count = 500
         self.journal.see("end")
@@ -1725,11 +1782,14 @@ class App:
         self._copy(self.journal.get("1.0", "end-1c"))
 
     def clear_log(self) -> None:
-        """Clear the on-screen journal."""
+        """Erase the live log and stored milestones independently of incident reports."""
+        self.session_log.clear(keep=self.incidents.persistent)
         self.journal.configure(state="normal")
         self.journal.delete("1.0", "end")
         self.journal.configure(state="disabled")
         self.log_count = 0
+        self.prior_count = 0
+        self._journal_status()
 
     def dismiss(self) -> None:
         """Return from the editors without ending the shared connection."""
@@ -1860,4 +1920,5 @@ def run_window(
 
     root.after_idle(ready)
     root.mainloop()
+    app.session_log.record("close")
     app.incidents.flush()

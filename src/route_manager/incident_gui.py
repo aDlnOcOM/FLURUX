@@ -192,10 +192,11 @@ class IncidentDialog(EditorDialog):
             self.toggle.configure(state="disabled")
         self.status.set(
             self.history.warning
+            or self.app.session_log.warning
             or (
-                "Новые попытки остаются в памяти. Прежние файлы можно удалить кнопкой «Очистить историю»."
+                "Новые попытки и журнал остаются в памяти. «Очистить историю» удалит прежние записи."
                 if self.memory.get()
-                else "На этом устройстве до 64 попыток за 7 дней. Отчёты никуда не отправляются."
+                else "За 7 дней на устройстве сохраняются до 64 попыток и до 300 событий журнала."
             )
         )
 
@@ -261,7 +262,7 @@ class IncidentDialog(EditorDialog):
         except (ValueError, OSError):
             messagebox.showerror(
                 "FLURUX",
-                "Не удалось открыть папку проверенного помощника. Восстановите FLURUX Dev через установщик.",
+                "Не удалось открыть папку проверенного помощника. Восстановите FLURUX через установщик.",
                 parent=self,
             )
 
@@ -317,6 +318,8 @@ class IncidentDialog(EditorDialog):
             messagebox.showerror("FLURUX", "Не удалось изменить режим хранения.", parent=self)
             return
         self.history.set_persistent(keep)
+        self.app.session_log.set_enabled(keep)
+        self.app.refresh_journal()
 
     def _clear(self) -> None:
         if (
@@ -324,13 +327,14 @@ class IncidentDialog(EditorDialog):
                 "FLURUX",
                 "Очистить диагностику этого окна в памяти?"
                 if self.app.admin
-                else "Удалить историю диагностики, запуска и установки для этой учётной записи? Настройки и сохранённые вручную отчёты останутся.",
+                else "Удалить журнал событий и историю диагностики, запуска и установки для этой учётной записи? Настройки и сохранённые вручную отчёты останутся.",
                 parent=self,
                 default="no",
             )
             and not self.app.zapret.busy
         ):
             self.history.clear(memory_only=self.app.admin)
+            self.app.clear_log()
             self.app.flurux.history.clear_reports()
             try:
                 if not self.app.admin:
