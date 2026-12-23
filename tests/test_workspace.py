@@ -1,4 +1,4 @@
-"""Compatibility between the Dev dashboard and the live Windows editors."""
+"""Compatibility between the WPF dashboard and the live Windows editors."""
 
 import io
 import json
@@ -31,14 +31,18 @@ class MigrationTests(unittest.TestCase):
     def test_import_encrypted_profiles(self) -> None:
         """Preserve all strategy IDs and leave both original encrypted files untouched."""
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        old, new = base / "FLURUX", base / "FLURUX Dev"
+        old, new = base / "FLURUX Dev", base / "FLURUX"
         path = old / "settings.json"
-        save_settings(path, replace(load_settings(path), exit_country="DE", motion="off"))
+        personal = str(old / "custom" / "tor.exe")
+        save_settings(
+            path, replace(load_settings(path), exit_country="DE", motion="off", tor=personal)
+        )
         entries = [template(key) for key in STRATEGIES]
         save_profiles(old / "profiles.dpapi", entries)
         snapshot = {item: item.read_bytes() for item in old.iterdir()}
         import_previous(old, new)
         self.assertEqual(load_settings(new / "settings.json").exit_country, "DE")
+        self.assertEqual(load_settings(new / "settings.json").tor, personal)
         self.assertEqual(load_profiles(new / "profiles.dpapi"), entries)
         self.assertEqual(snapshot, {item: item.read_bytes() for item in old.iterdir()})
         with self.assertRaises(FileExistsError):

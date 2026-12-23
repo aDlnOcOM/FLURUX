@@ -25,6 +25,9 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
     private Process? worker;
     private SafeFileHandle? job;
     private bool closing;
+    // Only a clean shutdown may wait for settings. Never drain pending route actions on EOF.
+    private int acknowledged, lastAction;
+    private TaskCompletionSource? closingSettings;
     public event Action<RouteState>? Changed;
     public event Action<EditorPrompt>? Asked;
     public event Action<string>? Lost;
@@ -63,12 +66,12 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
                 worker.Kill();
                 throw new Win32Exception();
             }
-            Sent = 0;
+            Sent = acknowledged = lastAction = 0;
             _ = ReceiveAsync(worker);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or Win32Exception or UnauthorizedAccessException)
         {
-            Lost?.Invoke("Не удалось запустить модуль подключения. Выберите «Восстановить» в установщике FLURUX Dev.");
+            Lost?.Invoke("Не удалось запустить модуль подключения. Выберите «Восстановить» в установщике FLURUX.");
         }
     }
 
@@ -86,6 +89,11 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
                     continue;
                 }
                 var state = JsonSerializer.Deserialize<RouteState>(line, Json) ?? throw new InvalidDataException();
+                if (child == worker)
+                {
+                    acknowledged = state.Revision;
+                    if (acknowledged >= Sent) closingSettings?.TrySetResult();
+                }
                 if (!closing && child == worker) Changed?.Invoke(state);
             }
         }
@@ -100,13 +108,13 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
                 await child.WaitForExitAsync();
                 if (!closing && child == worker)
                     Lost?.Invoke(child.ExitCode == 5
-                        ? "Запустите FLURUX Dev через ярлык «Пуск» с обычными правами."
-                        : "Модуль подключения остановлен. Закройте отдельную копию FLURUX Dev и повторите запуск.");
+                        ? "Запустите FLURUX через ярлык «Пуск» с обычными правами."
+                        : "Модуль подключения остановлен. Закройте отдельную копию FLURUX и повторите запуск.");
             }
         }
     }
 
-    public void Send(string op, string value = "")
+    public void Send(string op, string value = "", bool saveButton = false)
     {
         if (!Connected) return;
         try
@@ -114,7 +122,13 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
             if ((op == "open" && value == "incidents" || op == "press") && DisplayStats != null)
                 worker!.StandardInput.WriteLine(JsonSerializer.Serialize(new[] { "display-stats", DisplayStats() }));
             worker!.StandardInput.WriteLine(JsonSerializer.Serialize(new[] { op, value }));
-            if (op != "answer") Sent++;
+            if (op != "answer")
+            {
+                Sent++;
+                if (!saveButton && op is not ("mode" or "motion" or "route" or "services" or "region"
+                    or "profile" or "bridge" or "voice" or "quic" or "watch" or "remember" or "edit"))
+                    lastAction = Sent;
+            }
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {
@@ -129,6 +143,11 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
         {
             if (worker is { HasExited: false })
             {
+                if (acknowledged < Sent && acknowledged >= lastAction)
+                {
+                    closingSettings = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await Task.WhenAny(closingSettings.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+                }
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }

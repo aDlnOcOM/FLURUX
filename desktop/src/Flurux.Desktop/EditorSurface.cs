@@ -66,11 +66,11 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
         debounce.Start();
     }
 
-    private void Send(string op, int id, int? index = null)
+    private void Send(string op, int id, int? index = null, bool saveButton = false)
     {
         if (applying) return;
         Flush();
-        client.Send(op, index is null ? id.ToString() : $"{id}:{index}");
+        client.Send(op, index is null ? id.ToString() : $"{id}:{index}", saveButton);
     }
 
     public bool Show(EditorPage next)
@@ -230,7 +230,7 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
                 if (node.Style.StartsWith("Primary")) Accent(button);
                 var caption = new TextBlock { TextWrapping = TextWrapping.Wrap };
                 button.Content = caption;
-                button.Click += (_,_) => Send("press",id);
+                button.Click += (_,_) => Send("press",id,saveButton: caption.Text is "Сохранить настройки" or "Сохранить" or "Готово");
                 Bind(n => caption.Text = n.Text);
                 view = button;
                 break;

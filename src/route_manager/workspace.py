@@ -21,6 +21,7 @@ from route_manager.private_files import private_directory
 from route_manager.profiles import load_profiles, save_profiles
 from route_manager.setup_guide import validate_preferences
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES
+from route_manager.tor_bundle import cached_tor
 
 if TYPE_CHECKING:
     from route_manager.gui import App
@@ -59,19 +60,19 @@ def import_previous(source: Path, target: Path) -> None:
     """Validate both old stores before creating a new private, encrypted copy."""
     origin = source / "settings.json"
     settings = read_settings_file(origin)[0] if origin.is_file() else load_settings(origin)
-    # Bundled Tor belongs to the stable installation. Custom executables stay user-selected.
-    if settings.tor and Path(settings.tor).is_relative_to(source):
+    # Bundled Tor belongs to the Dev installation. Custom executables stay user-selected.
+    if settings.tor and Path(settings.tor) == cached_tor(source):
         settings = replace(settings, tor="")
     validate_preferences(settings)
     profiles = load_profiles(source / "profiles.dpapi")
     private_directory(target)
-    # Stage both stores under a fresh directory. Never replace an existing Dev store.
+    # Stage both stores under a fresh directory. Never replace an existing stable store.
     with tempfile.TemporaryDirectory(dir=target) as folder:
         temp = Path(folder)
         save_settings(temp / "settings.json", settings)
         save_profiles(temp / "profiles.dpapi", profiles)
         if any((target / item).exists() for item in ("settings.json", "profiles.dpapi")):
-            raise FileExistsError("Dev profile exists")
+            raise FileExistsError("Stable profile exists")
         (temp / "profiles.dpapi").rename(target / "profiles.dpapi")
         try:
             (temp / "settings.json").rename(target / "settings.json")
@@ -83,14 +84,14 @@ def import_previous(source: Path, target: Path) -> None:
 def offer_import(root: tk.Tk) -> None:
     """Ask once, without changing an existing user profile."""
     local = Path(os.environ["LOCALAPPDATA"])
-    old, new = local / "FLURUX", local / FOLDER
+    old, new = local / "FLURUX Dev", local / FOLDER
     if any((new / p).exists() for p in ("settings.json", "profiles.dpapi")) or not any(
         (old / p).is_file() for p in ("settings.json", "profiles.dpapi")
     ):
         return
     if messagebox.askyesno(
-        "FLURUX Dev",
-        "Скопировать настройки и профили из FLURUX 0.8.2?\n"
+        "FLURUX",
+        "Скопировать настройки и профили из FLURUX Dev?\n"
         "Копия включает сохранённые данные подключения. Исходные файлы сохранятся.",
         parent=root,
         default="no",
@@ -99,8 +100,8 @@ def offer_import(root: tk.Tk) -> None:
             import_previous(old, new)
         except (OSError, ValueError, TypeError, RecursionError):
             messagebox.showerror(
-                "FLURUX Dev",
-                "Импорт не выполнен. Проверьте файлы в стабильной версии.",
+                "FLURUX",
+                "Импорт не выполнен. Проверьте файлы в FLURUX Dev.",
                 parent=root,
             )
             raise SystemExit(1) from None
