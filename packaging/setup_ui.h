@@ -53,7 +53,7 @@ static std::wstring installer_error(UINT rc, bool update, bool remove) {
 static fs::path registered_folder() {
     wchar_t text[32768]{};
     DWORD length = ARRAYSIZE(text);
-    const auto state = MsiGetComponentPathExW(product, L"{2EA8C1EA-2180-59DC-A914-779496A39C25}",
+    const auto state = MsiGetComponentPathExW(product, L"{33120448-451B-5A7A-8A5E-E610FEAC65FD}",
         nullptr, MSIINSTALLCONTEXT_MACHINE, text, &length);
     if (state == INSTALLSTATE_LOCAL && text[0]) return fs::path(text).parent_path();
     length = ARRAYSIZE(text);
@@ -63,7 +63,7 @@ static fs::path registered_folder() {
         if (folder.has_relative_path() && !folder.has_filename()) folder = folder.parent_path();
         return folder;
     }
-    return known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev";  // Versions without InstallLocation.
+    return known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";  // Versions without InstallLocation.
 }
 
 static void browse(HWND owner) {
@@ -81,7 +81,7 @@ static void browse(HWND owner) {
         SUCCEEDED(selected->GetDisplayName(SIGDN_FILESYSPATH, &raw))) {
         fs::path path(raw);
         CoTaskMemFree(raw);
-        if (_wcsicmp(path.filename().c_str(), L"FLURUX Dev") != 0) path /= L"FLURUX Dev";
+        if (_wcsicmp(path.filename().c_str(), L"FLURUX") != 0) path /= L"FLURUX";
         SetDlgItemTextW(owner, IDC_FOLDER, path.c_str());
     }
 }
@@ -197,7 +197,7 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
                 choice->folder = folder;
             }
             if (LOWORD(wparam) == IDC_REMOVE) {
-                const auto prompt = (choice->version.empty() ? L"Удалить остатки FLURUX Dev и ярлыки?\n" : L"Удалить FLURUX Dev и оба ярлыка?\n") + choice->folder.native() +
+                const auto prompt = (choice->version.empty() ? L"Удалить остатки FLURUX и ярлыки?\n" : L"Удалить FLURUX и оба ярлыка?\n") + choice->folder.native() +
                     L"\n\nНастройки, профили и отдельно загруженные движки сохранятся. "
                     L"Если включена блокировка сети, сначала снимите её в разделе «Каскады».";
                 if (MessageBoxW(window, prompt.c_str(), L"Удаление FLURUX",
@@ -207,7 +207,7 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
             return TRUE;
         }
     } catch (...) {
-        MessageBoxW(window, L"Не удалось открыть папку. Введите полный путь вручную.", L"FLURUX Dev", MB_OK);
+        MessageBoxW(window, L"Не удалось открыть папку. Введите полный путь вручную.", L"FLURUX", MB_OK);
         return TRUE;
     }
     return FALSE;

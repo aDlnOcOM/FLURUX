@@ -1,10 +1,10 @@
 #pragma once
 #include "setup_inventory.h"
 
-#ifdef FLURUX_PREVIOUS_STANDALONE
-static bool previous_standalone(const fs::path& folder, BCRYPT_ALG_HANDLE alg) {
+#ifdef FLURUX_DEV_PAIR
+static bool previous_stable(const fs::path& folder, BCRYPT_ALG_HANDLE alg) {
     return inventory::matches(folder / L"FLURUX.exe", alg, oldLauncherSize, oldLauncherDigest) &&
-           inventory::matches(folder / L"FLURUX.Desktop.exe", alg, oldDesktopSize, oldDesktopDigest) &&
+           inventory::matches(folder / L"run.pyw", alg, oldScriptSize, oldScriptDigest) &&
            inventory::matches(folder / L"FLURUX-files.bin", alg, oldInventorySize, oldInventoryDigest);
 }
 #endif
@@ -18,11 +18,7 @@ static bool known_flurux_desktop(const fs::path& folder) {
     if (BCryptOpenAlgorithmProvider(&alg.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
     const bool current = inventory::matches(folder / L"FLURUX.exe", alg.value, launcherSize, launcherDigest) &&
         inventory::matches(folder / L"FLURUX.Desktop.exe", alg.value, desktopSize, desktopDigest);
-#ifdef FLURUX_PREVIOUS_STANDALONE
-    if (!current && !previous_standalone(folder, alg.value)) return false;
-#else
-    if (!current) return false;
-#endif
+    if (!current && !previous_stable(folder, alg.value)) return false;
 #else
     return false;
 #endif
@@ -91,7 +87,7 @@ static bool valid_folder(const fs::path& folder, std::wstring& problem, bool rec
         if (desktopFound) *desktopFound = true;
         return true;
     }
-    if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev").c_str()))
+    if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str()))
         return reject(occupied);
     // Uninstall leaves manually added engines and administrator profiles in place.
     for (const auto& item : fs::directory_iterator(folder)) {
@@ -114,7 +110,7 @@ inline bool cleanup_available(const fs::path& folder) noexcept {
         if (!valid_folder(folder, problem, true, &desktop)) return false;
         if (desktop) return true;
 #ifdef FLURUX_DEV_PAIR
-        if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev").c_str()))
+        if (_wcsicmp(folder.c_str(), (known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX").c_str()))
             return false;
         const auto security = folder / L"Security";
         std::set<fs::path> checked;

@@ -74,7 +74,7 @@ class ReadinessTests(unittest.TestCase):
 
             def answer() -> str:
                 launch.return_value.stdout = json.dumps(
-                    {"version": f"{VERSION}-dev", "files": files}
+                    {"version": VERSION, "files": files}
                 ).encode()
                 return readiness._compare_core(self.root, True).state
 

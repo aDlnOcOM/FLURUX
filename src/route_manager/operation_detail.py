@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-BUILD = re.compile(r"dev-[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}-[0-9a-f]{40}-[0-9]{1,20}")
+BUILD = re.compile(r"(?:stable|dev)-[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}-[0-9a-f]{40}-[0-9]{1,20}")
 
 
 def build_id() -> str:

@@ -69,9 +69,9 @@ static void test_events() {
     field(data.fields[4],L"FLURUX");
     std::wstring report;
     assert(append(report,sys,data,now) && report.empty());
-    field(data.fields[0],L"FLURUX");
-    assert(append(report,sys,data,now) && report.empty());
     field(data.fields[0],L"FLURUX Dev");
+    assert(append(report,sys,data,now) && report.empty());
+    field(data.fields[0],L"FLURUX");
     assert(append(report,sys,data,now));
     assert(report.find(L"1033 · код MSI 3010")!=std::wstring::npos);
     assert(report.find(L"secret")==std::wstring::npos);

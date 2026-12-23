@@ -9,27 +9,28 @@ $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $common = $output
+$output = Join-Path $repo 'artifacts\release-1.0.0'
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-0.9.7-dev-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-1.0.0-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1
     $testArgs = @()
     if ($Standalone) {
-        $output = Join-Path $common 'full'
-        $setup = Join-Path $output 'FLURUX-0.9.7-dev-Full-STANDALONE-x64.exe'
+        $output = Join-Path $output 'full'
+        $setup = Join-Path $output 'FLURUX-1.0.0-Full-STANDALONE-x64.exe'
         $testArgs += @('--standalone', (Resolve-Path -LiteralPath $Standalone).Path)
     }
     if ($TestInstaller) { $testArgs += '--test-dialog' }
     & .\packaging\build_dev.cmd $archive $setup @testArgs
-    if ($LASTEXITCODE -ne 0) { throw "Dev setup failed ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "Setup failed ($LASTEXITCODE)" }
     if ($TestInstaller) {
         & .\.venv\Scripts\python.exe -B .\packaging\check_dev.py $setup
         if ($LASTEXITCODE -ne 0) { throw "Installer test failed ($LASTEXITCODE)" }
     }
     $sum = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     $components = Get-Content -Raw -LiteralPath (Join-Path $output 'build-components.json') | ConvertFrom-Json
-    if ($components.build_id -cne $env:FLURUX_BUILD_ID -or (Get-Item -LiteralPath $setup).VersionInfo.Comments -cne $env:FLURUX_BUILD_ID) { throw 'Mixed Dev builds' }
+    if ($components.build_id -cne $env:FLURUX_BUILD_ID -or (Get-Item -LiteralPath $setup).VersionInfo.Comments -cne $env:FLURUX_BUILD_ID) { throw 'Mixed release builds' }
     $revision = ($env:FLURUX_BUILD_ID -split '-')[2]
     $status = git -c "safe.directory=$($repo.Replace('\','/'))" status --porcelain
     if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source status' }

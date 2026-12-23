@@ -108,7 +108,7 @@ def rights_advice(stage: Stage, action: str, code: int) -> str:
     package = "Zapret-FLURUX" if action == "install-chat" else "Zapret"
     return (
         reason + " В папке установки запустите FLURUX-Components.exe от имени администратора. "
-        f"В версии 0.9.7-dev выберите «{package}» для установки 2.0.0."
+        f"В версии 1.0.0 выберите «{package}» для установки 2.0.0."
     )
 
 

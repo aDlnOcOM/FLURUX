@@ -38,7 +38,6 @@ def check_launcher(exe: Path, titles: tuple[str, ...] = (TITLE,)) -> None:
     cancelled = False
     buttons: set[str] = set()
 
-    @callback
     def read_button(hwnd: int, _: int) -> bool:
         text = ct.create_unicode_buffer(128)
         ui.GetClassNameW(hwnd, text, len(text))
@@ -47,7 +46,6 @@ def check_launcher(exe: Path, titles: tuple[str, ...] = (TITLE,)) -> None:
             buttons.add(text.value.replace("&", ""))
         return True
 
-    @callback
     def close_setup(hwnd: int, _: int) -> bool:
         nonlocal cancelled
         owner = wintypes.DWORD()
@@ -60,7 +58,7 @@ def check_launcher(exe: Path, titles: tuple[str, ...] = (TITLE,)) -> None:
             return True
         # TaskDialog can nest its buttons in DirectUI controls with no dialog IDs.
         buttons.clear()
-        ui.EnumChildWindows(hwnd, read_button, 0)
+        ui.EnumChildWindows(hwnd, callback(read_button), 0)
         if len(buttons) >= 2 and buttons.intersection(
             {"Установить", "Восстановить", "Обновить и восстановить"}
         ):
@@ -70,7 +68,7 @@ def check_launcher(exe: Path, titles: tuple[str, ...] = (TITLE,)) -> None:
     try:
         deadline = time.monotonic() + 15
         while not cancelled and process.poll() is None and time.monotonic() < deadline:
-            ui.EnumWindows(close_setup, 0)
+            ui.EnumWindows(callback(close_setup), 0)
             time.sleep(0.05)
         if not cancelled:
             status = process.poll()

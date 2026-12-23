@@ -1,4 +1,4 @@
-"""Verify the final Dev executable and its extracted runtime without installing it."""
+"""Verify the final release executable and its extracted runtime without installing it."""
 
 import ctypes as ct
 import hashlib
@@ -38,13 +38,13 @@ def extract(setup: Path, root: Path) -> Path:
         view.Close()
         return result
 
-    props = dict(rows("SELECT Property,Value FROM Property", 2))
+    props = {key: value for key, value in rows("SELECT Property,Value FROM Property", 2)}
     if (
         props["ProductCode"] != PRODUCT
         or props["ProductVersion"] != VERSION
         or props["ProductName"] != FOLDER
     ):
-        raise ValueError("Wrong Dev package")
+        raise ValueError("Wrong release package")
     if set(rows("SELECT Name,Directory_ FROM Shortcut", 2)) != {
         (FOLDER, "DesktopFolder"),
         (FOLDER, "ProgramMenuFolder"),
@@ -54,7 +54,9 @@ def extract(setup: Path, root: Path) -> Path:
         key: (parent, name.split("|")[-1].split(":")[0])
         for key, parent, name in rows("SELECT * FROM Directory", 3)
     }
-    components = dict(rows("SELECT Component,Directory_ FROM Component", 2))
+    components = {
+        key: value for key, value in rows("SELECT Component,Directory_ FROM Component", 2)
+    }
 
     def relative(key: str) -> Path:
         if key in ("INSTALLDIR", "flurux_system"):
@@ -149,7 +151,7 @@ def check_components(app: Path, root: Path) -> None:
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        if json.loads(proc.stdout) != {"version": f"{VERSION}-dev", "files": expected}:
+        if json.loads(proc.stdout) != {"version": VERSION, "files": expected}:
             raise ValueError("Rust/Python startup file mismatch")
         if folder == app and set(expected.values()) != {"ready"}:
             raise ValueError("Missing component in preview")
@@ -160,7 +162,7 @@ def check(setup: Path, root: Path) -> None:
     """Cancel the wizard, then test only an offline user profile."""
     check_launcher(
         setup,
-        tuple(f"{label} FLURUX {VERSION}-dev (x64)" for label in ("Установка", "Обслуживание")),
+        tuple(f"{label} FLURUX {VERSION} (x64)" for label in ("Установка", "Обслуживание")),
     )
     app = extract(setup, root)
     expected = (app / "src/route_manager/build-id.txt").read_text("ascii")
@@ -229,7 +231,7 @@ def check(setup: Path, root: Path) -> None:
         timeout=80,
     )
     saved = load_settings(settings)
-    if saved.dumb_mode != "off" or saved.motion != "on" or not saved.exit_country:
+    if saved.dumb_mode != "off" or saved.motion != "reduced" or saved.exit_country != "DE":
         raise ValueError("Dashboard choices were not saved")
 
 

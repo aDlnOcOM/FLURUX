@@ -274,7 +274,7 @@ def decode(raw: bytes) -> tuple[SelectionReport, str]:
     except RecursionError as exc:
         raise ValueError from exc
     version = _choice(data["format"], set(_SECTIONS))
-    if data["version"] != f"{VERSION}-dev" or data["base"] != flowseal.BASELINE:
+    if data["version"] != VERSION or data["base"] != flowseal.BASELINE:
         raise ValueError
     priority = _choice(data["priority"], PRIORITIES)
     sections = _SECTIONS[version]
@@ -346,7 +346,7 @@ def encode(report: SelectionReport, priority: str) -> bytes:
     raw = json.dumps(
         {
             "format": version,
-            "version": f"{VERSION}-dev",
+            "version": VERSION,
             "base": flowseal.BASELINE,
             "priority": priority,
             "report": snapshot,

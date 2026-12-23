@@ -35,7 +35,7 @@ static flurux::consent::Reply approved_helper(const flurux::consent::Session& se
         PWSTR known = nullptr;
         if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &known)))
             return {ERROR_PATH_NOT_FOUND};
-        exe = std::filesystem::path(known) / L"FLURUX Dev" / L"Security" / L"FluruxGuard.exe";
+        exe = std::filesystem::path(known) / L"FLURUX" / L"Security" / L"FluruxGuard.exe";
         CoTaskMemFree(known);
         if (!security.check_directories(exe.parent_path())) return {ERROR_INVALID_SECURITY_DESCR};
     }

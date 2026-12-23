@@ -91,7 +91,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(
                 rows("SELECT PropertyKey,PropVariantValue FROM MsiShortcutProperty", 2),
-                {("System.AppUserModel.ID", "FLURUX.Dev.Desktop")},
+                {("System.AppUserModel.ID", "FLURUX.Desktop")},
             )
             self.assertEqual(
                 rows("SELECT Directory_Parent FROM Directory WHERE Directory='security_dir'", 1),
@@ -104,20 +104,20 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(rows("SELECT Property FROM AppSearch", 1), {("INSTALLDIR",)})
             self.assertEqual(
                 rows("SELECT DefaultDir FROM Directory WHERE Directory='INSTALLDIR'", 1),
-                {("FLURUXDV|FLURUX Dev",)},
+                {("FLURUX",)},
             )
-            self.assertEqual(rows("SELECT Name FROM Shortcut", 1), {("FLURUX Dev",)})
+            self.assertEqual(rows("SELECT Name FROM Shortcut", 1), {("FLURUX",)})
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='SecureCustomProperties'", 1),
                 {("INSTALLDIR;FLURUXRECOVER",)},
             )
             self.assertEqual(
                 rows("SELECT ComponentId FROM Component WHERE KeyPath='FLURUX.exe'", 1),
-                {("{2EA8C1EA-2180-59DC-A914-779496A39C25}",)},
+                {("{33120448-451B-5A7A-8A5E-E610FEAC65FD}",)},
             )
             self.assertEqual(
                 rows("SELECT Value FROM Property WHERE Property='ProductCode'", 1),
-                {("{531D4819-7A03-54ED-9C76-2253D58E3D35}",)},
+                {("{670D8AC3-5471-5723-97EF-D5CF18A9614E}",)},
             )
             self.assertEqual(
                 rows("SELECT LockObject FROM MsiLockPermissionsEx", 1), {("INSTALLDIR",)}
@@ -127,7 +127,7 @@ class InstallerTests(unittest.TestCase):
             )
             with (ROOT / "pyproject.toml").open("rb") as project:
                 version = tomllib.load(project)["project"]["version"]
-            release = f"releases/v{version}-dev.md"
+            release = f"releases/v{version}.md"
             body = (ROOT / release).read_bytes()
             self.assertEqual(entries[release], (len(body), hashlib.sha256(body).digest()))
             readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -139,27 +139,11 @@ class InstallerTests(unittest.TestCase):
                 rows("SELECT Value FROM Property WHERE Property='ProductVersion'", 1),
                 {(version,)},
             )
-            retired = "SELECT FileName,DirProperty,InstallMode FROM RemoveFile WHERE Component_='InstallFolderAcl'"
-            self.assertEqual(rows(retired, 3), set())
-            package = folder / "standalone.msi"
-            builder.build(
-                guard,
-                package,
-                desktop={
-                    Path("FLURUX.exe"): guard,
-                    Path("src/route_manager/standalone.txt"): guard,
-                },
-                validator=guard,
-            )
             self.assertEqual(
-                rows(retired, 3),
                 {
-                    ("tor-expert.tar.gz", "FluruxOldArchive", "1"),
-                    ("v0.9.6-dev.md", "FluruxOldNotes", "1"),
+                    (name,)
+                    for (name,) in rows("SELECT FileName FROM RemoveFile", 1)
+                    if not name.lower().endswith((".pyc", ".pyo"))
                 },
-            )
-            self.assertTrue(
-                {"FluruxOldArchive", "FluruxOldNotes"}.isdisjoint(
-                    row[0] for row in rows("SELECT Property FROM Property", 1)
-                )
+                {("V070.MD|v0.7.0.md",), ("V080.MD|v0.8.0.md",), ("V081.MD|v0.8.1.md",)},
             )

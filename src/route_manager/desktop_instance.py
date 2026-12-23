@@ -37,7 +37,7 @@ class WindowRequests:
 def desktop_window(*, admin: bool, tab: str = "") -> Iterator[WindowRequests | None]:
     """Claim a window role or signal its owner, including during initialization."""
     role = "vpn" if admin else "desktop"
-    prefix = f"Local\\FLURUX.Dev.{current_sid()}.{role}."
+    prefix = f"Local\\FLURUX.{current_sid()}.{role}."
     handles: dict[str, int] = {}
     try:
         # Create the role event last so all tab events exist before registration.

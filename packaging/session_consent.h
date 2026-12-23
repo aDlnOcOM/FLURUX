@@ -113,7 +113,7 @@ struct Prompt {
         dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_CALLBACK_TIMER;
         dialog.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_CANCEL_BUTTON;
         dialog.nDefaultButton = IDCANCEL;
-        dialog.pszWindowTitle = L"FLURUX Dev · Подтверждение";
+        dialog.pszWindowTitle = L"FLURUX · Подтверждение";
         dialog.pszMainIcon = TD_SHIELD_ICON;
         dialog.pszMainInstruction = request.question;
         dialog.pszContent = request.components

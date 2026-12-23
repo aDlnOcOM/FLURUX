@@ -271,7 +271,7 @@ def _compare_core(root: Path, verified: bool) -> Check:
         received = json.loads(result.stdout)
         if not isinstance(received, dict) or received.keys() != {"version", "files"}:
             return fallback
-        if received["version"] != f"{VERSION}-dev":
+        if received["version"] != VERSION:
             return fallback
         actual = received["files"]
         if not isinstance(actual, dict) or actual.keys() != files.keys():

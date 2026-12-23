@@ -198,7 +198,7 @@ class SetupDesktopTests(TestCase):
         return App(self.root, self.temp / "legacy", ROOT / "run.pyw")
 
     def test_unreadable_settings_abort_before_defaults_or_callbacks(self) -> None:
-        path = self.temp / "FLURUX Dev" / "settings.json"
+        path = self.temp / "FLURUX" / "settings.json"
         path.parent.mkdir()
         for bad in (
             b"{",
@@ -212,7 +212,7 @@ class SetupDesktopTests(TestCase):
             self.assertEqual(path.read_bytes(), bad)
 
     def test_recovery_screen_restores_selected_copy_before_loading_the_app(self) -> None:
-        path = self.temp / "FLURUX Dev" / "settings.json"
+        path = self.temp / "FLURUX" / "settings.json"
         path.parent.mkdir()
         path.write_bytes(b"damaged")
         source = self.temp / "settings-backup.json"
@@ -240,7 +240,7 @@ class SetupDesktopTests(TestCase):
         )
 
     def test_upgrade_with_manual_edits_goes_to_review_without_repeating_questions(self) -> None:
-        path = self.temp / "FLURUX Dev" / "settings.json"
+        path = self.temp / "FLURUX" / "settings.json"
         saved = Guide(Settings(), "0.6.0", PROFILES, existing=False).confirmed()
         save_settings(path, replace(saved, exit_country="DE"))
         app = self.app()

@@ -12,7 +12,7 @@ from msilib import schema, sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ID = uuid.UUID("35311ad1-6633-5707-aa69-2440332e118e")
+PROJECT_ID = uuid.UUID("23970cfd-8244-4722-b289-b6df91becb24")
 
 
 def write_inventory(target: Path, files: dict[Path, Path]) -> None:
@@ -46,8 +46,8 @@ def build(
     db = msilib.init_database(
         str(output),
         schema,
-        "FLURUX Dev" if desktop else "FLURUX Security x64",
-        "{" + str(uuid.uuid5(PROJECT_ID, "0.9.1-dev")).upper() + "}",
+        "FLURUX" if desktop else "FLURUX Security x64",
+        "{" + str(uuid.uuid5(PROJECT_ID, "0.3.0")).upper() + "}",
         version,
         "FLURUX",
     )
@@ -62,9 +62,7 @@ def build(
     cab = msilib.CAB("files.cab")
     root = msilib.Directory(db, cab, None, str(ROOT), "TARGETDIR", "SourceDir", 0)
     pf = msilib.Directory(db, cab, root, ".", "ProgramFiles64Folder", ".", 0)
-    app = msilib.Directory(
-        db, cab, pf, ".", "INSTALLDIR" if desktop else "appdir", "FLURUXDV|FLURUX Dev", 0
-    )
+    app = msilib.Directory(db, cab, pf, ".", "INSTALLDIR" if desktop else "appdir", "FLURUX", 0)
     dirs = {Path(): app}
     if desktop:
         if validator is None:
@@ -77,14 +75,14 @@ def build(
             db, "InstallExecuteSequence", [("CheckInstallFolder", "NOT Installed", 1450)]
         )
         # The UAC broker and its engine always live under protected Program Files.
-        system = msilib.Directory(db, cab, pf, ".", "flurux_system", "FLURUXDV|FLURUX Dev", 0)
+        system = msilib.Directory(db, cab, pf, ".", "flurux_system", "FLURUX", 0)
         dirs[Path("Security")] = msilib.Directory(
             db, cab, system, ".", "security_dir", "Security", 0
         )
         msilib.add_data(db, "Property", [("SecureCustomProperties", "INSTALLDIR;FLURUXRECOVER")])
         # MSI maintenance can also run from Windows Settings without our bootstrapper.
         msilib.add_data(
-            db, "CompLocator", [("ExistingFlurux", "{2EA8C1EA-2180-59DC-A914-779496A39C25}", 0)]
+            db, "CompLocator", [("ExistingFlurux", "{33120448-451B-5A7A-8A5E-E610FEAC65FD}", 0)]
         )
         msilib.add_data(db, "AppSearch", [("INSTALLDIR", "ExistingFlurux")])
         msilib.add_data(
@@ -101,25 +99,9 @@ def build(
             "CREATE TABLE `MsiLockPermissionsEx` (`MsiLockPermissionsEx` CHAR(72) NOT NULL, `LockObject` CHAR(72) NOT NULL, `Table` CHAR(32) NOT NULL, `SDDLText` CHAR(0) NOT NULL, `Condition` CHAR(255) PRIMARY KEY `MsiLockPermissionsEx`)"
         ).Execute(None)
         app.start_component(
-            "InstallFolderAcl", feature, 0, uuid="{F38B4475-B34E-454B-AE04-FB984A4A5608}"
+            "InstallFolderAcl", feature, 0, uuid="{116C7B76-4183-43DB-9EB4-0E89F9AF158D}"
         )
         msilib.add_data(db, "CreateFolder", [(app.logical, "InstallFolderAcl")])
-        if Path("src/route_manager/standalone.txt") in desktop:
-            # FolderCheck sets each private directory only for a verified obsolete file.
-            msilib.add_data(
-                db,
-                "RemoveFile",
-                [
-                    (
-                        "OldTorArchive",
-                        "InstallFolderAcl",
-                        "tor-expert.tar.gz",
-                        "FluruxOldArchive",
-                        1,
-                    ),
-                    ("OldDevNotes", "InstallFolderAcl", "v0.9.6-dev.md", "FluruxOldNotes", 1),
-                ],
-            )
         msilib.add_data(
             db,
             "MsiLockPermissionsEx",
@@ -143,9 +125,9 @@ def build(
             "Start-Admin.cmd",
             "run.pyw",
             "README.md",
+            "releases/v0.8.2.md",
             "LICENSE",
             "docs/browser-profiles.ru.md",
-            "releases/v0.8.2.md",
             "docs/flowseal-2.0.0-issues.ru.md",
             "docs/setup-guide.ru.md",
             "docs/stability.ru.md",
@@ -164,7 +146,7 @@ def build(
     for name in ("Prepare-Zapret.ps1", "zapret-files.json"):
         package_files[Path("Security") / name] = ROOT / "security" / name
     if desktop:
-        release = Path("releases") / f"v{version}-dev.md"
+        release = Path("releases") / f"v{version}.md"
         package_files[release] = ROOT / release
         package_files.update(desktop)
     with tempfile.TemporaryDirectory() as tmp:
@@ -210,6 +192,17 @@ def build(
                 "{" + str(uuid.uuid5(PROJECT_ID, "file/" + relative.as_posix())) + "}",
             )
             file_id = folder.add_file(relative.name, str(source_file.resolve()))
+            if relative == Path(f"releases/v{version}.md"):
+                # A broken legacy uninstall can leave the previous release note behind.
+                msilib.add_data(
+                    db,
+                    "RemoveFile",
+                    [
+                        ("PreviousReleaseNote", component, "V070.MD|v0.7.0.md", folder.logical, 3),
+                        ("Release080", component, "V080.MD|v0.8.0.md", folder.logical, 3),
+                        ("Release081", component, "V081.MD|v0.8.1.md", folder.logical, 3),
+                    ],
+                )
             if relative == Path("FLURUX.exe"):
                 for shortcut, directory in (
                     ("MenuFLURUX", "ProgramMenuFolder"),
@@ -223,11 +216,11 @@ def build(
                             (
                                 shortcut,
                                 directory,
-                                "FLURUX Dev",
+                                "FLURUX",
                                 component,
                                 "[#" + file_id + "]",
                                 None,
-                                "FLURUX Dev",
+                                "FLURUX",
                                 None,
                                 "FluruxIcon.exe",
                                 0,
@@ -239,14 +232,7 @@ def build(
                     msilib.add_data(
                         db,
                         "MsiShortcutProperty",
-                        [
-                            (
-                                shortcut + "Id",
-                                shortcut,
-                                "System.AppUserModel.ID",
-                                "FLURUX.Dev.Desktop",
-                            )
-                        ],
+                        [(shortcut + "Id", shortcut, "System.AppUserModel.ID", "FLURUX.Desktop")],
                     )
                 msilib.add_data(db, "Property", [("ARPPRODUCTICON", "FluruxIcon.exe")])
                 msilib.add_data(

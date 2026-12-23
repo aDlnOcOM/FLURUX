@@ -25,4 +25,4 @@ foreach ($item in $manifest.PSObject.Properties) {
     }
 }
 Write-Output "Verified export: $exportDir"
-Write-Output "Copy this whole folder as engine under Program Files\FLURUX Dev\Security using Explorer."
+Write-Output "Copy this whole folder as engine under Program Files\FLURUX\Security using Explorer."

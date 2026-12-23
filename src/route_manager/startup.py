@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from tkinter import Tk
 
 # Binary format shared with packaging/diagnostic_trace.h. Keep both readers strict.
-KEY = r"Software\FLURUX Dev\Diagnostics"
+KEY = r"Software\FLURUX\Diagnostics"
 SLOTS = ("Setup", "Launcher", "VpnLauncher", "Desktop", "Vpn", "DesktopFault", "VpnFault")
 MAGIC = 0x31584446
 HEADER = struct.Struct("<7I")

@@ -31,7 +31,7 @@ public partial class App : Application
         try
         {
             activation = new EventWaitHandle(false, EventResetMode.AutoReset,
-                @"Local\FLURUX.Desktop.091.Dev", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
+                @"Local\FLURUX.Desktop.Stable", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
             if (!first)
             {
                 activation.Set();
@@ -51,7 +51,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 0.9.7-dev", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 1.0.0", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

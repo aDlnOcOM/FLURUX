@@ -131,7 +131,7 @@ def install(
         raise ValueError("Проверка SHA-256 не пройдена.")
     if stop.is_set():
         raise InterruptedError("Установка отменена.")
-    progress("Подтвердите установку в окне Windows или FLURUX Dev.")
+    progress("Подтвердите установку в окне Windows или FLURUX.")
     mark(Stage.TRANSFER)
     nonce = uuid.uuid4().hex
     with mmap.mmap(-1, feed.MAX_ARCHIVE + 4, tagname="Local\\FLURUX-flow-" + nonce) as packet:

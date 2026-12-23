@@ -95,8 +95,8 @@ enum class InstallStatus { ok, unregistered, unsafe_directory, unsafe_component 
 inline InstallStatus admin_tree(const fs::path& module, InstallLock& lock) {
     wchar_t launcher[32768]{};
     DWORD n = ARRAYSIZE(launcher);
-    if (MsiGetComponentPathExW(L"{531D4819-7A03-54ED-9C76-2253D58E3D35}",
-            L"{2EA8C1EA-2180-59DC-A914-779496A39C25}", nullptr, MSIINSTALLCONTEXT_MACHINE,
+    if (MsiGetComponentPathExW(L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}",
+            L"{33120448-451B-5A7A-8A5E-E610FEAC65FD}", nullptr, MSIINSTALLCONTEXT_MACHINE,
             launcher, &n) != INSTALLSTATE_LOCAL ||
         CompareStringOrdinal(launcher, -1, module.c_str(), -1, TRUE) != CSTR_EQUAL)
         return InstallStatus::unregistered;

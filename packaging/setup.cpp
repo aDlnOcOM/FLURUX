@@ -11,7 +11,7 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
-static const wchar_t* product=L"{531D4819-7A03-54ED-9C76-2253D58E3D35}";
+static const wchar_t* product=L"{670D8AC3-5471-5723-97EF-D5CF18A9614E}";
 #include "setup_ui.h"
 #include "setup_inventory.h"
 #include "maintenance.h"
@@ -74,13 +74,13 @@ bool elevated(){
 void open_app(const fs::path& folder){
     const auto app=folder/L"FLURUX.exe";
     if(elevated() || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",app.c_str(),nullptr,app.parent_path().c_str(),SW_SHOWNORMAL))<=32){
-        MessageBoxW(nullptr,L"FLURUX Dev установлен. Откройте его через меню «Пуск».",L"FLURUX",MB_OK|MB_ICONINFORMATION);
+        MessageBoxW(nullptr,L"FLURUX установлен. Откройте его через меню «Пуск».",L"FLURUX",MB_OK|MB_ICONINFORMATION);
     }
 }
 static void refresh_shortcuts(bool removed) {
     for (const auto* id : {&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop}) {
         const auto folder = known_folder(*id);
-        const auto link = folder / L"FLURUX Dev.lnk";
+        const auto link = folder / L"FLURUX.lnk";
         SHChangeNotify(removed ? SHCNE_DELETE : SHCNE_UPDATEITEM, SHCNF_PATHW, link.c_str(), nullptr);
         SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, folder.c_str(), nullptr);
     }
@@ -93,7 +93,7 @@ static bool shortcuts_ready(const fs::path& folder, bool reportOnly=false) {
         Microsoft::WRL::ComPtr<IPersistFile> file;
         wchar_t path[32768]{};
         if (FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(link.GetAddressOf()))) ||
-            FAILED(link.As(&file)) || FAILED(file->Load((known_folder(*id)/L"FLURUX Dev.lnk").c_str(),STGM_READ)) ||
+            FAILED(link.As(&file)) || FAILED(file->Load((known_folder(*id)/L"FLURUX.lnk").c_str(),STGM_READ)) ||
             FAILED(link->GetPath(path,ARRAYSIZE(path),nullptr,SLGP_RAWPATH))) return false;
         if (reportOnly && _wcsicmp(expected.c_str(),path)) return false;
         std::error_code error;
@@ -107,7 +107,7 @@ static inventory::Result check_files(const fs::path& folder) {
         HCURSOR previous = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
         ~WaitCursor() { SetCursor(previous); }
     } cursor;
-    return inventory::inspect(nullptr, folder, known_folder(FOLDERID_ProgramFilesX64)/ L"FLURUX Dev");
+    return inventory::inspect(nullptr, folder, known_folder(FOLDERID_ProgramFilesX64)/ L"FLURUX");
 }
 
 static std::wstring maintenance_detail(const SetupChoice& choice) {
@@ -144,10 +144,10 @@ static bool installed_locally() {
 }
 
 static bool leftovers(const fs::path& folder) {
-    const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX Dev";
+    const auto system = known_folder(FOLDERID_ProgramFilesX64) / L"FLURUX";
     if (inventory::inspect(nullptr, folder, system, true).different) return true;
     for (const auto* id : {&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop}) {
-        if (!inventory::absent(known_folder(*id) / L"FLURUX Dev.lnk")) return true;
+        if (!inventory::absent(known_folder(*id) / L"FLURUX.lnk")) return true;
     }
     return false;
 }

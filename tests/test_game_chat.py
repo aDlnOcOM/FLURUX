@@ -67,7 +67,7 @@ class GameChatTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch("route_manager.config.program_files", return_value=Path(tmp)),
         ):
-            parent = Path(tmp) / "FLURUX Dev/Security"
+            parent = Path(tmp) / "FLURUX/Security"
             base = parent / "flowseal"
             (base / "bin").mkdir(parents=True)
             (base / "bin/winws2.exe").touch()

@@ -146,7 +146,7 @@ class StandaloneGuiTests(unittest.TestCase):
             root = tk.Tk()
             try:
                 directory = Path(scratch)
-                folder = directory / "FLURUX Dev" / "Security" / "engine"
+                folder = directory / "FLURUX" / "Security" / "engine"
                 for name in (
                     "winws2.exe",
                     "lua/zapret-lib.lua",

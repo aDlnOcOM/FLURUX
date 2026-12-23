@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([switch] $TestInstaller)
-if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 0.9.7-dev.' }
+if ($TestInstaller) { throw 'Use tools/Build-Dev.ps1 -Runtime <archive> -TestInstaller for 1.0.0.' }
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $repo 'artifacts\dev'
@@ -18,7 +18,7 @@ try {
     $revision = git -c "safe.directory=$($repo.Replace('\','/'))" rev-parse HEAD
     Assert-M1Build 'Source revision'
     if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'Invalid source revision' }
-    $env:FLURUX_BUILD_ID = "dev-0.9.7-$revision-$([DateTime]::UtcNow.Ticks)"
+    $env:FLURUX_BUILD_ID = "stable-1.0.0-$revision-$([DateTime]::UtcNow.Ticks)"
     if ((rustc --version) -notlike 'rustc 1.100.1 *' -or (dotnet --version) -ne '10.0.300') { throw 'Use Rust 1.100.1 and .NET SDK 10.0.300' }
     Set-Location -LiteralPath 'core'
     cargo fmt --all -- --check

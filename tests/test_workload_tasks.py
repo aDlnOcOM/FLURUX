@@ -32,7 +32,7 @@ class WorkloadTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch("route_manager.config.program_files", return_value=Path(tmp)),
         ):
-            folder = Path(tmp) / "FLURUX Dev/Security/flowseal/bin"
+            folder = Path(tmp) / "FLURUX/Security/flowseal/bin"
             folder.mkdir(parents=True)
             (folder / "winws2.exe").touch()
             (folder.parent / "version.txt").write_text("2.0.1")
@@ -210,7 +210,7 @@ class WorkloadTests(unittest.TestCase):
                 page.methods[0].current(0)
                 page.restore()
                 self.assertEqual(page.rules(), cfg.task_rules)
-                self.assertEqual(app.settings_path.parent, Path(tmp) / "FLURUX Dev")
+                self.assertEqual(app.settings_path.parent, Path(tmp) / "FLURUX")
                 checkpoints = json.loads(load_settings(app.settings_path).task_good)
                 self.assertEqual(checkpoints[page.network.get()]["version"], "2.0.0")
                 self.assertIn("zapret_tasks", {a.key for a in ARTICLES})

@@ -56,7 +56,7 @@ inline bool append(std::wstring& report, const Values& system, const Values& dat
     const auto when=system.fields[EvtSystemTimeCreated].FileTimeVal;
     if (when>now || now-when>900ULL*10000000) return true;
     if (data.text(0).empty()) return false;
-    if (data.text(0)!=L"FLURUX Dev") return true;
+    if (data.text(0)!=L"FLURUX") return true;
     if (data.text(4)!=L"FLURUX") return false;
     DWORD status=0;
     if (data.fields[3].Type==EvtVarTypeUInt32) status=data.fields[3].UInt32Val;
