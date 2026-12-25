@@ -121,7 +121,9 @@ class PerformanceDialog(EditorDialog):
         self.lanes = []
         for i in range(2):
             lane = line(f"Входящий трафик цепочки {i + 1}")
-            bar = ttk.Progressbar(status, maximum=100, length=290)
+            bar = ttk.Progressbar(
+                status, style="Checks.Horizontal.TProgressbar", maximum=100, length=290
+            )
             bar.pack(fill="x", pady=(3, 0))
             self.lanes.append((lane, bar))
         self.total = line("Общий входящий трафик")
@@ -293,7 +295,7 @@ class PerformanceDialog(EditorDialog):
             bar.configure(value=100 * (value or 0) / (sample.total or 1))
         self.total.configure(text="Общая скорость   ·   " + _speed(sample.total))
         self.source.configure(
-            text="Доли входящего трафика связанной группы Tor за 4 с, включая другие приложения."
+            text="Доли трафика группы Tor за 4 секунды. Учитываются и другие приложения."
         )
         self.rate.configure(text="Файл Cloudflare   ·   " + _speed(self.speed))
         self.goal.configure(text="Ориентир по скорости   ·   " + recommended(self.speed))
@@ -308,7 +310,7 @@ class PerformanceDialog(EditorDialog):
             title += f"   ·   {p.width} × {p.height}"
         self.player.configure(text=title)
         warning = (
-            "   ·   Мало данных"
+            "   ·   Риск остановки"
             if p.state == "playing" and p.buffer_ms is not None and p.buffer_ms < 3000
             else ""
         )
