@@ -499,6 +499,42 @@ class DashboardTests(unittest.TestCase):
             self.view.execute("back", "")
             self.assertIsNone(self.view.snapshot()["editor"])
 
+    def test_tor_performance_shared_editor(self) -> None:
+        """Configure video through the same WPF protocol on both pages."""
+        from route_manager.config import load_settings
+        from route_manager.tor_video import TorVideo
+
+        def press(title: str) -> None:
+            button = next(n for n in self.fields() if n["kind"] == "button" and n["text"] == title)
+            self.view.execute("press", str(button["id"]))
+            self.root.update()
+
+        self.view.execute("open", "simple")
+        press("Производительность Tor…")
+        self.assertFalse(self.view.editor.dialogs[-1].winfo_ismapped())
+        self.assertEqual(sum(n["kind"] == "progress" for n in self.fields()), 2)
+        for value in ("Плавное видео", "Запросить", "Максимальное"):
+            field = next(
+                n for n in self.fields() if n["kind"] == "choice" and value in n["choices"]
+            )
+            self.view.execute("pick", str(field["id"]) + ":" + str(field["choices"].index(value)))
+            self.root.update()
+        toggle = next(n for n in self.fields() if n.get("text") == "Адаптивное качество")
+        self.view.execute("press", str(toggle["id"]))
+        press("Сохранить")
+        prefs = TorVideo.read(load_settings(self.app.settings_path).tor_video)
+        self.assertEqual(prefs, TorVideo("video", "1", adaptive=True, maximum=True))
+        self.assertEqual(self.app.backup.quality_box.get(), "Максимальное")
+        self.assertEqual(TorVideo.read(self.app._settings_snapshot().tor_video), prefs)
+        press("Проверить воспроизведение")
+        self.assertIsNone(self.app.backup.run)
+        press("Закрыть")
+        self.view.execute("open", "settings")
+        press("Производительность Tor…")
+        self.assertIn("Плавное видео", [n.get("text") for n in self.fields()])
+        self.view.execute("back", "")
+        self.assertFalse(self.view.editor.dialogs)
+
     def test_inline_dialog(self) -> None:
         """Reject covered controls and restore the calling page on Back."""
         self.view.execute("open", "simple")

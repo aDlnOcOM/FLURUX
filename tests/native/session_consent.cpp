@@ -9,6 +9,13 @@
 using namespace flurux::consent;
 
 int wmain(int argc, wchar_t** argv) {
+    using flurux::InstallStatus;
+    constexpr InstallStatus failures[] = {InstallStatus::unregistered, InstallStatus::unsafe_ancestor,
+                                         InstallStatus::unsafe_directory, InstallStatus::unsafe_component};
+    static_assert(install_failure(InstallStatus::unregistered).error == (1ULL << 32 | 1610));
+    static_assert(install_failure(InstallStatus::unsafe_ancestor).error == (2ULL << 32 | 5));
+    static_assert(install_failure(InstallStatus::unsafe_directory).error == (3ULL << 32 | 5));
+    static_assert(install_failure(InstallStatus::unsafe_component).error == (4ULL << 32 | 1338));
     const std::string id(32, 'a');
     assert(flurux::rights_status(FALSE, SECURITY_MANDATORY_MEDIUM_RID) == 0x102e4);
     assert(flurux::rights_status(FALSE, SECURITY_MANDATORY_HIGH_RID) == 0x102e4);
@@ -47,6 +54,7 @@ int wmain(int argc, wchar_t** argv) {
         assert(!session.requester(client.value, pi, L"C:\\unexpected.exe"));
         assert(request.question);
         ++count;
+        if (count > 4 && count <= 8) return install_failure(failures[count - 5]);
         if (request.components) return {ERROR_CANCELLED};
         HANDLE copy = nullptr;
         assert(DuplicateHandle(GetCurrentProcess(), pi.hProcess, client.value, &copy,
@@ -57,5 +65,5 @@ int wmain(int argc, wchar_t** argv) {
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     std::printf("requests=%d, client=%lu\n", count, code);
-    return code || count != 4 ? 5 : 0;
+    return code || count != 8 ? 5 : 0;
 }

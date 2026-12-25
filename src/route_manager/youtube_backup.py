@@ -23,6 +23,7 @@ from route_manager.route_trace import Attempt, StopSignal
 from route_manager.routes import profile_session
 from route_manager.runtime import Session, Update
 from route_manager.tor_exits import TorExits
+from route_manager.tor_video import TorVideo
 from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import managed_process
 
@@ -115,7 +116,11 @@ def _available(local: int) -> None:
 
 @contextmanager
 def _tor(
-    settings: Settings, data: Path, stop: threading.Event, trace: Attempt | None = None
+    settings: Settings,
+    data: Path,
+    stop: threading.Event,
+    trace: Attempt | None = None,
+    owner: "BackupRun | None" = None,
 ) -> Iterator[tuple[int, Callable[[], None]]]:
     if trace:
         trace.mark("tor")
@@ -137,7 +142,10 @@ def _tor(
         trace.mark("start")
     events: SimpleQueue[Update] = SimpleQueue()
     session = Session(data, Path(__file__), events)
-    if settings.exit_country:
+    if owner is not None:
+        session.monitor_tor = True
+        owner.tor_session = session
+    if settings.exit_country or TorVideo.read(settings.tor_video).profile == "video":
         session.exits = TorExits(settings.exit_country)
     cancelled(stop)
     session.start(None, config, False)
@@ -200,6 +208,8 @@ class BackupRun:
         self.feedback = feedback
         self.video_note = ""
         self.last_player: BrowserStatus | None = None
+        self.video = TorVideo.read(settings.tor_video)
+        self.tor_session: Session | None = None
         self.stop = StopSignal()
         self.lost = StopSignal()
         self.more = threading.Event()
@@ -265,7 +275,7 @@ class BackupRun:
                 raise BackupError("Активный каскад отличается от сохранённого профиля.")
             return port(self.borrowed.local), self._alive
         if profile is None:
-            return stack.enter_context(_tor(self.settings, self.data, self.stop, self.trace))
+            return stack.enter_context(_tor(self.settings, self.data, self.stop, self.trace, self))
         local = port(profile["local_port"])
         self.trace.mark("port")
         _available(local)
@@ -338,14 +348,14 @@ class BackupRun:
     def _observe_player(self) -> None:
         """Measure an existing tab without connecting or publishing a proxy port."""
         link = BrowserLink(self.settings.youtube_pair, player_only=True)
-        link.set_quality(self.quality)
+        link.set_quality(self.quality, adaptive=self.video.adaptive, maximum=self.video.maximum)
         self.messages.put("Ждём расширение FLURUX. Откройте видео в связанном профиле.")
         with listen(link):
             connected = False
             last = 0.0
             while not self.stop.wait(0.2):
                 target = self.quality
-                link.set_quality(target)
+                link.set_quality(target, adaptive=self.video.adaptive, maximum=self.video.maximum)
                 current = link.status()
                 if current.state == "watch":
                     if not connected:
@@ -385,7 +395,7 @@ class BackupRun:
             self.messages.put("Проверяем доступ к YouTube через резерв…")
             local, alive = self._connect(stack)
             self._verify(local, alive)
-            link.set_quality(self.quality)
+            link.set_quality(self.quality, adaptive=self.video.adaptive, maximum=self.video.maximum)
             self.trace.mark("rule")
             link.activate(local)
             stack.callback(self._release_browser, link)
@@ -395,7 +405,7 @@ class BackupRun:
                 self._alive()
                 alive()
                 target = self.quality
-                link.set_quality(target)
+                link.set_quality(target, adaptive=self.video.adaptive, maximum=self.video.maximum)
                 status = link.status()
                 if status.state == "closed":
                     break

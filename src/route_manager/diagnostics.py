@@ -518,6 +518,11 @@ def measure(
     if web_ip:
         notes.append("IP сайта " + web_ip)
     if targets.video and not connect_to:
+        notes.append(
+            "VIDEO · тестовый файл Cloudflare. Воспроизведение не проверялось"
+            if targets.video == DEFAULT_VIDEO
+            else "VIDEO · загрузка указанного файла"
+        )
         _, _, r.mbps, _ = http_sample(
             targets.video, socks, stop, video=True, family=family, follow=follow, address=video_ip
         )

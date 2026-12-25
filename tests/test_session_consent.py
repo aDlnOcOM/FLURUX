@@ -80,6 +80,16 @@ class ConsentTests(unittest.TestCase):
                 self.assertEqual(item.detail.first.reason, reason)
                 self.assertFalse(item.detail.process_exited)
                 self.assertIn("Проверка прав FluruxGuard", item.summary())
+                self.assertIn("Токен клиента ·", item.summary())
+                self.assertIn(
+                    {
+                        "guard_admin": "Группа администраторов активна у FluruxGuard · нет",
+                        "guard_integrity": "Уровень целостности FluruxGuard · ниже высокого",
+                        "guard_token": "Токен FluruxGuard · проверка не удалась",
+                    }[reason],
+                    item.summary(),
+                )
+                self.assertNotIn("до проверки токена помощника", item.summary())
             history.flush(5)
         for status in (0, 5, 740, 1223, 0x10005, 0xC0000005):
             security.check_guard_rights(status)
@@ -128,6 +138,19 @@ def _client() -> None:
             assert error.winerror == 1223
         else:
             raise AssertionError("Cancellation was lost")
+
+    for reason, code in (
+        ("install_registration", 1610),
+        ("install_ancestor", 5),
+        ("install_directory", 5),
+        ("install_component", 1338),
+    ):
+        try:
+            session_consent.request_helper(GUARD, args)
+        except session_consent.InstallCheckError as failure:
+            assert (failure.incident_reason, failure.winerror) == (reason, code)
+        else:
+            raise AssertionError("Missing installation refusal")
 
 
 if __name__ == "__main__":

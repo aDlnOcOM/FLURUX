@@ -166,6 +166,15 @@ static void setup_diagnostics(HWND owner) {
         if (registered()) {
             text+=L"Регистрация MSI найдена.\r\n";
             const auto folder=registered_folder();
+            {
+                flurux::InstallLock lock;
+                const auto status = flurux::admin_tree(folder / L"FLURUX.exe", lock);
+                text+=L"Проверка установки для запуска помощника · ";
+                if (status != flurux::InstallStatus::ok)
+                    text+=L"Windows "+std::to_wstring(flurux::install_code(status))+L" · ";
+                text+=flurux::install_message(status);
+                text+=L"\r\n";
+            }
             auto files=check_files(folder);
             text+=L"Сравнение с этим установщиком · файлов "+std::to_wstring(files.checked)+
                 L" · отличий "+std::to_wstring(files.different)+L".\r\n";

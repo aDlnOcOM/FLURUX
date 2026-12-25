@@ -26,7 +26,7 @@ def export_extension(data: Path, *, firefox: bool) -> Path:
         "manifest_version": 3,
         "name": "FLURUX · YouTube",
         "description": "Резерв YouTube для одного профиля, выбор качества и измерение воспроизведения в FLURUX.",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "incognito": "not_allowed",
         "permissions": ["proxy", "storage", "alarms"],
         "host_permissions": HOSTS,

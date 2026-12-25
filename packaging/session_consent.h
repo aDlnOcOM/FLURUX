@@ -17,6 +17,12 @@ constexpr wchar_t prefix[] = L"\\\\.\\pipe\\FLURUX-Consent-";
 constexpr DWORD capacity = 4096;
 struct Reply { ULONGLONG error = 0, handle = 0; };
 
+// Windows errors occupy only the low DWORD. Preserve the exact check for
+// installation failures without giving a failed request any process handle.
+inline constexpr Reply install_failure(InstallStatus status) {
+    return {(static_cast<ULONGLONG>(status) << 32) | install_code(status), 0};
+}
+
 inline bool nonce(const wstring& value) {
     return value.size() == 32 && value.find_first_not_of(L"0123456789abcdef") == wstring::npos;
 }

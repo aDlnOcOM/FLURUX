@@ -13,6 +13,7 @@ from route_manager.security import program_files, verify_external
 from route_manager.task_policy import DEFAULT_RULES, IPSETS, TASK_MODE, validate_rules
 from route_manager.tor_access import TorAccessError, tor_file_access
 from route_manager.tor_bundle import check_packaged_tor, packaged_tor, preferred_tor
+from route_manager.tor_video import TorVideo
 from route_manager.zapret_lists import (
     BASE_DOMAINS,
     BASE_EXCLUDED_DOMAINS,
@@ -102,6 +103,7 @@ class Settings:
     youtube_browser_exe: str = ""
     youtube_quality: str = "0"
     youtube_feedback: str = "on"
+    tor_video: str = ""
     setup_history: str = "{}"
     motion: str = "system"
     diagnostic_history: str = "on"
@@ -164,6 +166,7 @@ class TorConfig:
     bridges: tuple[str, ...]
     port: int
     noise: Noise = Noise()
+    video: TorVideo = TorVideo()
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,8 +332,9 @@ def prepare_tor(settings: Settings) -> TorConfig:
     if transport not in TRANSPORTS:
         raise ValueError("Выберите транспорт Tor.")
     port = socks_port(settings.socks_port)
+    video = TorVideo.read(settings.tor_video)
     if transport == "direct":
-        return TorConfig(exe, None, transport, (), port, settings.noise())
+        return TorConfig(exe, None, transport, (), port, settings.noise(), video)
     bridge_sets = {
         "webtunnel": settings.webtunnel_bridges,
         "obfs4": settings.obfs4_bridges,
@@ -365,7 +369,7 @@ def prepare_tor(settings: Settings) -> TorConfig:
                 "Распакуйте Tor Expert Bundle целиком. Для моста нужен транспорт из сборки."
             )
         verify_external(plugin, plugin.stem)
-    return TorConfig(exe, plugin, transport, bridges, port, settings.noise())
+    return TorConfig(exe, plugin, transport, bridges, port, settings.noise(), video)
 
 
 def webtunnel_domains(config: TorConfig) -> tuple[str, ...]:
@@ -668,6 +672,7 @@ def torrc(config: TorConfig) -> str:
         "SafeLogging 1",
         "Log notice stdout",
         "AvoidDiskWrites 1",
+        *config.video.directives(),
         *config.noise.tor_lines(),
     ]
     if config.plugin:

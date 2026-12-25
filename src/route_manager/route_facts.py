@@ -2,6 +2,34 @@
 
 from dataclasses import dataclass
 
+TOR_PHASES = {
+    "starting": "Запуск",
+    "conn_pt": "Связь с транспортом",
+    "conn_done_pt": "Транспорт готов",
+    "conn_proxy": "Связь с прокси",
+    "conn_done_proxy": "Прокси доступен",
+    "conn": "Связь с узлом",
+    "conn_done": "Узел доступен по TCP",
+    "handshake": "Согласование TLS с узлом",
+    "handshake_done": "Согласование TLS завершено",
+    "onehop_create": "Связь с каталогом",
+    "requesting_status": "Запрос списка узлов",
+    "loading_status": "Загрузка списка узлов",
+    "loading_keys": "Загрузка ключей",
+    "requesting_descriptors": "Запрос данных узлов",
+    "loading_descriptors": "Загрузка данных узлов",
+    "enough_dirinfo": "Каталог готов",
+    "ap_conn": "Связь с новым узлом",
+    "ap_conn_done": "Новый узел доступен",
+    "ap_handshake": "Согласование связи",
+    "circuit_create": "Создание цепочки",
+    "done": "Цепочка готова",
+}
+TOR_TLS_WAIT = {
+    "conn_done": "TCP-соединение установлено. Tor ещё не подтвердил согласование TLS.",
+    "handshake": "Tor начал согласование TLS с узлом. Завершение не подтверждено.",
+}
+
 ROUTES = {
     "tor": "Tor",
     "zapret": "Zapret",
@@ -74,6 +102,7 @@ class RouteFacts:
     cleanup: str = "unknown"
     failure: int = 0
     timeout: int = 0
+    tor_steps: tuple[tuple[int, str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -103,6 +132,22 @@ class RouteFacts:
             )
         ):
             raise ValueError("Недопустимые данные маршрута.")
+        last, previous_ms = -1, 0
+        if not isinstance(self.tor_steps, tuple) or len(self.tor_steps) > 101:
+            raise ValueError("Недопустимый список этапов Tor.")
+        for percent, tag, ms in self.tor_steps:
+            if (
+                type(percent) is not int
+                or not last < percent <= self.bootstrap
+                or not isinstance(tag, str)
+                or (tag and tag not in TOR_PHASES)
+                or type(ms) is not int
+                or not previous_ms <= ms <= 0xFFFFFFFF
+            ):
+                raise ValueError("Недопустимые данные этапа Tor.")
+            last, previous_ms = percent, ms
+        if self.tor_steps and last != self.bootstrap:
+            raise ValueError("Последний этап Tor не совпал с прогрессом.")
 
     def fields(self) -> dict[str, str]:
         """Present observed results separately from the process state."""
@@ -117,6 +162,9 @@ class RouteFacts:
             )
         if self.bootstrap >= 0:
             values["Прогресс Tor"] = f"{self.bootstrap} %"
+        if self.tor_steps:
+            _, tag, ms = self.tor_steps[-1]
+            values["Последнее изменение Tor"] = f"+{ms} мс · {TOR_PHASES.get(tag, 'Подключение')}"
         values["Готовность"] = "подтверждена" if self.ready else "нет отметки"
         values.update(
             {"WEB": OUTCOMES[self.web], "VIDEO": OUTCOMES[self.video], "GAME": OUTCOMES[self.game]}

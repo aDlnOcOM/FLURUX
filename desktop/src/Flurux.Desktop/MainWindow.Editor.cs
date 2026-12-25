@@ -78,7 +78,7 @@ public partial class MainWindow
         EditorError.Text = state.Fault;
         EditorError.Visibility = ShowIf(state.Fault.Length > 0);
         Bottom.Text = page.Title.ToUpperInvariant();
-        BottomRight.Text = "FLURUX  /  1.0.0";
+        BottomRight.Text = "FLURUX  /  1.0.1";
         bool changed = editorSurface!.Show(page);
         editorSurface.Motion(state.Motion,state.Active);
         if (changed)

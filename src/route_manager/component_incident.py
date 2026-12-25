@@ -24,7 +24,7 @@ from route_manager.component_status import LABELS, Stage, observe, rights_advice
 from route_manager.event_checks import PHASES, Evidence, sources
 from route_manager.operation_detail import REASONS, Detail, Finding, classify, transfers
 from route_manager.private_files import adv, kernel, ptr
-from route_manager.route_facts import PURPOSES, ROUTES, RouteFacts
+from route_manager.route_facts import PURPOSES, ROUTES, TOR_PHASES, TOR_TLS_WAIT, RouteFacts
 from route_manager.security import sid_name
 
 ACTIONS = {
@@ -263,6 +263,7 @@ class Incident:
             or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", self.version)
             or self.action not in ACTIONS
             or (self.action in ROUTES) != isinstance(self.route, RouteFacts)
+            or (self.route and self.route.tor_steps and self.route.tor_steps[-1][2] > self.elapsed)
             or type(self.simple) is not bool
             or self.result not in RESULTS
             or self.domain not in ERRORS
@@ -343,6 +344,11 @@ class Incident:
             obj["detail"] = Detail.decode(obj.get("detail"))
         obj["environment"] = Environment(**obj["environment"])
         if obj.get("route") is not None:
+            if "tor_steps" in obj["route"]:
+                steps = obj["route"]["tor_steps"]
+                if not isinstance(steps, list) or not all(isinstance(x, list) for x in steps):
+                    raise ValueError("Некорректные этапы Tor.")
+                obj["route"]["tor_steps"] = tuple(tuple(x) for x in steps)
             obj["route"] = RouteFacts(**obj["route"])
         obj["steps"] = tuple(tuple(item) for item in obj["steps"])
         if "evidence" in obj:
@@ -415,6 +421,15 @@ class Incident:
             if self.route.cleanup in ("pending", "failed"):
                 return "Проверьте восстановление исходных настроек после остановки."
             if self.domain == "timeout":
+                if (
+                    self.route.failure == Stage.BOOTSTRAP
+                    and self.route.tor_steps
+                    and (hint := TOR_TLS_WAIT.get(self.route.tor_steps[-1][1]))
+                ):
+                    return (
+                        hint
+                        + " Сравните прямое подключение и мост в одной сети. Причина задержки неизвестна."
+                    )
                 return "Истёк срок ожидания. Сравните транспорт и прогресс с успешной попыткой. Причина задержки неизвестна."
             if self.code == 10048:
                 return "Локальный порт занят. Проверьте порт в параметрах и повторите запуск."
@@ -488,9 +503,19 @@ class Incident:
                 f"Токен клиента · {TOKEN_TYPES[env.token]} · Признак повышения Windows · {states[env.elevated]}",
                 f"Группа администраторов активна у клиента · {states[env.admin_group]}",
                 f"Уровень целостности клиента · {INTEGRITY[env.integrity]}",
-                f"Длительность · {self.elapsed} мс",
             ]
         )
+        if self.detail and self.detail.first:
+            reason = self.detail.first.reason
+            if reason.startswith("install_") or reason == "guard_files":
+                lines.append("FluruxGuard · запуск остановлен до проверки токена помощника")
+            elif reason == "guard_admin":
+                lines.append("Группа администраторов активна у FluruxGuard · нет")
+            elif reason == "guard_integrity":
+                lines.append("Уровень целостности FluruxGuard · ниже высокого")
+            elif reason == "guard_token":
+                lines.append("Токен FluruxGuard · проверка не удалась")
+        lines.append(f"Длительность · {self.elapsed} мс")
         if self.phase != "off":
             lines.extend(["", PHASES[self.phase]])
             for check in self.evidence:
@@ -499,7 +524,13 @@ class Incident:
                 lines.append("Отсутствие совпадений не исключает ограничений Windows.")
         if timeline:
             lines.extend(["", "Ход операции · время от начала"])
-            lines.extend(f"+{ms} мс   {LABELS[Stage(step)]}" for step, ms in self.steps)
+            events = [(ms, LABELS[Stage(step)]) for step, ms in self.steps]
+            if self.route:
+                events.extend(
+                    (ms, f"Tor · {percent} % · {TOR_PHASES.get(tag, 'Подключение')}")
+                    for percent, tag, ms in self.route.tor_steps
+                )
+            lines.extend(f"+{ms} мс   {label}" for ms, label in sorted(events, key=lambda x: x[0]))
         if self.skipped:
             lines.append(f"Пропущено этапов · {self.skipped}")
         return "\n".join(lines)

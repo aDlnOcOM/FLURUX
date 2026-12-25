@@ -15,6 +15,7 @@ from route_manager import flowseal as feed
 from route_manager.component_status import LABELS, Stage, decode_status, mark, rights_advice
 from route_manager.flowseal_install import active, folder, require_pinned_base
 from route_manager.security import guard_path, installed_desktop, protected_path
+from route_manager.session_consent import InstallCheckError
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
 
 
@@ -89,6 +90,8 @@ def _maintenance(nonce: str) -> None:
     mark(Stage.LAUNCH)
     try:
         handle = elevated_process(launcher, ["/flowseal", nonce], launcher.parent)
+    except InstallCheckError:
+        raise
     except OSError as exc:
         code = getattr(exc, "winerror", None)
         if not code:

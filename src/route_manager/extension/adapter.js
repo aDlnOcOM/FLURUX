@@ -111,7 +111,7 @@ async function playback(tabs, preference, series = "") {
             api.tabs.sendMessage(tab.id, {read: "playback", ...preference, series}),
             new Promise(resolve => { timeout = setTimeout(() => resolve("-"), 400); })
         ]);
-        return typeof result === "string" && /^[0-9a-z,:-]{1,135}$/.test(result) && result !== "-"
+        return typeof result === "string" && /^[0-9a-z,:-]{1,165}$/.test(result) && result !== "-"
             ? preference.revision + ":" + result : "-";
     } catch {
         return "-";

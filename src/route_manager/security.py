@@ -21,6 +21,7 @@ from route_manager.operation_detail import REASONS
 from route_manager.pe_image import check_x64
 from route_manager.private_files import adv, kernel, ptr
 from route_manager.release_pins import ENGINE_FILES, GUARD_HASH, TOR_FILES
+from route_manager.session_consent import InstallCheckError
 from route_manager.windows import close_handle, elevated_process, process_exit_code, wait_handle
 
 TRUSTED_OWNERS = {
@@ -197,16 +198,26 @@ def verify_external(path: Path, name: str, checksum: str = "") -> None:
         )
 
 
+class GuardFileError(ValueError):
+    """A failed local check of the shared Guard executable."""
+
+    incident_reason = "guard_files"
+
+
 def guard_path() -> Path:
     """Locate and verify the installed privileged broker immediately before UAC."""
     exe = program_files() / FOLDER / "Security" / "FluruxGuard.exe"
     if not exe.is_file():
-        raise ValueError(
+        raise GuardFileError(
             "Установите FLURUX из Setup-x64.exe или откройте установщик и нажмите «Восстановить»."
         )
-    protected_path(exe)
-    if digest(exe) != GUARD_HASH:
-        raise ValueError(
+    try:
+        protected_path(exe)
+        checksum = digest(exe)
+    except (OSError, ValueError) as exc:
+        raise GuardFileError(REASONS["guard_files"]) from exc
+    if checksum != GUARD_HASH:
+        raise GuardFileError(
             "Версия помощника не совпадает с приложением. Обновите или восстановите FLURUX через установщик этого выпуска."
         )
     return exe
@@ -219,6 +230,11 @@ class GuardRightsError(OSError):
         super().__init__(f"Проверка прав FluruxGuard · Windows {code}. {REASONS[reason]}")
         self.incident_reason = reason
         self.winerror = code
+
+
+# Only these errors prove a failure before a strategy can run. A Windows
+# code returned later by a driver, DNS or an engine is not a shared refusal.
+GUARD_FAILURES = (InstallCheckError, GuardFileError, GuardRightsError)
 
 
 def check_guard_rights(status: int) -> None:

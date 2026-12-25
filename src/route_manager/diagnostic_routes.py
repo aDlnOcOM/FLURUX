@@ -13,7 +13,7 @@ from queue import Empty, SimpleQueue
 from time import monotonic
 from urllib.parse import urlsplit
 
-from route_manager import flowseal, flowseal_install, flurux_policy, game_chat
+from route_manager import flowseal, flowseal_install, flurux_policy, game_chat, route_trace
 from route_manager.benchmark import Benchmark
 from route_manager.config import (
     TRANSPORTS,
@@ -40,8 +40,10 @@ from route_manager.dns_catalog import PROTOCOLS, Resolver
 from route_manager.dns_probe import dns_sample
 from route_manager.probe_scope import covered_address as _test_address
 from route_manager.profiles import STRATEGIES, Obj, port, validate
+from route_manager.route_facts import TOR_TLS_WAIT
 from route_manager.routes import binary, mesh_peers, profile_session
 from route_manager.runtime import Session, Update
+from route_manager.security import GUARD_FAILURES
 from route_manager.task_checks import TaskChecks, workload_results
 from route_manager.task_policy import TASK_LABEL, TASK_MODE
 from route_manager.windows import route_interface
@@ -62,6 +64,13 @@ class Case:
     family: str = "both"
     compare_chat: bool = False
     follow_redirects: bool = True
+
+    @property
+    def needs_guard(self) -> bool:
+        """Identify temporary strategies that require a new Guard session."""
+        return bool(
+            self.base and not self.active and self.base.mode in ("zapret", "both", "cascade")
+        )
 
 
 def catalogue(
@@ -232,6 +241,10 @@ def _temporary_settings(settings: Settings, targets: Targets) -> Settings:
     return replace(settings, domains="\n".join(dict.fromkeys(names)) or settings.domains)
 
 
+class TorBootstrapTimeout(TimeoutError):
+    """A temporary Tor session missed its readiness deadline."""
+
+
 @contextmanager
 def basic_session(
     cfg: Settings, cache: Path, entry: Path, stop: threading.Event
@@ -249,13 +262,17 @@ def basic_session(
     ready: set[str] = set()
     error = ""
     tor_stage = ""
+    tor_tag = ""
 
     def read(wait: float) -> None:
-        nonlocal error, tor_stage
+        nonlocal error, tor_stage, tor_tag
         try:
             event = q.get(timeout=wait)
         except Empty:
             return
+        if event.tor_step is not None and not session.stop.is_set():
+            tor_tag = event.tor_step[1]
+            route_trace.tor_progress(*event.tor_step)
         if event.kind == "status" and event.ready:
             ready.add(event.engine)
         elif event.engine == "tor" and event.kind == "status":
@@ -269,6 +286,8 @@ def basic_session(
         while not q.empty():
             read(0)
         if len(pending) != expected:
+            if session.helper_error is not None:
+                raise session.helper_error
             raise OSError(error or "Движок завершился во время проверки.")
 
     expected = len(pending)
@@ -280,10 +299,13 @@ def basic_session(
             read(0.1)
             alive()
             if monotonic() > limit:
-                if tor_stage:
-                    raise TimeoutError(f"Tor не готов за 65 с. Последний этап · {tor_stage}.")
+                if "tor" in pending - ready and tor_stage:
+                    hint = TOR_TLS_WAIT.get(tor_tag, "")
+                    raise TorBootstrapTimeout(
+                        f"Tor не готов за 65 с. Последний этап · {tor_stage}."
+                        + (" " + hint if hint else "")
+                    )
                 raise TimeoutError("Движок не сообщил о готовности.")
-        from route_manager import route_trace
         from route_manager.component_status import Stage
 
         route_trace.step(Stage.READY, ready=True)
@@ -503,7 +525,7 @@ def _chat_results(
             alive = (
                 None if case.active else stack.enter_context(basic_session(cfg, cache, entry, stop))
             )
-        except InterruptedError:
+        except (InterruptedError, *GUARD_FAILURES):
             raise
         except (ValueError, OSError) as exc:
             return [*rows, Result(case.name, status="Движок не запущен", detail=str(exc))]
@@ -533,11 +555,21 @@ def run_case(
     admin: bool,
     bench: Benchmark | None = None,
     progress: Callable[[list[Result]], None] | None = None,
+    *,
+    guard_block: str = "",
 ) -> list[Result]:
     """Exercise the route's actual protocol and return separate legs for parallel routing."""
     cancelled(stop)
     if case.skip:
         return [Result(case.name, status="Нужен профиль", detail=case.skip)]
+    blocked = guard_block and case.needs_guard
+    if blocked and case.base and case.base.mode == "cascade":
+        # Retain a missing bridge as the first unmet prerequisite.
+        prepare_tor(case.base)
+    if blocked and case.base and (case.checks or case.base.flow_profile == game_chat.MODE):
+        if case.base.flow_profile == game_chat.MODE:
+            case.base.chat_policy()
+        return [Result(case.name, status="Пропущено", detail=guard_block)]
     if (
         case.base
         and case.base.flow_profile == game_chat.MODE
@@ -564,7 +596,7 @@ def run_case(
         with ExitStack() as stack:
             try:
                 alive = stack.enter_context(basic_session(cfg, cache, entry, stop))
-            except InterruptedError:
+            except (InterruptedError, *GUARD_FAILURES):
                 raise
             except (ValueError, OSError) as exc:
                 return [Result(case.name, status="Движок не запущен", detail=str(exc))]
@@ -620,6 +652,8 @@ def run_case(
                 video_reason = "Не удалось определить адрес видеосервера."
         if cfg.mode == "zapret" and web_reason:
             return [Result(case.name, "zapret2", "Вне фильтра", detail=web_reason)]
+        if blocked:
+            return [Result(case.name, status="Пропущено", detail=guard_block)]
         if admin:
             return [
                 Result(

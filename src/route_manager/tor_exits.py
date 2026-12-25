@@ -5,15 +5,18 @@ import binascii
 import hashlib
 import hmac
 import ipaddress
+import math
 import re
 import secrets
 import socket
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from io import BufferedIOBase
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
+from route_manager.diagnostics import DEFAULT_VIDEO, http_sample
 from route_manager.exits import ExitIP, country, eligible, probe
 
 
@@ -39,7 +42,7 @@ class Control:
     def __init__(self, stream: BufferedIOBase) -> None:
         self.stream = stream
 
-    def command(self, command: str) -> list[str]:
+    def command(self, command: str, *, event: Callable[[str], None] | None = None) -> list[str]:
         """Read single-line, continued and dot-escaped Tor replies."""
         self.stream.write(command.encode("ascii") + b"\r\n")
         self.stream.flush()
@@ -57,6 +60,9 @@ class Control:
                     data = False
                 else:
                     result.append(line[1:] if line.startswith("..") else line)
+                continue
+            if event and line.startswith("650 "):
+                event(line)
                 continue
             if line[:3] != "250" or line[3:4] not in ("+", "-", " "):
                 raise OSError("Tor отклонил команду выбора выхода.")
@@ -165,6 +171,34 @@ def candidates(ctl: Control, region: str, skip: str, cancelled: Callable[[], boo
     return chosen
 
 
+def video_speed(port: int, stop: threading.Event) -> float | None:
+    """Sample a fixed HTTPS file twice through this candidate's private Tor listener."""
+    if not 1 <= port <= 65535:
+        return None
+    values = []
+    for _ in range(2):
+        if stop.is_set():
+            raise InterruptedError("Проверка выхода отменена.")
+        try:
+            status, _, speed, _ = http_sample(
+                DEFAULT_VIDEO,
+                port,
+                stop,
+                video=True,
+                follow=False,
+                minimum_bytes=1048576,
+                timeout=8,
+            )
+        except InterruptedError:
+            raise
+        except (OSError, ValueError):
+            return None
+        if status not in (200, 206) or speed is None or not math.isfinite(speed) or speed <= 0:
+            return None
+        values.append(speed)
+    return min(values)
+
+
 class TorExits:
     """Isolate trial circuits, measure them and expose only the confirmed exit."""
 
@@ -173,6 +207,7 @@ class TorExits:
         self.changes: SimpleQueue[str] = SimpleQueue()
         self.identity = ""
         self.current: ExitIP | None = None
+        self.mbps: float | None = None
 
     def pending(self) -> str | None:
         """Read one explicit rotation request without blocking the Tor supervisor."""
@@ -188,6 +223,8 @@ class TorExits:
         region: str,
         cancelled: Callable[[], bool],
         notify: Callable[[str], None],
+        *,
+        video_stop: threading.Event | None = None,
     ) -> str:
         """Select the fastest verified exit or recover the previous verified route."""
         region = country(region)
@@ -219,22 +256,44 @@ class TorExits:
                     ctl.command("SETCONF ExitNodes=$" + fp)
                     try:
                         result = probe(local, cancelled, tor_country=lookup)
+                    except InterruptedError:
+                        raise
                     except (OSError, ValueError):
                         continue
                     if eligible(result, region, previous):
-                        ranked.append((result.ms, fp, result))
-                for _, fp, result in sorted(ranked, key=lambda entry: entry[0]):
+                        speed = None
+                        if video_stop is not None:
+                            notify(f"Tor · замер скорости {i} из {len(choices)}")
+                            speed = video_speed(local, video_stop)
+                        ranked.append((speed, fp, result))
+                if previous and video_stop is not None:
+                    ranked = [row for row in ranked if row[0] is not None]
+                for speed, fp, result in sorted(
+                    ranked, key=lambda entry: (-(entry[0] or 0), entry[2].ms)
+                ):
                     if cancelled():
                         raise InterruptedError("Подбор выхода остановлен.")
                     ctl.command("SETCONF ExitNodes=$" + fp)
                     try:
                         verified = probe(local, cancelled, tor_country=lookup)
+                    except InterruptedError:
+                        raise
                     except (OSError, ValueError):
                         continue
                     if verified.ip == result.ip and eligible(verified, region, previous):
+                        if cancelled():
+                            raise InterruptedError("Подбор выхода остановлен.")
                         ctl.command("SETCONF " + public + " ExitNodes=$" + fp)
                         self.identity, self.current, self.region = fp, result, region
-                        return "Выход · " + result.label()
+                        self.mbps = speed
+                        extra = ""
+                        if video_stop is not None:
+                            extra = (
+                                f" · {speed:.2f} Мбит/с"
+                                if speed
+                                else " · нет замера скорости, выбор по отклику"
+                            )
+                        return "Выход · " + result.label() + extra
                 raise ValueError("Подходящий выход с подтверждённым новым IP не найден.")
             except (OSError, ValueError) as err:
                 if self.current is None or cancelled():

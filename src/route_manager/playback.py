@@ -45,11 +45,28 @@ class Playback:
     action: str = "none"
     formats: tuple[int, ...] = ()
     stream: str = ""
+    buffer_ms: int | None = None
+    state: str = ""
 
     @classmethod
     def parse(cls, wire: str) -> "Playback":
         """Accept fixed numeric fields and known states only, never arbitrary page content."""
         parts = wire.split(":")
+        buffer_ms = None
+        state = ""
+        if parts[0] == "v3":
+            if len(parts) not in (14, 15) or parts[2] not in (
+                "playing",
+                "paused",
+                "waiting",
+                "seeking",
+                "hidden",
+                "starting",
+            ):
+                raise ValueError("Неверное состояние плеера.")
+            buffer_ms = None if parts[1] == "-" else _number(parts[1], 999999999)
+            state = parts[2]
+            parts = parts[3:]
         stream = parts.pop() if len(parts) == 12 else ""
         if stream and (
             stream[0] not in ("s", "d")
@@ -83,7 +100,13 @@ class Playback:
             action,
             tuple(sorted(available, reverse=True)),
             stream,
+            buffer_ms,
+            state,
         )
+
+    def reserve(self) -> str:
+        """Report only the playable portion of the current range."""
+        return "Не измерено" if self.buffer_ms is None else f"{self.buffer_ms / 1000:.1f} с"
 
     def verdict(self, target: int) -> str:
         """Compare the short side with the requested format, including vertical videos."""
@@ -117,5 +140,5 @@ class Playback:
             f"Кадр {size}  /  {self.verdict(target)}  /  {ACTIONS[self.action]}",
             f"Доступно  {levels}",
             f"Первый кадр  {_duration(self.first_ms)}     Пропуски  {lost}",
-            events,
+            events + ("     Запас  " + self.reserve() if self.state else ""),
         )

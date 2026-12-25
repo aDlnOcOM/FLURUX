@@ -25,6 +25,7 @@ from route_manager.theme import (
     NeonFrame,
     text_navigation,
 )
+from route_manager.tor_video import TorVideo
 
 if TYPE_CHECKING:
     from route_manager.gui import App
@@ -448,7 +449,8 @@ class SetupPanel(ttk.Frame):
             panel.mode = saved.youtube_backup
             panel.opening = saved.youtube_opening
             panel.quality = saved.youtube_quality
-            panel.quality_box.set(QUALITY[panel.quality])
+            app.video = TorVideo.read(saved.tor_video)
+            panel.quality_box.set("Максимальное" if app.video.maximum else QUALITY[panel.quality])
             panel.use_video.set(saved.youtube_feedback == "on")
             panel.feedback.configure(int(panel.quality), panel.use_video.get())
             panel.measurement = Playback()

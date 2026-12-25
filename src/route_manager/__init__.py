@@ -1,5 +1,5 @@
 """FLURUX desktop client for Windows."""
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 FOLDER = "FLURUX"
 PRODUCT = "{670D8AC3-5471-5723-97EF-D5CF18A9614E}"

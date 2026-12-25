@@ -73,6 +73,32 @@ class DesktopTests(unittest.TestCase):
             return
         self.fail("Заголовок вкладки недоступен: " + title)
 
+    def test_video_preserves_the_route_until_explicit_consent(self) -> None:
+        """Protect a borrowed viewer even on an account with restricted rights."""
+        from dataclasses import replace
+
+        from route_manager.runtime import Session
+        from route_manager.tor_exits import TorExits
+
+        self.app.session = Session(self.app.data, self.app.entry, self.app.events)
+        exits = TorExits("")
+        self.app.session.exits = exits
+        self.app.tor_ready = True
+        with (
+            patch.object(self.app.backup, "watching", return_value=True),
+            patch("route_manager.gui.messagebox.askyesno", side_effect=[False, True]) as confirm,
+        ):
+            with self.assertRaisesRegex(ValueError, "Просмотр защищён"):
+                self.app.apply_exit("US", True)
+            self.assertIsNone(exits.pending())
+            confirm.assert_not_called()
+            self.app.video = replace(self.app.video, allow_change=True)
+            self.app.apply_exit("US", True)
+            self.assertIsNone(exits.pending())
+            self.assertEqual(self.app.exit_country, "")
+            self.app.apply_exit("DE", True)
+            self.assertEqual(exits.pending(), "DE")
+
     def test_route_comparison_and_zip_freeze_one_attempt(self) -> None:
         """Keep the chosen attempt pinned during a background update."""
         import zipfile

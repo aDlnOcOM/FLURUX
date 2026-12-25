@@ -26,6 +26,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!flurux::trustworthy(userDir, false) && invalid.check_directories(userDir)) return 4;
     if (flurux::admin_tree(temp / L"FLURUX.exe", invalid) != InstallStatus::unregistered) return 5;
 
+    if (invalid.directory_status(L"relative") != InstallStatus::unsafe_directory) return 10;
+    if (!flurux::trustworthy(userDir, true)) {
+        const auto target = userDir / L"FLURUX-Check-Only";
+        if (flurux::InstallLock{}.existing_parents_ready(target) ||
+            flurux::InstallLock{}.directory_status(target) != InstallStatus::unsafe_ancestor) return 11;
+    }
+    if (!flurux::InstallLock{}.existing_parents_ready(programs / L"FLURUX-Check-Only")) return 12;
     if (argc == 1) return 0;
     if (argc != 2 || std::wstring(argv[1]) != L"/installed") return 6;
     wchar_t launcher[32768]{};

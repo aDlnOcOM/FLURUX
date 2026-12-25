@@ -73,6 +73,8 @@ from route_manager.theme import (
 from route_manager.tor_access import TorAccessError, tor_file_access
 from route_manager.tor_bundle import cached_tor, install_bundle, installed_tor, preferred_tor
 from route_manager.tor_exits import TorExits
+from route_manager.tor_video import TorVideo
+from route_manager.tor_video_gui import PerformanceDialog
 from route_manager.youtube_backup import BackupError, edge_args, edge_path
 from route_manager.youtube_backup_gui import BackupPanel
 from route_manager.zapret_gui import ZapretPanel
@@ -146,6 +148,7 @@ class App:
         self.last_journal_warning = ""
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
+        self.video = TorVideo.read(saved.tor_video)
         self.dumb_mode = tk.BooleanVar(value=not admin and saved.dumb_mode != "off")
         self.backup_label = tk.StringVar(value="Резерв YouTube")
         self.recovery_mode = tk.StringVar(
@@ -694,6 +697,14 @@ class App:
         ttk.Button(extra, text="Получить мосты", command=lambda: webbrowser.open(BRIDGE_LINK)).pack(
             side="right"
         )
+        ttk.Button(tor, text="Производительность Tor…", command=self.performance).pack(
+            anchor="w", pady=(6, 0)
+        )
+
+    def performance(self) -> None:
+        """Show the shared video panel in a native or hosted window."""
+        if not self.closing:
+            PerformanceDialog(self)
 
     def show_incidents(self, operation: str = "") -> None:
         """Open or raise the local component reports for this user."""
@@ -929,6 +940,7 @@ class App:
             youtube_pair=self.backup.pair,
             youtube_browser_exe=self.backup.exe,
             youtube_quality=self.backup.quality,
+            tor_video=self.video.encode(),
             youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
             diagnostic_history="on" if self.incidents.persistent else "off",
@@ -986,6 +998,23 @@ class App:
         """Apply the same verified Tor exit change in either interface."""
         session = self.session if self.tor_ready else None
         exits = session.exits if session and not session.stop.is_set() else None
+        if exits and self.video.stable and self.backup.watching():
+            if not self.video.allow_change:
+                raise ValueError("Просмотр защищён. Разрешите смену IP в «Производительности Tor».")
+            if not messagebox.askyesno(
+                "Смена выхода Tor",
+                "Смена IP может прервать просмотр. Сменить выход сейчас?",
+                parent=self.root,
+                default="no",
+            ):
+                return
+            if (
+                session is not self.session
+                or not self.tor_ready
+                or not session
+                or session.stop.is_set()
+            ):
+                raise ValueError("Сеанс Tor изменился. Выберите выход ещё раз.")
         if remember:
             saved = load_settings(self.settings_path)
             save_settings(self.settings_path, replace(saved, exit_country=region))

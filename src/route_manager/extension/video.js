@@ -18,7 +18,8 @@ function reset(video, previous) {
         stream: newStream(),
         start: null, first: null, playing: false, waiting: null, waits: 0, waitingMs: 0,
         seeking: null, seeks: 0, seekMs: null, seekGeneration: 0,
-        choice: previous?.choice || {action: "none", target: 0, revision: -1, formats: []}
+        choice: previous?.choice?.action === "user" ? previous.choice :
+            {action: "none", target: 0, revision: -1, formats: []}
     };
     records.set(video, record);
     return record;
@@ -37,7 +38,11 @@ function mediaEvent(event) {
     const video = event.target;
     if (video.tagName !== "VIDEO") return;
     const player = playerFor(video);
-    if (!player || advertising(player)) return;
+    if (!player) return;
+    if (advertising(player)) {
+        records.delete(video);
+        return;
+    }
     const r = observe(video);
     switch (event.type) {
         case "loadstart":
@@ -60,6 +65,11 @@ function mediaEvent(event) {
             if (r.playing && !video.paused && !video.seeking && r.seeking === null && r.waiting === null) {
                 r.waits++;
                 r.waiting = ms();
+                if (r.choice.adaptive) {
+                    r.choice.stalls.push(r.waiting);
+                    if (r.choice.stalls.length > 2) r.choice.stalls.shift();
+                    r.choice.good = null;
+                }
             }
             break;
         case "pause":
@@ -150,11 +160,12 @@ async function waitForMenu(find, valid) {
     return null;
 }
 
-// Only touch a recognized YouTube quality menu, once for a user-selected goal.
-async function requestFormat(video, player, choice) {
+// Only touch a recognized YouTube quality menu. Never override a viewer's input.
+async function requestFormat(video, player, choice, direction = 0) {
     const before = interaction;
     const valid = () => interaction === before && !document.hidden && video.isConnected &&
-        !advertising(player) && records.get(video)?.choice === choice;
+        !advertising(player) && records.get(video)?.choice === choice &&
+        choice.action !== "user" && !video.paused && !video.seeking;
     const button = await waitForMenu(() => {
         const control = player.querySelector(".ytp-settings-button");
         return visible(control) && control;
@@ -174,19 +185,26 @@ async function requestFormat(video, player, choice) {
         }, valid);
         if (!items || !valid()) return;
         choice.formats = formats(items);
-        const requested = items.get(choice.target);
+        const current = Math.min(video.videoWidth, video.videoHeight);
+        const ceiling = choice.maximum || !choice.target ? 4320 : choice.target;
+        const allowed = choice.formats.filter(n => n <= ceiling);
+        const level = direction < 0 ? allowed.find(n => n < current) :
+            direction > 0 ? allowed.reverse().find(n => n > current) :
+            choice.maximum ? allowed[0] : choice.target;
+        const requested = items.get(level);
         if (!requested) {
             choice.action = "limited";
             return;
         }
         if (requested.getAttribute("aria-checked") !== "true") requested.click();
-        choice.action = choice.target ? "request" : "auto";
+        choice.action = level ? "request" : "auto";
+        if (direction) choice.reduced = level < Math.min(ceiling, choice.formats[0]);
     } finally {
         if (valid() && button.getAttribute("aria-expanded") === "true") button.click();
     }
 }
 
-function preference(video, player, r, {target, revision}) {
+function preference(video, player, r, {target, revision, options = 0}) {
     const old = r.choice;
     if (old.action === "user" && (old.revision < 0 || old.revision === revision && target === old.target)) {
         old.revision = revision;
@@ -194,22 +212,69 @@ function preference(video, player, r, {target, revision}) {
         return;
     }
     if (old.revision === revision && old.target === target) return;
-    if (document.hidden || !visible(video)) return;
-    const choice = {target, revision, action: "auto", formats: []};
+    if (document.hidden || !visible(video) || video.paused || video.seeking) return;
+    const choice = {target, revision, action: "auto", formats: [], maximum: !!(options & 2),
+        adaptive: !!(options & 1), stalls: [], since: ms(), good: null};
     r.choice = choice;
-    if (!target && !old.target) return; // Leave the adaptive player alone on first contact.
+    if (!target && !old.target && !choice.maximum && !old.maximum && !old.reduced) return;
     choice.action = "readonly";
     requestFormat(video, player, choice).catch(() => {});
 }
 
+function bufferedMs(video) {
+    try {
+        const ranges = video.buffered, position = video.currentTime, rate = video.playbackRate;
+        if (!Number.isFinite(position) || !Number.isFinite(rate) || rate <= 0) return "-";
+        for (let i = 0; i < ranges.length; i++) {
+            const end = ranges.end(i);
+            if (ranges.start(i) <= position && position <= end && Number.isFinite(end))
+                return Math.min(999999999, Math.round(1000 * (end - position) / rate));
+        }
+    } catch { /* A browser may discard the media source during observation. */ }
+    return "-";
+}
+
+function adapt(video, player, r, state, buffer) {
+    const choice = r.choice;
+    if (!choice.adaptive || choice.action === "user") return;
+    const now = ms();
+    if (!["playing", "waiting"].includes(state) || !video.videoHeight || !video.videoWidth ||
+        (choice.last != null && now - choice.last > 6000) || choice.seeks !== r.seeks) {
+        choice.good = null;
+        choice.stalls = [];
+        choice.seeks = r.seeks;
+        choice.last = now;
+        return;
+    }
+    choice.last = now;
+    if (state === "playing" && buffer !== "-" && buffer >= 20000) choice.good ??= now;
+    else choice.good = null;
+    if (now - choice.since < 15000) return;
+    const down = choice.stalls.length === 2 && now - choice.stalls[0] <= 60000;
+    const up = choice.reduced && choice.good !== null && now - choice.good >= 60000;
+    if (!down && !up) return;
+    choice.since = now;
+    choice.stalls = [];
+    choice.good = null;
+    requestFormat(video,player,choice,down ? -1 : 1).catch(() => {});
+}
+
 function observation(message) {
     const videos = [...document.querySelectorAll("video.html5-main-video")];
-    const playable = videos.filter(video => video.readyState >= 2 && !video.ended &&
+    const v3 = Number.isInteger(message.options) && message.options >= 0 && message.options <= 3;
+    const playable = videos.filter(video => (video.readyState >= 2 || (v3 && records.get(video)?.selected)) && !video.ended &&
         playerFor(video) && !advertising(playerFor(video)));
     const video = playable.find(v => !v.paused && visible(v)) || playable.find(visible);
-    if (!video || !video.videoHeight || !video.videoWidth) return "-";
+    if (!video || ((!video.videoHeight || !video.videoWidth) && !(v3 && records.get(video)?.selected))) return "-";
     const r = observe(video);
+    r.selected = true;
+    if (video.readyState >= 3 && !video.paused && !video.seeking) r.playing = true;
+    const state = document.hidden ? "hidden" : video.seeking || r.seeking !== null ? "seeking" :
+        video.paused ? "paused" : r.waiting !== null || (r.playing && video.readyState < 2) ? "waiting" :
+        video.readyState < 2 ? "starting" : "playing";
+    const buffer = v3 ? bufferedMs(video) : "-";
     preference(video, playerFor(video), r, message);
+    if (v3) adapt(video, playerFor(video), r, state, buffer);
     if (playerFor(video).querySelector(".ytp-settings-button")?.getAttribute("aria-expanded") === "true") {
         const open = options(playerFor(video));
         if (open.has(0) && formats(open).length) r.choice.formats = formats(open);
@@ -221,9 +286,10 @@ function observation(message) {
     const sample = [video.videoHeight, video.videoWidth, r.first ?? "-", r.waits, duration, r.seeks,
         r.seekMs ?? "-", drops ? q.droppedVideoFrames : "-", drops ? q.totalVideoFrames : "-",
         r.choice.action, r.choice.formats.join(",") || "-"];
-    if (["s", "d"].includes(message.series) && !document.hidden && !video.paused &&
+    if (["s", "d"].includes(message.series) && (!v3 || ["playing", "waiting"].includes(state)) && !document.hidden && !video.paused &&
         !video.seeking && r.seeking === null && video.playbackRate === 1 && visible(video))
         sample.push(message.series + r.stream);
+    if (v3) sample.unshift("v3", buffer, state);
     return sample.join(":");
 }
 

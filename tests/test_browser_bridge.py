@@ -280,7 +280,9 @@ class BrowserTests(TestCase):
                     time.sleep(0.02)
                 self.assertEqual(run.playback, sample)
                 bridge.assert_called_once_with(CODE, player_only=True)
-                bridge.return_value.set_quality.assert_called_with(720)
+                bridge.return_value.set_quality.assert_called_with(
+                    720, adaptive=False, maximum=False
+                )
             finally:
                 run.stop.set()
                 run.thread.join(3)

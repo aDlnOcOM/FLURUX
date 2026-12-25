@@ -14,8 +14,8 @@ from route_manager import VERSION
 from route_manager.component_incident import MAX_STEPS, Environment, Incident, _error
 from route_manager.component_status import Stage
 from route_manager.operation_detail import Detail, Finding, classify, transfers
-from route_manager.route_facts import FAMILY, TRANSPORT, RouteFacts
-from route_manager.security import GuardRightsError
+from route_manager.route_facts import FAMILY, TOR_PHASES, TRANSPORT, RouteFacts
+from route_manager.security import GUARD_FAILURES, GuardRightsError
 from route_manager.tor_access import TorAccessError, TorPackageError
 
 if TYPE_CHECKING:
@@ -189,8 +189,12 @@ class Attempt:
             if not self.item:
                 return
         domain, code, raw = _error(error)
-        if isinstance(error, (GuardRightsError, TorAccessError, TorPackageError)):
-            self.mark("guard_rights" if isinstance(error, GuardRightsError) else error.stage)
+        if isinstance(error, GUARD_FAILURES):
+            self.mark("guard_rights" if isinstance(error, GuardRightsError) else "install_check")
+            if not self.item:
+                return
+        elif isinstance(error, (TorAccessError, TorPackageError)):
+            self.mark(error.stage)
             if not self.item:
                 return
         if self.item.action in ("flurux", "zapret") and domain == "win32" and code == 1275:
@@ -311,6 +315,20 @@ def step(stage: Stage, **facts: Any) -> None:
     """Record a stage only when an operation is active on this thread."""
     if attempt := _active.get():
         attempt.update(stage, **facts)
+
+
+def tor_progress(percent: int, tag: str) -> None:
+    """Retain only increasing bootstrap milestones and elapsed time for this attempt."""
+    attempt = _active.get()
+    if not attempt or not attempt.item or not (route := attempt.item.route):
+        return
+    if not route.bootstrap < percent <= 100:
+        return
+    ms = min(
+        0xFFFFFFFF, max(attempt.item.elapsed, (time.monotonic_ns() - attempt.start) // 1_000_000)
+    )
+    point = (percent, tag if tag in TOR_PHASES else "", ms)
+    attempt.update(Stage.BOOTSTRAP, bootstrap=percent, tor_steps=(*route.tor_steps, point))
 
 
 def mark(name: str) -> None:

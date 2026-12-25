@@ -3,6 +3,7 @@
 #include <future>
 #include <wrl/client.h>
 #include "setup_ids.h"
+#include "admin_location.h"
 
 struct SetupChoice {
     fs::path folder;
@@ -187,6 +188,15 @@ static INT_PTR CALLBACK setup_dialog(HWND window, UINT msg, WPARAM wparam, LPARA
                         L"Папка установки", MB_OK | MB_ICONINFORMATION);
                     SetFocus(GetDlgItem(window, IDC_FOLDER));
                     SendDlgItemMessageW(window, IDC_FOLDER, EM_SETSEL, 0, -1);
+                    return TRUE;
+                }
+                if (LOWORD(wparam) == IDOK && !flurux::InstallLock{}.existing_parents_ready(folder) &&
+                    MessageBoxW(window,
+                        L"Не удалось подтвердить защиту родительских папок или корня диска. "
+                        L"В этой папке могут не запуститься Zapret и системный VPN.\n\n"
+                        L"Продолжить установку здесь? Чтобы выбрать другую папку, нажмите «Нет».",
+                        L"Проверка пути FLURUX", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+                    SetFocus(GetDlgItem(window, IDC_FOLDER));
                     return TRUE;
                 }
                 if (LOWORD(wparam) == IDOK && known_flurux_desktop(folder) &&

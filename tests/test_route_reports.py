@@ -19,7 +19,7 @@ from route_manager.component_status import Stage  # noqa: E402
 from route_manager.diagnostics import Result  # noqa: E402
 from route_manager.incident_history import IncidentHistory  # noqa: E402
 from route_manager.route_trace import Attempt  # noqa: E402
-from route_manager.runtime import Session  # noqa: E402
+from route_manager.runtime import Session, TorProgress  # noqa: E402
 
 
 class RouteTests(unittest.TestCase):
@@ -51,6 +51,43 @@ class RouteTests(unittest.TestCase):
         for value in ("65 с", "90 с", "Snowflake", "Прямое подключение"):
             self.assertIn(value, diff)
         self.assertNotIn("Snowflake", current.summary())
+
+    def test_bootstrap_timeline_is_bounded_private_and_backward_compatible(self) -> None:
+        """Keep the observed tag, even when the percentage has another meaning."""
+        session = Session(self.folder, self.folder / "run.pyw", SimpleQueue())
+        progress = TorProgress(0)
+        with (
+            self.assertRaisesRegex(TimeoutError, "TLS"),
+            Attempt(self.log, "tor", "live", transport="direct", timeout=90).watch(),
+        ):
+            for n, tag in ((0, "starting"), (5, "private_tag"), (10, "conn_done")):
+                self.assertTrue(progress.advance(f"Bootstrapped {n}% ({tag}): hidden", n))
+                session.emit("tor", "log", "hidden", tor_step=(n, progress.tag))
+            route_trace.tor_progress(10, "handshake")
+            route_trace.tor_progress(5, "conn")
+            progress.delay(100, "direct")
+        item = self.log.items()[0]
+        assert item.route
+        self.assertEqual(
+            [(n, tag) for n, tag, _ in item.route.tor_steps],
+            [(0, "starting"), (5, ""), (10, "conn_done")],
+        )
+        self.assertIn("TLS", item.advice())
+        self.assertIn("Tor · 5 %", item.summary())
+        self.assertNotIn(b"private_tag", item.encode())
+        self.assertNotIn(b"hidden", item.encode())
+        path = self.folder / f"{item.operation}.json"
+        path.write_bytes(item.encode())
+        self.assertEqual(Incident.read(path), item)
+        legacy = json.loads(item.encode())
+        del legacy["route"]["tor_steps"]
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        self.assertNotIn("TLS", Incident.read(path).advice())
+        for invalid in ([[10, "secret", 0]], [[10, "conn", -1]], [[10, "", 0], [5, "", 1]]):
+            legacy["route"]["tor_steps"] = invalid
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                Incident.read(path)
 
     def test_stop_before_ready_and_after_ready(self) -> None:
         """Treat early cancellation separately from stopping a working process."""

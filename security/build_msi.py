@@ -126,6 +126,7 @@ def build(
             "run.pyw",
             "README.md",
             "releases/v0.8.2.md",
+            "releases/v1.0.0.md",
             "LICENSE",
             "docs/browser-profiles.ru.md",
             "docs/flowseal-2.0.0-issues.ru.md",

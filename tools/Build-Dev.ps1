@@ -9,16 +9,16 @@ $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $common = $output
-$output = Join-Path $repo 'artifacts\release-1.0.0'
+$output = Join-Path $repo 'artifacts\release-1.0.1'
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-1.0.0-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-1.0.1-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     & .\tools\Build-M1.ps1
     $testArgs = @()
     if ($Standalone) {
         $output = Join-Path $output 'full'
-        $setup = Join-Path $output 'FLURUX-1.0.0-Full-STANDALONE-x64.exe'
+        $setup = Join-Path $output 'FLURUX-1.0.1-Full-STANDALONE-x64.exe'
         $testArgs += @('--standalone', (Resolve-Path -LiteralPath $Standalone).Path)
     }
     if ($TestInstaller) { $testArgs += '--test-dialog' }

@@ -12,6 +12,7 @@ from route_manager.flurux_policy import MODE, Policy
 from route_manager.playback import QUALITY
 from route_manager.recovery import MODES as RECOVERY
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions
+from route_manager.tor_video import TorVideo
 from route_manager.youtube_backup import MODES as BACKUP
 
 SWITCH = {"on": "Включено", "off": "Выключено"}
@@ -327,6 +328,10 @@ class Guide:
                 raw = json.loads(getattr(self.saved, field))
                 raw.update(nested[section])
                 updates[field] = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+        if "youtube_quality" in updates:
+            video = TorVideo.read(self.saved.tor_video)
+            if video.maximum:
+                updates["tor_video"] = replace(video, maximum=False).encode()
         updates["setup_history"] = json.dumps(
             {"app": self.version, "answers": history}, ensure_ascii=False, separators=(",", ":")
         )

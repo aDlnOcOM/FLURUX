@@ -371,8 +371,13 @@ class SimplePanel(ttk.Notebook):
             "После подключения нажмите «Открыть Edge». Новый IP действует в этом окне браузера. Для смены IP в текущей стране нажмите «Другой IP здесь».",
             "CardMuted.TLabel",
         )
-        ttk.Button(left, textvariable=self.app.backup_label, command=self.app.backup.open).pack(
-            anchor="w", pady=(6, 0)
+        video = ttk.Frame(left, style="Card.TFrame")
+        video.pack(anchor="w", pady=(6, 0))
+        ttk.Button(video, textvariable=self.app.backup_label, command=self.app.backup.open).pack(
+            side="left"
+        )
+        ttk.Button(video, text="Производительность Tor…", command=self.app.performance).pack(
+            side="left", padx=(4, 0)
         )
         right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
         self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))

@@ -8,6 +8,8 @@ from ctypes import wintypes as wt
 from pathlib import Path
 from time import monotonic, sleep
 
+from route_manager.operation_detail import REASONS
+
 _SESSION = os.environ.pop("FLURUX_CONSENT_SESSION", "")
 _KERNEL = ct.WinDLL("kernel32", use_last_error=True)
 _KERNEL.CreateFileW.argtypes = (
@@ -40,6 +42,41 @@ _KERNEL.ReadFile.argtypes = _KERNEL.WriteFile.argtypes = (
 )
 
 
+# The high DWORD is set only by consent::install_failure. A 1.0.0
+# launcher returned 1610 for every failure of the installation check.
+_INSTALL_FAILURES = {
+    (1, 1610): "install_registration",
+    (2, 5): "install_ancestor",
+    (3, 5): "install_directory",
+    (4, 1338): "install_component",
+    (0, 1610): "install_unknown",
+}
+
+
+class InstallCheckError(OSError):
+    """Report an installation refusal before the privileged helper started."""
+
+    def __init__(self, reason: str, code: int) -> None:
+        super().__init__(f"Проверка установки · Windows {code}. {REASONS[reason]}")
+        self.winerror = code
+        self.incident_reason = reason
+
+
+def _decode_reply(reply: bytes) -> int:
+    """Accept only an unambiguous success or an identified launch failure."""
+    encoded, handle = struct.unpack("<QQ", reply)
+    tag, code = divmod(encoded, 1 << 32)
+    if encoded:
+        if handle:
+            raise ct.WinError(13)
+        if reason := _INSTALL_FAILURES.get((tag, code)):
+            raise InstallCheckError(reason, code)
+        raise ct.WinError(13 if tag else code)
+    if not handle:
+        raise ct.WinError(6)
+    return int(handle)
+
+
 def _exchange(pipe: int, request: bytes) -> int:
     transferred = wt.DWORD()
     if not _KERNEL.WriteFile(pipe, request, len(request), ct.byref(transferred), None):
@@ -61,13 +98,8 @@ def _exchange(pipe: int, request: bytes) -> int:
         raise ct.WinError(ct.get_last_error())
     if transferred.value != len(reply) or available.value != len(reply):
         raise ct.WinError(13)
-    code, handle = struct.unpack("<QQ", reply.raw)
     _KERNEL.WriteFile(pipe, b"1", 1, ct.byref(transferred), None)
-    if code:
-        raise ct.WinError(code)
-    if not handle:
-        raise ct.WinError(6)
-    return int(handle)
+    return _decode_reply(reply.raw)
 
 
 def request_helper(exe: Path, args: list[str]) -> int | None:

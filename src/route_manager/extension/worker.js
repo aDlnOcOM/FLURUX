@@ -19,7 +19,7 @@ const labels = {
 
 async function exchange(key, state, lease = "-", measurement = "-") {
     const nonce = random(16);
-    const body = ["v2", Math.floor(Date.now()/1000), nonce, firefox ? "firefox" : "chromium",
+    const body = ["v3", Math.floor(Date.now()/1000), nonce, firefox ? "firefox" : "chromium",
         state, lease, measurement].join("|");
     const tag = hex(await crypto.subtle.sign("HMAC", key, utf8.encode(body)));
     const response = await fetch(endpoint, {
@@ -29,13 +29,13 @@ async function exchange(key, state, lease = "-", measurement = "-") {
     });
     if (!response.ok || Number(response.headers.get("Content-Length")) > 256) throw Error("offline");
     const result = await response.text();
-    const match = /^(ok\|([0-9a-f]{32})\|([0-9a-f]{32})\|([0-9]{1,5})\|(0|144|240|360|480|720|1080|1440|2160|4320)\|(\d{1,10})\|([012]))\.([0-9a-f]{64})$/.exec(result);
+    const match = /^(ok\|([0-9a-f]{32})\|([0-9a-f]{32})\|([0-9]{1,5})\|(0|144|240|360|480|720|1080|1440|2160|4320)\|(\d{1,10})\|([012])\|([0-3]))\.([0-9a-f]{64})$/.exec(result);
     if (!match || match[2] !== nonce || !await crypto.subtle.verify(
-        "HMAC", key, unhex(match[8]), utf8.encode(match[1]))) throw Error("invalid");
+        "HMAC", key, unhex(match[9]), utf8.encode(match[1]))) throw Error("invalid");
     const port = Number(match[4]);
     if (port > 65535 || port === 47863) throw Error("port");
     return {lease: match[3], port, target: Number(match[5]), revision: Number(match[6]),
-        revoke: match[7] === "1", watch: match[7] === "2"};
+        revoke: match[7] === "1", watch: match[7] === "2", options: Number(match[8])};
 }
 
 let lease = "-", timer, busy, lastLabel = "", paired = false, preference = null;
@@ -86,14 +86,14 @@ async function tick() {
     if (route.watch) {
         if (installed || route.port || (monitoring && route.lease !== lease)) return stop("failed");
         lease = route.lease;
-        preference = {target: route.target, revision: route.revision};
+        preference = {target: route.target, revision: route.revision, options: route.options};
         return show("watch");
     }
     if (monitoring) return stop("idle");
     if (["closed", "conflict", "unsupported", "failed"].includes(state)) return stop(state);
     if (!route.port) return stop(installed ? "conflict" : "ready");
     if (installed && lease !== route.lease) return stop("failed");
-    preference = {target: route.target, revision: route.revision};
+    preference = {target: route.target, revision: route.revision, options: route.options};
     if (installed) {
         if (route.port !== installed) return stop("failed");
         return show("active");

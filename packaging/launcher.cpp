@@ -28,8 +28,8 @@ static flurux::consent::Reply approved_helper(const flurux::consent::Session& se
 
     flurux::InstallLock install, security;
     if (flurux::helper_rights()) return {ERROR_ELEVATION_REQUIRED};
-    if (flurux::admin_tree(root / L"FLURUX.exe", install) != flurux::InstallStatus::ok)
-        return {ERROR_BAD_CONFIGURATION};
+    const auto status = flurux::admin_tree(root / L"FLURUX.exe", install);
+    if (status != flurux::InstallStatus::ok) return flurux::consent::install_failure(status);
     auto exe = root / L"FLURUX-Components.exe";
     if (!request.components) {
         PWSTR known = nullptr;
@@ -156,25 +156,12 @@ static int launch(Request requestType, const std::wstring& tab) {
     const bool privileged = vpn || (elevated && !ordinary);
     if (privileged) {
         trace.note(Step::Trust);
-        auto status = flurux::InstallStatus::unsafe_component;
-        try {
-            status = flurux::admin_tree(package ? root / L"FLURUX.exe" : std::filesystem::path(module), install);
-            if (package && status==flurux::InstallStatus::ok && !flurux::trustworthy(module,false))
-                status = flurux::InstallStatus::unsafe_component;
-        } catch (const std::exception&) {
-            // An unreadable or incomplete runtime must never run elevated.
+        auto status = flurux::admin_tree(package ? root / L"FLURUX.exe" : std::filesystem::path(module), install);
+        if (package && status==flurux::InstallStatus::ok && !flurux::trustworthy(module,false))
             status = flurux::InstallStatus::unsafe_component;
-        }
         if (status != flurux::InstallStatus::ok) {
-            DWORD code = ERROR_ACCESS_DENIED;
-            const wchar_t* reason = L"Проверьте права папки установки и её родительских папок. Установите FLURUX в защищённую папку Program Files.";
-            if (status == flurux::InstallStatus::unregistered) {
-                code = ERROR_BAD_CONFIGURATION;
-                reason = L"Windows Installer не подтвердил путь к FLURUX. Запустите установленную копию через «Пуск» или выберите «Восстановить» в установщике.";
-            } else if (status == flurux::InstallStatus::unsafe_component) {
-                code = ERROR_INVALID_SECURITY_DESCR;
-                reason = L"Не удалось подтвердить защиту файлов FLURUX. Закройте приложение и нажмите «Восстановить» в установщике.";
-            }
+            const DWORD code = flurux::install_code(status);
+            const wchar_t* reason = flurux::install_message(status);
             // The maintenance caller already reports errors in the Zapret panel.
             trace.note(Step::Trust,Kind::Windows,code);
             if (!package || interactive) MessageBoxW(nullptr, reason, package ? L"FLURUX · Компоненты" : L"FLURUX · Системный VPN", MB_ICONERROR);

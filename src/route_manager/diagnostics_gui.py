@@ -16,10 +16,11 @@ from route_manager import flurux_policy
 from route_manager.accessibility import named
 from route_manager.benchmark import Benchmark
 from route_manager.config import TRANSPORTS, Settings
-from route_manager.diagnostic_routes import Case, catalogue, run_case
+from route_manager.diagnostic_routes import Case, TorBootstrapTimeout, catalogue, run_case
 from route_manager.diagnostics import DEFAULT_UDP, DEFAULT_VIDEO, Result, Targets
 from route_manager.route_trace import Attempt, profile_action
 from route_manager.runtime import Update
+from route_manager.security import GUARD_FAILURES
 from route_manager.task_checks import comparison_summary
 from route_manager.task_policy import TASK_MODE
 from route_manager.theme import PANEL, NeonFrame
@@ -41,6 +42,27 @@ SCOPES = {
     "profile": "Профиль из «Каскадов»",
     "all": "Глобальный тест FLURUX",
 }
+
+
+def suggested_tor(results: dict[str, Result], cases: dict[str, Settings]) -> str | None:
+    """Find a measured alternative in this comparison after a direct Tor timeout."""
+    if not any(
+        cfg.transport == "direct" and key in results and results[key].status == "Тайм-аут Tor"
+        for key, cfg in cases.items()
+    ):
+        return None
+    return next(
+        (
+            key
+            for key, cfg in cases.items()
+            if cfg.transport != "direct"
+            and (row := results.get(key))
+            and row.via == "Tor SOCKS5"
+            and row.http is not None
+            and 200 <= row.http < 300
+        ),
+        None,
+    )
 
 
 class DiagnosticsPanel(ttk.Frame):
@@ -329,6 +351,7 @@ class DiagnosticsPanel(ttk.Frame):
                 bench = Benchmark(stack) if scope in ("all", "zapret", "flow") else None
                 adaptive = Benchmark(stack)
                 adaptive.metrics = lambda reading: self.app.events.put(Update.performance(reading))
+                guard_block = ""
                 for i, case in enumerate(cases):
                     if self.cancel.is_set():
                         break
@@ -344,7 +367,7 @@ class DiagnosticsPanel(ttk.Frame):
                             )
                         tor = cfg and cfg.mode in ("tor", "both", "cascade")
                         attempt = Attempt(
-                            self.app.incidents,
+                            None if guard_block and case.needs_guard else self.app.incidents,
                             action,
                             "active" if case.active else "temporary",
                             family=cfg.ip_family
@@ -367,6 +390,7 @@ class DiagnosticsPanel(ttk.Frame):
                                 if case.base and case.base.flow_profile == flurux_policy.MODE
                                 else bench,
                                 lambda partial: self.queue.put((i, partial, "")),
+                                guard_block=guard_block,
                             )
                             if self.cancel.is_set():
                                 attempt.outcome = "cancelled"
@@ -374,6 +398,13 @@ class DiagnosticsPanel(ttk.Frame):
                                 attempt.measured(rows)
                     except InterruptedError:
                         break
+                    except TorBootstrapTimeout as exc:
+                        rows = [Result(case.name, status="Тайм-аут Tor", detail=str(exc))]
+                    except GUARD_FAILURES as exc:
+                        # The lockout belongs to this comparison only. Never infer it
+                        # from an arbitrary driver or network error with the same code.
+                        guard_block = f"Помощник недоступен. См. проверку № {i + 1} · {case.name}."
+                        rows = [Result(case.name, status="Помощник недоступен", detail=str(exc))]
                     except Exception as exc:
                         if getattr(exc, "winerror", None) == 1223:
                             self.cancel.set()
@@ -457,13 +488,30 @@ class DiagnosticsPanel(ttk.Frame):
             or r.status == "Узел доступен"
             for r in rows
         )
-        self.summary.set(
-            f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)} · в карточках указано, сколько маршрутов подошло из оценённых"
-        )
-        if self.task_report and self.report_scope != "all" and not self.cancel.is_set():
-            self.summary.set(comparison_summary(rows, self.task_report))
+        summary = f"{'Остановлено' if self.cancel.is_set() else 'Завершено'} · с измерениями {count} из {len(rows)}"
+        blocked = sum(r.status == "Пропущено" for r in rows)
+        if any(r.status == "Помощник недоступен" for r in rows):
+            summary += f" · помощник недоступен · пропущено зависимых проверок {blocked}"
+        else:
+            summary += " · в карточках указано, сколько маршрутов подошло из оценённых"
+        suggestion = None if self.cancel.is_set() else suggested_tor(self.results, self.tor_cases)
+        if suggestion is not None:
+            transport = TRANSPORTS[self.tor_cases[suggestion].transport]
+            summary += (
+                f" · сайт ответил через {transport}. Выберите эту строку для разового запуска Tor."
+            )
+        if (
+            self.task_report
+            and self.report_scope != "all"
+            and not self.cancel.is_set()
+            and not any(r.status == "Помощник недоступен" for r in rows)
+        ):
+            summary = comparison_summary(rows, self.task_report)
+        self.summary.set(summary)
         if rows and not self.table.selection():
-            self.table.selection_set(next(iter(self.results)))
+            key = suggestion or next(iter(self.results))
+            self.table.selection_set(key)
+            self.table.see(key)
         self.selection()
 
     def selection(self, event: object = None) -> None:

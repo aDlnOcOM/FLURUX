@@ -27,8 +27,8 @@ ISSUES = {
     "timeout": "Нет ответа от расширения. Откройте связанный профиль браузера или выберите отдельное окно Edge.",
 }
 REPORT = re.compile(
-    r"(v[12])\|([0-9]{10})\|([a-f0-9]{32})\|(chromium|firefox)\|"
-    r"(ready|system|active|watch|conflict|unsupported|failed|closed|released)\|(-|[0-9a-f]{32})\|([0-9a-z,:-]{1,155})"
+    r"(v[123])\|([0-9]{10})\|([a-f0-9]{32})\|(chromium|firefox)\|"
+    r"(ready|system|active|watch|conflict|unsupported|failed|closed|released)\|(-|[0-9a-f]{32})\|([0-9a-z,:-]{1,180})"
 )
 
 
@@ -100,18 +100,21 @@ class BrowserLink:
         self._system = False
         self._version = ""
         self._quality = 0
+        self._options = 0
         self._revision = 0
         self._revoking = False
         self._released = threading.Event()
         self._status = BrowserStatus("", "waiting", 0, monotonic())
 
-    def set_quality(self, target: int) -> None:
+    def set_quality(self, target: int, *, adaptive: bool = False, maximum: bool = False) -> None:
         """Publish an explicit user preference without touching either connection."""
         if target not in (0, *LEVELS):
             raise ValueError("Выберите качество из списка.")
         with self._lock:
-            if target != self._quality:
+            options = int(adaptive) + 2 * int(maximum)
+            if (target, options) != (self._quality, self._options):
                 self._quality = target
+                self._options = options
                 self._revision += 1
                 self._status = replace(self._status, height=0, playback=Playback())
 
@@ -122,7 +125,7 @@ class BrowserLink:
             self._port = 0
             if not self._port_sent:
                 return True
-            supports_ack = self._version == "v2"
+            supports_ack = self._version in ("v2", "v3")
         return supports_ack and self._released.wait(4)
 
     def status(self) -> BrowserStatus:
@@ -192,7 +195,7 @@ class BrowserLink:
             if self._version and (self._version != version or self._status.platform != platform):
                 return None
             if state == "watch" and (
-                not self._player_only or version != "v2" or lease != self._lease
+                not self._player_only or version == "v1" or lease != self._lease
             ):
                 return None
             if state in ("active", "closed", "released") and (
@@ -216,7 +219,7 @@ class BrowserLink:
             elif self._status.state in ISSUES or self._status.state == "closed":
                 state = self._status.state
             elif self._player_only:
-                if version != "v2":
+                if version == "v1":
                     state = "outdated"
                 elif state in ("system", "conflict"):
                     state = "ready"
@@ -225,21 +228,21 @@ class BrowserLink:
                 state = "ready"
             if self._system and not self._revoking and not windows_direct():
                 state = "conflict"
-                if self._port_sent and version == "v2":
+                if self._port_sent and version != "v1":
                     self._revoking = True
             if state in ISSUES or state == "closed":
                 self._port = 0
             if state not in ("active", "watch") or (
-                version == "v2" and revision != str(self._revision)
+                version != "v1" and revision != str(self._revision)
             ):
                 playback = Playback()
             self._status = BrowserStatus(platform, state, playback.height, monotonic(), playback)
             response = f"ok|{nonce}|{self._lease}|{self._port}".encode()
-            # Both versions receive the port. Only v2 can acknowledge an explicit revoke.
+            # Only v2 and later can acknowledge an explicit revoke.
             # Track delivery even if shutdown races the first active status.
             if self._port:
                 self._port_sent = True
-            if version == "v2":
+            if version != "v1":
                 command = (
                     1
                     if self._revoking
@@ -248,6 +251,8 @@ class BrowserLink:
                     else 0
                 )
                 response += f"|{self._quality}|{self._revision}|{command}".encode()
+                if version == "v3":
+                    response += f"|{self._options}".encode()
             return response + b"." + hmac.digest(self._key, response, "sha256").hex().encode()
 
 

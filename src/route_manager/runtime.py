@@ -28,8 +28,10 @@ from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise
 from route_manager.private_files import private_directory, private_session
 from route_manager.recovery import RecoveryControl
-from route_manager.security import guard_session
+from route_manager.route_facts import TOR_PHASES, TOR_TLS_WAIT
+from route_manager.security import GUARD_FAILURES, guard_session
 from route_manager.tor_access import tor_file_access
+from route_manager.tor_channels import ChannelMonitor
 from route_manager.tor_exits import TorExits, control_args
 from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import (
@@ -41,29 +43,6 @@ from route_manager.windows import (
 from route_manager.zapret_lists import shared_lists
 
 BOOTSTRAP = re.compile(r"\bBootstrapped (\d{1,3})%(?:\s+\(([a-z0-9_]+)\))?")
-TOR_PHASES = {
-    "starting": "Запуск",
-    "conn_pt": "Связь с транспортом",
-    "conn_done_pt": "Транспорт готов",
-    "conn_proxy": "Связь с прокси",
-    "conn_done_proxy": "Прокси доступен",
-    "conn": "Связь с узлом",
-    "conn_done": "Узел доступен",
-    "handshake": "Согласование с узлом",
-    "handshake_done": "Связь установлена",
-    "onehop_create": "Связь с каталогом",
-    "requesting_status": "Запрос списка узлов",
-    "loading_status": "Загрузка списка узлов",
-    "loading_keys": "Загрузка ключей",
-    "requesting_descriptors": "Запрос данных узлов",
-    "loading_descriptors": "Загрузка данных узлов",
-    "enough_dirinfo": "Каталог готов",
-    "ap_conn": "Связь с новым узлом",
-    "ap_conn_done": "Новый узел доступен",
-    "ap_handshake": "Согласование связи",
-    "circuit_create": "Создание цепочки",
-    "done": "Цепочка готова",
-}
 
 
 @dataclass
@@ -74,6 +53,7 @@ class TorProgress:
     percent: int = -1
     phase: str = "Запуск"
     reported: int = 0
+    tag: str = ""
 
     def advance(self, line: str, now: float) -> bool:
         """Return True only when a valid new milestone is reached."""
@@ -81,7 +61,8 @@ class TorProgress:
         if not match or not self.percent < int(match[1]) <= 100:
             return False
         self.percent = int(match[1])
-        self.phase = TOR_PHASES.get(match[2], "Подключение")
+        self.tag = match[2] if match[2] in TOR_PHASES else ""
+        self.phase = TOR_PHASES.get(self.tag, "Подключение")
         self.changed, self.reported = now, 0
         return True
 
@@ -95,9 +76,11 @@ class TorProgress:
         if self.percent == 100 or age < 30:
             return ""
         if age >= 90:
+            hint = TOR_TLS_WAIT.get(self.tag, "")
             raise TimeoutError(
                 f"Tor · {TRANSPORTS[transport]} · {self.label()}. Нет изменений 90 с. "
-                "Проверьте сеть и выбранный транспорт в настройках Tor."
+                + (hint + " " if hint else "")
+                + "Проверьте сеть и выбранный транспорт в настройках Tor."
             )
         if age // 5 == self.reported:
             return ""
@@ -120,6 +103,7 @@ class Update:
     operation: str = ""
     review: SelectionReport | None = None
     scope: ReviewScope | None = None
+    tor_step: tuple[int, str] | None = None
 
     @classmethod
     def performance(cls, reading: EngineReading) -> "Update":
@@ -164,10 +148,13 @@ class Session:
         self.recovery = RecoveryControl()
         self.video_feedback: VideoFeedback | None = None
         self.zapret_finished = threading.Event()
+        self.helper_error: OSError | ValueError | None = None
         self.cascade = False
         self.cover = CoverTraffic(Noise(), lambda msg: self.emit("app", "log", msg))
         self.cover_engine = ""
         self.exits: TorExits | None = None
+        self.channels: ChannelMonitor | None = None
+        self.monitor_tor = False
         self.history: IncidentHistory | None = None
         self.simple = False
         self.traces: dict[str, route_trace.Attempt] = {}
@@ -202,7 +189,15 @@ class Session:
                 target=self._run, args=("tor", lambda: self._tor(tor, cascade)), daemon=True
             ).start()
 
-    def emit(self, engine: str, kind: str, message: str, *, ready: bool = False) -> None:
+    def emit(
+        self,
+        engine: str,
+        kind: str,
+        message: str,
+        *,
+        ready: bool = False,
+        tor_step: tuple[int, str] | None = None,
+    ) -> None:
         """Queue an update for the window."""
         if ready and kind == "status":
             route_trace.step(Stage.READY, ready=True)
@@ -214,7 +209,11 @@ class Session:
             if attempt and attempt.item and attempt.item.result == "failed"
             else ""
         )
-        self.events.put(Update(engine, kind, message, ready, operation=operation))
+        if tor_step is not None:
+            route_trace.tor_progress(*tor_step)
+        self.events.put(
+            Update(engine, kind, message, ready, operation=operation, tor_step=tor_step)
+        )
 
     def _run(self, engine: str, action: Callable[[], None]) -> None:
         try:
@@ -225,6 +224,9 @@ class Session:
                 action()
             self.emit(engine, "status", "Остановлен")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if engine == "zapret" and isinstance(exc, GUARD_FAILURES):
+                # Temporary tests need the typed cause across the worker boundary.
+                self.helper_error = exc
             message = str(exc)
             status = "Ошибка запуска или работы"
             if self.stop.is_set():
@@ -378,6 +380,8 @@ class Session:
             exits = self.exits
             if exits:
                 args.extend(control_args(folder))
+            elif self.monitor_tor:
+                args.extend(control_args(folder)[2:])
 
             def cancelled() -> bool:
                 return self.stop.is_set() or (cascade and self.zapret_finished.is_set())
@@ -389,7 +393,14 @@ class Session:
                 if exits:
                     report("Подбор выходного IP…")
                     try:
-                        message = exits.select(folder, config.port, region, cancelled, report)
+                        message = exits.select(
+                            folder,
+                            config.port,
+                            region,
+                            cancelled,
+                            report,
+                            video_stop=self.stop if config.video.profile == "video" else None,
+                        )
                     except (OSError, ValueError) as err:
                         self.emit("tor", "exit", str(err))
                         raise
@@ -412,10 +423,18 @@ class Session:
                             choose(requested)
                     code = process.poll()
                     for line in tail.read(final=code is not None):
-                        self.emit("tor", "log", URL_LOG.sub("[URL скрыт]", line))
-                        if code is None and progress.advance(line, monotonic()):
-                            route_trace.step(Stage.BOOTSTRAP, bootstrap=progress.percent)
+                        advanced = code is None and progress.advance(line, monotonic())
+                        self.emit(
+                            "tor",
+                            "log",
+                            URL_LOG.sub("[URL скрыт]", line),
+                            tor_step=(progress.percent, progress.tag) if advanced else None,
+                        )
+                        if advanced:
                             if progress.percent == 100:
+                                if exits or self.monitor_tor:
+                                    self.channels = ChannelMonitor(folder)
+                                    active.callback(self.channels.close)
                                 if exits and not exits.current:
                                     choose(exits.region)
                                 if self.cover_engine == "tor":

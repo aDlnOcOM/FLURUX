@@ -142,11 +142,13 @@ class BackupPanel(ttk.Frame):
         target.pack(fill="x", pady=(5, 3))
         ttk.Label(target, text="Цель качества", style="Card.TLabel").pack(side="left")
         self.quality_box = named(
-            ttk.Combobox(target, values=tuple(QUALITY.values()), state="readonly", width=23),
+            ttk.Combobox(
+                target, values=(*QUALITY.values(), "Максимальное"), state="readonly", width=23
+            ),
             "Цель качества YouTube",
         )
         self.quality_box.pack(side="left", padx=10)
-        self.quality_box.set(QUALITY[self.quality])
+        self.quality_box.set("Максимальное" if app.video.maximum else QUALITY[self.quality])
         self.quality_box.bind("<<ComboboxSelected>>", self._quality_changed)
         self.observe_button = ttk.Button(target, text="Замер без резерва", command=self._observe)
         self.live_hint = ttk.Label(
@@ -230,24 +232,52 @@ class BackupPanel(ttk.Frame):
         index = self.quality_box.current()
         if index < 0 or self.app.closing:
             return
-        selected = tuple(QUALITY)[index]
-        if selected == self.quality:
+        maximum = index == len(QUALITY)
+        selected = "0" if maximum else tuple(QUALITY)[index]
+        if selected == self.quality and maximum == self.app.video.maximum:
             return
+        options = replace(self.app.video, maximum=maximum)
         try:
             saved = load_settings(self.app.settings_path)
-            save_settings(self.app.settings_path, replace(saved, youtube_quality=selected))
+            save_settings(
+                self.app.settings_path,
+                replace(saved, youtube_quality=selected, tor_video=options.encode()),
+            )
         except (OSError, ValueError):
-            self.quality_box.set(QUALITY[self.quality])
+            self.quality_box.set(
+                "Максимальное" if self.app.video.maximum else QUALITY[self.quality]
+            )
             self.status.set("Не удалось сохранить цель качества. Остался прежний выбор.")
             return
+        self.app.video = options
+        self.set_target(selected)
+        self.status.set("Цель сохранена. Фактическое качество зависит от ролика и подключения.")
+
+    def set_target(self, selected: str) -> None:
+        """Synchronize the two quality pickers and update the live extension session."""
         self.quality = selected
+        self.quality_box.set("Максимальное" if self.app.video.maximum else QUALITY[selected])
         self.feedback.configure(int(selected), self.use_video.get())
         if self.run:
+            self.run.video = self.app.video
             self.run.quality = int(selected)
             self.run.video_note = ""
         self.measurement = Playback()
         self._render_player()
-        self.status.set("Цель сохранена. Фактическое качество зависит от ролика и подключения.")
+
+    def watching(self) -> bool:
+        """Protect an observed player or a borrowed Tor browser window."""
+        run = self.run
+        if not run or run.stop.is_set():
+            return False
+        if run.windows and run.borrowed and run.borrowed.owner is self.app.session:
+            return True
+        player = run.last_player
+        return bool(
+            player
+            and monotonic() - player.seen <= 6
+            and player.playback.state in ("playing", "waiting", "seeking")
+        )
 
     def _toggle_feedback(self) -> None:
         enabled = self.use_video.get()
@@ -324,7 +354,9 @@ class BackupPanel(ttk.Frame):
             or self.prompt
         ):
             return None
-        cfg = Settings(youtube_pair=self.pair, youtube_quality=self.quality)
+        cfg = Settings(
+            youtube_pair=self.pair, youtube_quality=self.quality, tor_video=self.app.video.encode()
+        )
         self.run = BackupRun(self.app.data, cfg, player_only=True, feedback=self.feedback)
         self.run.thread.start()
         self._controls()
@@ -621,6 +653,7 @@ class BackupPanel(ttk.Frame):
                 youtube_opening=self.opening,
                 youtube_pair=self.pair,
                 youtube_quality=self.quality,
+                tor_video=app.video.encode(),
             )
             self.run = BackupRun(
                 app.data, settings, borrowed=self._borrow(profile), recheck=token, expected=profile
