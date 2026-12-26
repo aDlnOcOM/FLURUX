@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes as wt
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -48,6 +49,10 @@ _API.GetProcessId.argtypes = (wt.HANDLE,)
 _API.GetProcessId.restype = wt.DWORD
 _API.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD))
 _IP = ct.WinDLL("iphlpapi")
+_IP.ConvertInterfaceAliasToLuid.argtypes = (wt.LPCWSTR, ct.POINTER(ct.c_uint64))
+_IP.ConvertInterfaceAliasToLuid.restype = wt.ULONG
+_IP.ConvertInterfaceLuidToIndex.argtypes = (ct.POINTER(ct.c_uint64), ct.POINTER(wt.DWORD))
+_IP.ConvertInterfaceLuidToIndex.restype = wt.ULONG
 _IP.GetExtendedTcpTable.argtypes = (
     ct.c_void_p,
     ct.POINTER(wt.DWORD),
@@ -177,6 +182,10 @@ class RouteChange(OSError):
             self.winerror = code
 
 
+class AdapterError(OSError):
+    """The adapter helper has stopped and its original exit code was recorded."""
+
+
 class ReleaseError(OSError):
     """Windows did not confirm an explicit release of the TOR lock."""
 
@@ -185,25 +194,89 @@ def _adapter_error(code: int) -> OSError:
     message = _ERRORS.get(code, f"Системный Tor завершён. Код Windows {code}.")
     if code != 1223:
         message += " После сбоя откройте «Маршрутизация TOR» → «Снять блокировку TOR»."
-    error = OSError(message)
+    error = AdapterError(message)
     error.winerror = code
+    if code != 1223:
+        route_trace.tun_event("tun_stopped")
     route_trace.failure(error, "user_stop" if code == 1223 else "tun_stopped")
     return error
 
 
-def verify_interfaces() -> None:
-    """Verify that Windows selects this TUN for both address families."""
+@dataclass(frozen=True, slots=True)
+class InterfaceChoice:
+    """Keep one interface lookup in memory without storing its name or gateway."""
+
+    index: int
+    error: int = 0
+
+    def label(self, adapter: int) -> str:
+        """Explain what Windows selected for one control address."""
+        if self.error:
+            return f"Ошибка Windows · {self.error}"
+        if not self.index:
+            return "Интерфейс не определён"
+        if not adapter:
+            return "Интерфейс выбран · сравнение недоступно"
+        return "Через адаптер TOR" if self.index == adapter else "Другой интерфейс"
+
+
+type AdapterIdentity = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class InterfaceSnapshot:
+    """Describe a point-in-time Windows routing decision for both address families."""
+
+    adapter: InterfaceChoice
+    ipv4: InterfaceChoice
+    ipv6: InterfaceChoice
+    luid: int
+
+    @property
+    def identity(self) -> AdapterIdentity:
+        """Bind a proof to this adapter instance without persisting its identifiers."""
+        return self.luid, self.adapter.index
+
+    def issue(self) -> RouteChange | None:
+        """Classify disagreement without treating two missing interfaces as a match."""
+        index = self.adapter.index
+        if not index:
+            return RouteChange("tun_missing", self.adapter.error)
+        v4, v6 = self.ipv4.index == index, self.ipv6.index == index
+        if v4 and v6:
+            return None
+        reason = "tun_ipv6" if v4 else "tun_ipv4" if v6 else "tun_both"
+        return RouteChange(reason, self.ipv4.error or self.ipv6.error)
+
+
+def _choice(address: str) -> InterfaceChoice:
+    try:
+        return InterfaceChoice(route_interface(address, strict=True))
+    except OSError as exc:
+        return InterfaceChoice(0, (getattr(exc, "winerror", 0) or 0) & 0xFFFFFFFF)
+
+
+def interface_snapshot() -> InterfaceSnapshot:
+    """Query Windows locally without sending traffic or resolving any domain."""
     luid = ct.c_uint64()
     index = wt.DWORD()
     code = _IP.ConvertInterfaceAliasToLuid("FLURUX-Tor", ct.byref(luid))
     if not code:
         code = _IP.ConvertInterfaceLuidToIndex(ct.byref(luid), ct.byref(index))
-    if code or not index.value:
-        raise RouteChange("tun_missing", code & 0xFFFFFFFF)
-    ipv4 = route_interface("1.1.1.1") == index.value
-    ipv6 = route_interface("2606:4700:4700::1111") == index.value
-    if not (ipv4 and ipv6):
-        raise RouteChange("tun_ipv6" if ipv4 else "tun_ipv4" if ipv6 else "tun_both")
+    return InterfaceSnapshot(
+        InterfaceChoice(0 if code else index.value, code & 0xFFFFFFFF),
+        _choice("1.1.1.1"),
+        _choice("2606:4700:4700::1111"),
+        luid.value,
+    )
+
+
+def verify_interfaces() -> AdapterIdentity:
+    """Verify that Windows selects this TUN for both control addresses."""
+    snapshot = interface_snapshot()
+    if issue := snapshot.issue():
+        raise issue
+    return snapshot.identity
 
 
 def check_adapter(handle: int) -> None:

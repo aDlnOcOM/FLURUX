@@ -2,6 +2,22 @@
 
 from dataclasses import dataclass
 
+MAX_TUN_EVENTS = 16
+TUN_EVENTS = {
+    "tun_ipv4": "Не подтверждён маршрут IPv4",
+    "tun_ipv6": "Не подтверждён маршрут IPv6",
+    "tun_both": "Не подтверждены маршруты IPv4 и IPv6",
+    "tun_replaced": "Windows сменила адаптер TOR",
+    "tun_missing": "Адаптер TOR недоступен",
+    "tun_stopped": "Помощник TOR завершился",
+    "retry_1": "Повторная проверка 1 из 2",
+    "retry_2": "Повторная проверка 2 из 2",
+    "probe": "Проверка выхода через Tor Project",
+    "discard": "Маршрут изменился во время проверки. Ответ не принят",
+    "confirmed": "Оба маршрута и контрольный выход подтверждены",
+    "recovered": "Оба маршрута и контрольный выход восстановлены",
+}
+
 TOR_PHASES = {
     "starting": "Запуск",
     "conn_pt": "Связь с транспортом",
@@ -103,6 +119,7 @@ class RouteFacts:
     failure: int = 0
     timeout: int = 0
     tor_steps: tuple[tuple[int, str, int], ...] = ()
+    tun_events: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -149,6 +166,21 @@ class RouteFacts:
         if self.tor_steps and last != self.bootstrap:
             raise ValueError("Последний этап Tor не совпал с прогрессом.")
 
+        if not isinstance(self.tun_events, tuple) or len(self.tun_events) > MAX_TUN_EVENTS:
+            raise ValueError("Недопустимый список событий TOR.")
+        previous_ms = 0
+        for event in self.tun_events:
+            if (
+                not isinstance(event, tuple)
+                or len(event) != 2
+                or type(event[0]) is not str
+                or event[0] not in TUN_EVENTS
+                or type(event[1]) is not int
+                or not previous_ms <= event[1] <= 0xFFFFFFFF
+            ):
+                raise ValueError("Недопустимое событие маршрутизации TOR.")
+            previous_ms = event[1]
+
     def fields(self) -> dict[str, str]:
         """Present observed results separately from the process state."""
         values = {"Сценарий": PURPOSES[self.purpose]}
@@ -166,6 +198,11 @@ class RouteFacts:
             _, tag, ms = self.tor_steps[-1]
             values["Последнее изменение Tor"] = f"+{ms} мс · {TOR_PHASES.get(tag, 'Подключение')}"
         values["Готовность"] = "подтверждена" if self.ready else "нет отметки"
+        if self.tun_events:
+            event, ms = self.tun_events[-1]
+            values["Маршрут Windows"] = f"+{ms} мс · {TUN_EVENTS[event]}"
+            if not self.ready:
+                values["Готовность"] = "не подтверждена"
         values.update(
             {"WEB": OUTCOMES[self.web], "VIDEO": OUTCOMES[self.video], "GAME": OUTCOMES[self.game]}
         )

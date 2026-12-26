@@ -14,7 +14,14 @@ from route_manager import VERSION
 from route_manager.component_incident import MAX_STEPS, Environment, Incident, _error
 from route_manager.component_status import Stage
 from route_manager.operation_detail import Detail, Finding, classify, transfers
-from route_manager.route_facts import FAMILY, TOR_PHASES, TRANSPORT, RouteFacts
+from route_manager.route_facts import (
+    FAMILY,
+    MAX_TUN_EVENTS,
+    TOR_PHASES,
+    TRANSPORT,
+    TUN_EVENTS,
+    RouteFacts,
+)
 from route_manager.security import GUARD_FAILURES, GuardRightsError
 from route_manager.tor_access import TorAccessError, TorPackageError
 
@@ -329,6 +336,26 @@ def tor_progress(percent: int, tag: str) -> None:
     )
     point = (percent, tag if tag in TOR_PHASES else "", ms)
     attempt.update(Stage.BOOTSTRAP, bootstrap=percent, tor_steps=(*route.tor_steps, point))
+
+
+def tun_event(key: str) -> None:
+    """Keep a bounded sequence of non-identifying TUN observations."""
+    attempt = _active.get()
+    if (
+        key not in TUN_EVENTS
+        or not attempt
+        or not attempt.item
+        or not (route := attempt.item.route)
+    ):
+        return
+    ms = min(
+        0xFFFFFFFF, max(attempt.item.elapsed, (time.monotonic_ns() - attempt.start) // 1_000_000)
+    )
+    events = (*route.tun_events, (key, ms))[-MAX_TUN_EVENTS:]
+    if key in ("confirmed", "recovered"):
+        attempt.update(tun_events=events, web=1)
+    else:
+        attempt.update(tun_events=events, ready=False, web=-1)
 
 
 def mark(name: str) -> None:

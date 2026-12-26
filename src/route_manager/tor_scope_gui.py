@@ -2,6 +2,7 @@
 
 import tkinter as tk
 from dataclasses import replace
+from time import strftime
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,7 @@ from route_manager.theme import BG
 from route_manager.tor_bundle import packaged_tor
 from route_manager.tor_preview import preview
 from route_manager.tor_scope import SCOPES, Targets, TorScope, ru_networks
+from route_manager.tor_tun import interface_snapshot
 from route_manager.windows import system_curl
 
 if TYPE_CHECKING:
@@ -26,16 +28,117 @@ _HINTS = {
 }
 
 
-class PreviewDialog(EditorDialog):
+class ScopeChild(EditorDialog):
+    """Open a read-only view over the current scope editor."""
+
+    def __init__(self, owner: "ScopeDialog", title: str) -> None:
+        super().__init__(owner.app.root, background=BG)
+        self.owner = owner
+        self.title(f"FLURUX · {title}")
+        self.transient(owner)
+        self.bind("<Escape>", lambda _: self.destroy())
+
+    def destroy(self) -> None:
+        """Return the keyboard and modal grab to the unchanged draft."""
+        super().destroy()
+        if not self.inline and self.owner.winfo_exists():
+            self.owner.grab_set()
+            self.owner.selection.focus_set()
+
+
+class WindowsDialog(ScopeChild):
+    """Show the current OS route independently from the unsaved rule preview."""
+
+    def __init__(self, owner: "ScopeDialog") -> None:
+        super().__init__(owner, "Маршруты Windows")
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure((0, 1), weight=1, uniform="routes")
+        body.rowconfigure(0, weight=1)
+        left = owner.app._card(body, "Выбор Windows", padding=(0, 0, 5, 0))
+        right = owner.app._card(body, "Текущий сеанс", column=1, padding=(5, 0, 0, 0))
+
+        def row(parent: ttk.Frame, text: str = "", *, muted: bool = False) -> ttk.Label:
+            widget = ttk.Label(
+                parent,
+                text=text,
+                style="CardMuted.TLabel" if muted else "Card.TLabel",
+                wraplength=320,
+            )
+            widget.pack(anchor="w", fill="x", pady=(5, 4))
+            return widget
+
+        row(left, "Адаптер FLURUX-Tor", muted=True)
+        self.adapter = row(left)
+        row(left, "IPv4 · 1.1.1.1", muted=True)
+        self.ipv4 = row(left)
+        row(left, "IPv6 · 2606:4700:4700::1111", muted=True)
+        self.ipv6 = row(left)
+        ttk.Separator(left).pack(fill="x", pady=8)
+        self.stamp = row(left, muted=True)
+        self.active = row(right)
+        self.explain = row(right, muted=True)
+        ttk.Separator(right).pack(fill="x", pady=8)
+        row(
+            right,
+            "Запросов к сайтам и DNS нет. Снимок показывает два контрольных адреса. Он не проверяет защиту Windows и трафик отдельных программ.",
+            muted=True,
+        )
+        row(
+            right, "Для расчёта по несохранённым спискам выберите «Проверить правило…».", muted=True
+        )
+        actions = ttk.Frame(body)
+        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.refresh = ttk.Button(
+            actions, text="Обновить снимок", command=self._refresh, style="Primary.TButton"
+        )
+        self.refresh.pack(side="left")
+        ttk.Button(actions, text="К спискам", command=self.destroy).pack(side="right")
+        self._refresh()
+        self.grab_set()
+        self.refresh.focus_set()
+
+    def _refresh(self) -> None:
+        app = self.owner.app
+        snapshot = interface_snapshot()
+        adapter = snapshot.adapter
+        problem = snapshot.issue()
+        text = "Найден" if adapter.index else "Не найден"
+        if adapter.error:
+            text = f"Недоступен · код Windows {adapter.error}"
+        self.adapter.configure(text=text)
+        self.ipv4.configure(text=snapshot.ipv4.label(adapter.index))
+        self.ipv6.configure(text=snapshot.ipv6.label(adapter.index))
+        self.stamp.configure(text=f"Снимок от {strftime('%H:%M:%S')} · по местному времени")
+        session = app.session
+        if not session or "tor" not in app.pending:
+            status = "Нет активного сеанса TOR"
+            help_text = "Без системного TOR Windows может выбрать обычный интерфейс. Это ожидаемо."
+        elif session.scope.mode == "local":
+            status = "Режим SOCKS5"
+            help_text = "При локальном подключении путь задаёт программа. Системный адаптер TOR не требуется."
+        elif session.stop.is_set():
+            status = "Остановка TOR"
+            help_text = "Дождитесь завершения сеанса и обновите снимок."
+        elif problem:
+            status = "Системный маршрут не подтверждён"
+            help_text = "Если подключение ещё выполняется, дождитесь его завершения. Затем проверьте другие VPN и обновите снимок."
+        elif app.tor_ready and session.tun_identity == snapshot.identity:
+            status = "Оба маршрута выбраны"
+            help_text = "При последней проверке Tor Project подтвердил выход контрольного приложения. Сейчас новый запрос не выполнялся."
+        else:
+            status = "Ожидается подтверждение выхода"
+            help_text = "Windows выбрала адаптер TOR для обоих адресов. Дождитесь результата проверки выхода."
+        self.active.configure(text=status)
+        self.explain.configure(text=help_text)
+
+
+class PreviewDialog(ScopeChild):
     """Check a draft in isolation without persisting the example destination."""
 
     def __init__(self, owner: "ScopeDialog", draft: TorScope) -> None:
-        super().__init__(owner.app.root, background=BG)
-        self.owner = owner
+        super().__init__(owner, "Проверка правила TOR")
         self.draft = draft
-        self.title("FLURUX · Проверка правила TOR")
-        self.transient(owner)
-        self.bind("<Escape>", lambda _: self.destroy())
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
         body.columnconfigure((0, 1), weight=1, uniform="preview")
@@ -87,13 +190,6 @@ class PreviewDialog(EditorDialog):
         ttk.Button(actions, text="К спискам", command=self.destroy).pack(side="right")
         self.bind("<Return>", lambda _: self._evaluate())
         self.grab_set()
-
-    def destroy(self) -> None:
-        """Return the keyboard and modal grab to the unchanged draft."""
-        super().destroy()
-        if not self.inline and self.owner.winfo_exists():
-            self.owner.grab_set()
-            self.owner.selection.focus_set()
 
     def _pick_exe(self) -> None:
         path = filedialog.askopenfilename(
@@ -225,6 +321,9 @@ class ScopeDialog(EditorDialog):
         ttk.Button(actions, text="Проверить правило…", command=self._preview).pack(
             side="left", padx=(8, 0)
         )
+        ttk.Button(actions, text="Маршруты Windows…", command=lambda: WindowsDialog(self)).pack(
+            side="left", padx=(8, 0)
+        )
         ttk.Button(actions, text="Снять блокировку TOR", command=self._unlock).pack(
             side="left", padx=10
         )
@@ -238,6 +337,15 @@ class ScopeDialog(EditorDialog):
         self.selection.focus_set()
 
     def _unlock(self) -> None:
+        if (
+            "tor" in self.app.pending
+            and self.app.session
+            and self.app.session.scope.mode != "local"
+        ):
+            self.note.configure(
+                text="Сначала остановите системный TOR. Затем проверьте состояние сети."
+            )
+            return
         if not messagebox.askyesno(
             "FLURUX · TOR",
             "Снять защиту после сбоя TOR? Windows сможет подключаться напрямую.",

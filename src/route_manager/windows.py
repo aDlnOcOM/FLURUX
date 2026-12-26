@@ -81,11 +81,14 @@ def internet_hint(index: int) -> bool | None:
     return int(hint.level) == 3  # NetworkConnectivityLevelHintInternetAccess
 
 
-def route_interface(address: str) -> int:
+def route_interface(address: str, *, strict: bool = False) -> int:
     """Get the Windows interface index for a numeric destination without sending traffic.
 
     Returns:
-        The selected interface index, or zero when no route is available.
+        The selected interface index, or zero on failure unless strict is set.
+
+    Raises:
+        OSError: Windows could not select an interface in strict mode.
     """
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     packed = socket.inet_pton(family, address)
@@ -96,7 +99,10 @@ def route_interface(address: str) -> int:
     )
     destination = ct.create_string_buffer(raw)
     index = wt.DWORD()
-    if IPHLPAPI.GetBestInterfaceEx(destination, ct.byref(index)):
+    code = IPHLPAPI.GetBestInterfaceEx(destination, ct.byref(index))
+    if code:
+        if strict:
+            raise ct.WinError(code)
         return 0
     return index.value
 

@@ -38,6 +38,8 @@ from route_manager.tor_channels import ChannelMonitor
 from route_manager.tor_exits import TorExits, control_args
 from route_manager.tor_scope import TorScope
 from route_manager.tor_tun import (
+    AdapterError,
+    AdapterIdentity,
     ReleaseError,
     RouteChange,
     adapter,
@@ -168,6 +170,7 @@ class Session:
         self.monitor_tor = False
         self.scope = TorScope()
         self.tor_recheck = True
+        self.tun_identity: AdapterIdentity | None = None
         self.history: IncidentHistory | None = None
         self.simple = False
         self.traces: dict[str, route_trace.Attempt] = {}
@@ -438,11 +441,13 @@ class Session:
                         check_adapter(tun)
                         if monotonic() >= next_route_check:
                             try:
-                                verify_interfaces()
+                                if verify_interfaces() != self.tun_identity:
+                                    raise RouteChange("tun_replaced")
                             except RouteChange as change:
+                                self.tun_identity = None
                                 report("Маршрут Windows изменился · проверяю TOR…")
                                 self.emit("tor", "log", str(change))
-                                verify_tun(
+                                self.tun_identity = verify_tun(
                                     tun,
                                     self.stop,
                                     retry=self.tor_recheck,
@@ -489,7 +494,7 @@ class Session:
                                         )
                                     )
                                     report("Проверяю маршрут Windows через Tor Project…")
-                                    verify_tun(
+                                    self.tun_identity = verify_tun(
                                         tun, self.stop, retry=self.tor_recheck, report=report
                                     )
                                     self.emit("tor", "log", self.scope.summary())
@@ -518,37 +523,6 @@ class TorProofError(ValueError):
         self.incident_reason = reason
 
 
-def _settle_routes(
-    tun: int,
-    stop: threading.Event,
-    retry: bool,
-    report: Callable[[str], None] | None,
-    change: RouteChange | None,
-) -> None:
-    if change is None:
-        try:
-            verify_interfaces()
-            return
-        except RouteChange as exc:
-            change = exc
-    if not retry or change.incident_reason == "tun_missing":
-        raise change
-    route_trace.mark("tun_recheck")
-    for attempt, delay in enumerate((0.5, 1.5), 1):
-        if report:
-            report(f"Проверка маршрутов Windows · {attempt} из 2")
-        if stop.wait(delay):
-            raise InterruptedError("Проверка остановлена.")
-        check_adapter(tun)
-        try:
-            verify_interfaces()
-            return
-        except RouteChange as exc:
-            if exc.incident_reason == "tun_missing":
-                raise
-    raise change
-
-
 def verify_tun(
     tun: int,
     stop: threading.Event,
@@ -556,32 +530,74 @@ def verify_tun(
     retry: bool = True,
     report: Callable[[str], None] | None = None,
     change: RouteChange | None = None,
-) -> None:
-    """Reconfirm the exit only under a live guard, after both routes are correct."""
-    route_trace.step(Stage.CHECK)
+) -> AdapterIdentity:
+    """Confirm a guarded route with one retry budget across both sides of the probe."""
+    route_trace.step(Stage.CHECK, ready=False, web=-1)
     route_trace.mark("tun_routes")
     if stop.is_set():
         raise InterruptedError("Проверка остановлена.")
     check_adapter(tun)
+    first: RouteChange | None = None
+    delays = (0.5, 1.5) if retry else ()
+    attempts = 0
     try:
-        _settle_routes(tun, stop, retry, report, change)
-        if stop.is_set():
-            raise InterruptedError("Проверка остановлена.")
-        route_trace.mark("tun_exit")
-        if report:
-            report("Проверяю выход через Tor Project…")
-        check_route(TOR_CHECK, None, tor_check=True, stop=stop)
-        check_adapter(tun)
-        route_trace.mark("tun_routes")
-        verify_interfaces()
-        if stop.is_set():
-            raise InterruptedError("Проверка остановлена.")
-        route_trace.mark("tun_active")
-    except InterruptedError:
+        while True:
+            if change is not None:
+                route_trace.tun_event(change.incident_reason)
+                if change.incident_reason == "tun_missing":
+                    raise change
+                if first is None:
+                    first = change
+                if attempts >= len(delays):
+                    raise first
+                route_trace.mark("tun_recheck")
+                delay = delays[attempts]
+                attempts += 1
+                route_trace.tun_event(f"retry_{attempts}")
+                if report:
+                    report(f"Проверка маршрутов Windows · {attempts} из 2")
+                if stop.wait(delay):
+                    raise InterruptedError("Проверка остановлена.")
+                check_adapter(tun)
+            if stop.is_set():
+                raise InterruptedError("Проверка остановлена.")
+            try:
+                identity = verify_interfaces()
+            except RouteChange as exc:
+                change = exc
+                continue
+            if stop.is_set():
+                raise InterruptedError("Проверка остановлена.")
+            route_trace.mark("tun_exit")
+            route_trace.tun_event("probe")
+            if report:
+                report("Проверяю выход через Tor Project…")
+            try:
+                check_route(TOR_CHECK, None, tor_check=True, stop=stop)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # A dead helper can cause a secondary curl error during the probe.
+                check_adapter(tun)
+                raise
+            check_adapter(tun)
+            route_trace.mark("tun_routes")
+            try:
+                if verify_interfaces() != identity:
+                    raise RouteChange("tun_replaced")
+            except RouteChange as exc:
+                # A valid reply cannot prove the new route. Discard it before retrying.
+                route_trace.tun_event("discard")
+                change = exc
+                continue
+            if stop.is_set():
+                raise InterruptedError("Проверка остановлена.")
+            route_trace.mark("tun_active")
+            route_trace.tun_event("recovered" if attempts else "confirmed")
+            return identity
+    except (InterruptedError, AdapterError):
         raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        # A dead helper can cause a secondary curl error during the probe.
-        check_adapter(tun)
         reason = getattr(exc, "incident_reason", "tun_probe_failed")
         route_trace.failure(exc, reason)
         raise OSError(
@@ -688,7 +704,9 @@ def check_route(
             raise TorProofError("tor_exit_invalid") from None
         if not status["IsTor"]:
             raise TorProofError("tor_exit_direct")
-        route_trace.checked(200)
+        # A system probe is committed only after the second Windows route check.
+        if port is not None:
+            route_trace.checked(200)
         return f"Tor подтверждён · IP {ip}"
     code, duration = stdout.strip().splitlines()
     route_trace.checked(int(code))

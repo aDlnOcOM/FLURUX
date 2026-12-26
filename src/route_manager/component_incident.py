@@ -24,7 +24,14 @@ from route_manager.component_status import LABELS, Stage, observe, rights_advice
 from route_manager.event_checks import PHASES, Evidence, sources
 from route_manager.operation_detail import REASONS, Detail, Finding, classify, transfers
 from route_manager.private_files import adv, kernel, ptr
-from route_manager.route_facts import PURPOSES, ROUTES, TOR_PHASES, TOR_TLS_WAIT, RouteFacts
+from route_manager.route_facts import (
+    PURPOSES,
+    ROUTES,
+    TOR_PHASES,
+    TOR_TLS_WAIT,
+    TUN_EVENTS,
+    RouteFacts,
+)
 from route_manager.security import sid_name
 
 ACTIONS = {
@@ -264,6 +271,9 @@ class Incident:
             or self.action not in ACTIONS
             or (self.action in ROUTES) != isinstance(self.route, RouteFacts)
             or (self.route and self.route.tor_steps and self.route.tor_steps[-1][2] > self.elapsed)
+            or (
+                self.route and self.route.tun_events and self.route.tun_events[-1][1] > self.elapsed
+            )
             or type(self.simple) is not bool
             or self.result not in RESULTS
             or self.domain not in ERRORS
@@ -316,6 +326,8 @@ class Incident:
     def encode(self) -> bytes:
         """Encode only validated fields."""
         data = asdict(self)
+        if self.route and not self.route.tun_events:
+            del data["route"]["tun_events"]
         if self.schema == 1:
             del data["detail"]
             del data["environment"]["admin_group"]
@@ -344,11 +356,12 @@ class Incident:
             obj["detail"] = Detail.decode(obj.get("detail"))
         obj["environment"] = Environment(**obj["environment"])
         if obj.get("route") is not None:
-            if "tor_steps" in obj["route"]:
-                steps = obj["route"]["tor_steps"]
-                if not isinstance(steps, list) or not all(isinstance(x, list) for x in steps):
-                    raise ValueError("Некорректные этапы Tor.")
-                obj["route"]["tor_steps"] = tuple(tuple(x) for x in steps)
+            for key in ("tor_steps", "tun_events"):
+                if key in obj["route"]:
+                    steps = obj["route"][key]
+                    if not isinstance(steps, list) or not all(isinstance(x, list) for x in steps):
+                        raise ValueError("Некорректные этапы Tor.")
+                    obj["route"][key] = tuple(tuple(x) for x in steps)
             obj["route"] = RouteFacts(**obj["route"])
         obj["steps"] = tuple(tuple(item) for item in obj["steps"])
         if "evidence" in obj:
@@ -530,6 +543,7 @@ class Incident:
                     (ms, f"Tor · {percent} % · {TOR_PHASES.get(tag, 'Подключение')}")
                     for percent, tag, ms in self.route.tor_steps
                 )
+                events.extend((ms, f"TOR · {TUN_EVENTS[key]}") for key, ms in self.route.tun_events)
             lines.extend(f"+{ms} мс   {label}" for ms, label in sorted(events, key=lambda x: x[0]))
         if self.skipped:
             lines.append(f"Пропущено этапов · {self.skipped}")

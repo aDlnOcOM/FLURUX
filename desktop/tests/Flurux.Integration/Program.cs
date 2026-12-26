@@ -214,6 +214,16 @@ internal static class Program
             await Until(() => Children<TextBox>(window.EditorBody).Count(box => box.IsEnabled && !box.IsReadOnly) >= 2);
             await Task.Delay(250);
             Capture(window,folder,"tor-scope");
+            Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Маршруты Windows…" }));
+            await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
+            Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Обновить снимок" }));
+            await Until(() => Children<TextBlock>(window.EditorBody).Any(b => b.Text.StartsWith("Снимок от ")));
+            Check(Children<TextBlock>(window.EditorBody).Any(b => b.Text == "Нет активного сеанса TOR"),
+                "Windows route lookup does not imply a live TOR session");
+            Capture(window,folder,"tor-windows");
+            Click(window.EditorBack);
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            Check(Children<ComboBox>(window.EditorBody).Single().SelectedIndex == 3, "TOR draft survives Windows lookup");
             Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock {Text: "Проверить правило…"}));
             await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
             var example = Children<TextBox>(window.EditorBody)
