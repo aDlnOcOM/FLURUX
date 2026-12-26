@@ -282,7 +282,7 @@ class ScopeDialog(EditorDialog):
         self.note.configure(
             text="Для чистого TOR. Другие маршруты используют свои настройки."
             if self.shown == "local"
-            else "Full-STANDALONE · DNS через Tor · проверка через Tor Project. При сбое прямые подключения останутся заблокированы."
+            else "Для системного TOR нужен Full-STANDALONE. DNS идёт через Tor. При сбое прямой доступ останется заблокирован."
         )
 
     def _file(self) -> None:
