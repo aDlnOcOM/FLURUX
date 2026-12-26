@@ -14,6 +14,11 @@ public partial class App : Application
         if (e.Args is ["--software"])
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         base.OnStartup(e);
+        var marker = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
+        var expectedId = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
+        var stable = marker?.StartsWith("stable-1.0.2-", StringComparison.Ordinal) == true
+            && (string.IsNullOrEmpty(expectedId) || marker == expectedId);
         if (e.Args is ["--self-test"])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -31,7 +36,7 @@ public partial class App : Application
         try
         {
             activation = new EventWaitHandle(false, EventResetMode.AutoReset,
-                @"Local\FLURUX.Desktop.Stable", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
+                stable ? @"Local\FLURUX.Desktop.Stable" : @"Local\FLURUX.Desktop.Dev.102", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
             if (!first)
             {
                 activation.Set();
@@ -51,7 +56,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 1.0.1", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 1.0.2", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

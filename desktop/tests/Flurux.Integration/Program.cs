@@ -127,6 +127,9 @@ internal static class Program
             window.CoreSteps.Items.Count == 4 && Children<Button>(window.CoreCard).Count() == 1,
             "compact overlay with four steps and one button");
         Check(model.Checks[2].State == "active", "live process responses");
+        await Until(() => window.TorInterface.Text.StartsWith("Адаптер TOR · ", StringComparison.Ordinal)
+            && !window.TorInterface.Text.EndsWith("…", StringComparison.Ordinal));
+        Check(!window.TorInterface.Text.Contains("подключён"), "native adapter status is separate from exit verification");
         Capture(window,folder,"core-running");
         window.DismissCore();
         Check(window.Home.IsVisible && !window.CoreOverlay.IsVisible && model.Running, "dismiss preserves the test");
@@ -135,7 +138,7 @@ internal static class Program
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
         await Until(() => window.MovingBlocks == 0);
         Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
-        Capture(window, folder, "FLURUX-1.0.1");
+        Capture(window, folder, "FLURUX-1.0.2");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -151,7 +154,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-1.0.1-detail");
+        Capture(window, folder, "FLURUX-1.0.2-detail");
         var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
             window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");
@@ -199,6 +202,21 @@ internal static class Program
             Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
             Check(state!.Simple && !state.Active && state.Status == "Отключено", "real workspace ready");
             Capture(window,folder,"home");
+            Check(window.TorRouting.IsVisible && state.Route == "TOR", "dedicated TOR route");
+            window.MultiPath.IsChecked = true;
+            await Until(() => state.MultiPath && state.Paths == "Несколько путей");
+            Click(window.TorScope);
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            var scope = Children<ComboBox>(window.EditorBody).Single();
+            scope.SelectedIndex = 3;
+            await Until(() => Children<TextBox>(window.EditorBody).Count(box => box.IsEnabled && !box.IsReadOnly) >= 2);
+            await Task.Delay(250);
+            Capture(window,folder,"tor-scope");
+            Click(window.EditorBack);
+            await Until(() => window.Home.IsVisible && state.Editor == null);
+            window.MultiPath.IsChecked = false;
+            await Until(() => !state.MultiPath && state.Paths == "Один путь");
+            Check(true, "TOR scope and Conflux preference");
             Click(window.CoreButton);
             await Until(() => window.CoreOverlay.IsVisible && model.CanExport && window.MovingBlocks == 0);
             Check(window.Home.IsVisible && window.CoreSteps.Items.Count == 4 && window.Run.IsEnabled &&
@@ -250,7 +268,7 @@ internal static class Program
                         b.Content is TextBlock { Text: "Оборудование без названий моделей" }));
                     ((IToggleProvider)undo.GetPattern(PatternInterface.Toggle)!).Toggle();
                     await Until(() => !Files().Items.Contains("hardware.json") &&
-                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.0.1")));
+                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.0.2")));
                     Check(Files().SelectedItem is "summary.txt", "removing hardware restores the redacted summary");
                     Click(window.EditorBack);
                     await Until(() => state.Editor?.Key == "dialog1");

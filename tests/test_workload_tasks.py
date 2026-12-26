@@ -210,7 +210,9 @@ class WorkloadTests(unittest.TestCase):
                 page.methods[0].current(0)
                 page.restore()
                 self.assertEqual(page.rules(), cfg.task_rules)
-                self.assertEqual(app.settings_path.parent, Path(tmp) / "FLURUX")
+                from route_manager import PROFILE
+
+                self.assertEqual(app.settings_path.parent, Path(tmp) / PROFILE)
                 checkpoints = json.loads(load_settings(app.settings_path).task_good)
                 self.assertEqual(checkpoints[page.network.get()]["version"], "2.0.0")
                 self.assertIn("zapret_tasks", {a.key for a in ARTICLES})

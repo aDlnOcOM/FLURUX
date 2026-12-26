@@ -2,7 +2,7 @@
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 PROFILES = {"normal": "Быстрый отклик", "video": "Плавное видео"}
 CONFLUX = {"auto": "Автоматически", "1": "Запросить", "0": "Выключить"}
@@ -43,9 +43,40 @@ class TorVideo:
         except (ValueError, TypeError):
             return cls()
 
+    @classmethod
+    def validate_saved(cls, encoded: str) -> None:
+        """Require a complete video profile when importing or restoring settings."""
+        if encoded == "":
+            return
+        try:
+            if len(encoded) > 512:
+                raise ValueError
+            obj = json.loads(encoded)
+            if not isinstance(obj, dict) or obj.keys() != cls.__dataclass_fields__.keys():
+                raise ValueError
+            cls(**obj)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ValueError("Проверьте сохранённые параметры производительности Tor.") from exc
+
     def encode(self) -> str:
         """Return a string for the encrypted settings store."""
         return json.dumps(asdict(self), separators=(",", ":"))
+
+    def with_paths(self, multiple: bool) -> "TorVideo":
+        """Use one circuit per stream or let Tor distribute cells with Conflux."""
+        return replace(
+            self,
+            conflux="1" if multiple else "0",
+        )
+
+    @property
+    def paths_label(self) -> str:
+        """Describe the requested configuration separately from measurements."""
+        if self.conflux == "auto":
+            return "Пути · авто"
+        if self.conflux == "0":
+            return "Один путь"
+        return "Несколько путей" if self.priority == "throughput" else "Conflux · задержка"
 
     def directives(self) -> list[str]:
         """Leave the ordinary Tor defaults implicit for older external bundles."""

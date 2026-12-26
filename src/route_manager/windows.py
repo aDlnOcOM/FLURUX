@@ -5,10 +5,11 @@ import socket
 import struct
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from ctypes import wintypes as wt
 from pathlib import Path
 from time import monotonic, sleep
+from typing import IO
 
 from route_manager.session_consent import request_helper
 
@@ -269,7 +270,7 @@ def stop_job(job: int) -> None:
 
 @contextmanager
 def managed_process(
-    args: list[str], cwd: Path, output: Path, *, input_data: bytes | None = None
+    args: list[str], cwd: Path, output: Path | None, *, input_data: bytes | None = None
 ) -> Iterator[subprocess.Popen[bytes]]:
     """Run a child in a job that kills its process tree when closed."""
     job = KERNEL.CreateJobObjectW(None, None)
@@ -282,15 +283,18 @@ def managed_process(
         if not KERNEL.SetInformationJobObject(job, 9, ct.byref(limits), ct.sizeof(limits)):
             raise ct.WinError(ct.get_last_error())
         # The child can hold the log briefly while Windows tears down the job.
-        handle = KERNEL.CreateFileW(str(output), 0x40000000, 0x7, None, 2, 0x80, None)
-        if handle == ct.c_void_p(-1).value:
-            raise ct.WinError(ct.get_last_error())
-        try:
-            descriptor = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_WRONLY)
-        except OSError:
-            close_handle(handle)
-            raise
-        with os.fdopen(descriptor, "wb") as log:
+        with ExitStack() as outputs:
+            log: int | IO[bytes] = subprocess.PIPE
+            if output is not None:
+                handle = KERNEL.CreateFileW(str(output), 0x40000000, 0x7, None, 2, 0x80, None)
+                if handle == ct.c_void_p(-1).value:
+                    raise ct.WinError(ct.get_last_error())
+                try:
+                    descriptor = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_WRONLY)
+                except OSError:
+                    close_handle(handle)
+                    raise
+                log = outputs.enter_context(os.fdopen(descriptor, "wb"))
             process = subprocess.Popen(
                 args,
                 cwd=cwd,
@@ -316,6 +320,8 @@ def managed_process(
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=5)
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def system_curl() -> Path:

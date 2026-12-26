@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)] [string] $Runtime,
     [string] $Standalone,
+    [switch] $Stable,
     [switch] $TestInstaller
 )
 $ErrorActionPreference = 'Stop'
@@ -9,16 +10,23 @@ $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $common = $output
-$output = Join-Path $repo 'artifacts\release-1.0.1'
+$output = Join-Path $repo 'artifacts\release-1.0.2'
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-1.0.1-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-1.0.2-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
-    & .\tools\Build-M1.ps1
+    if ($Stable) {
+        $changes = git -c "safe.directory=$($repo.Replace('\','/'))" status --porcelain
+        if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Stable installer requires a clean revision.' }
+    } elseif ($TestInstaller -or $Standalone) {
+        throw 'MSI replaces the installed product. Use -Stable on a clean release revision.'
+    }
+    & .\tools\Build-M1.ps1 -Stable:$Stable
+    if (-not $Stable) { return }
     $testArgs = @()
     if ($Standalone) {
         $output = Join-Path $output 'full'
-        $setup = Join-Path $output 'FLURUX-1.0.1-Full-STANDALONE-x64.exe'
+        $setup = Join-Path $output 'FLURUX-1.0.2-Full-STANDALONE-x64.exe'
         $testArgs += @('--standalone', (Resolve-Path -LiteralPath $Standalone).Path)
     }
     if ($TestInstaller) { $testArgs += '--test-dialog' }

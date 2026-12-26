@@ -294,6 +294,7 @@ int zapret(const fs::path& dir,Signals& signals,const wstring& strategy,const Ro
 }
 #include "benchmark.h"
 #include "network_lock.h"
+#include "tor_lock.h"
 int wmain(int argc,wchar_t** argv){
     try{
         if(argc==2 && wstring(argv[1])==L"self-test"){
@@ -355,10 +356,16 @@ int wmain(int argc,wchar_t** argv){
         // Never enter the engine lease or touch the firewall with a filtered token.
         if (const auto status = flurux::helper_rights()) return static_cast<int>(status);
         auto dir=installed();installed_paths(dir);
+        if(argc==2 && wstring(argv[1])==L"tor-unlock"){tor_lock::unlock();return 0;}
         if(argc==2 && wstring(argv[1])==L"unlock"){unlock_network();return 0;}
         if(argc==3 && wstring(argv[1])==L"install-engine"){manage_engine(dir,argv[2],false);return 0;}
         if(argc==2 && wstring(argv[1])==L"remove-engine"){manage_engine(dir,L"",true);return 0;}
         require(argc>=4);Signals signals(argv[2],argv[3]);
+        if(argc==7 && wstring(argv[1])==L"tor-lock"){
+            require(wstring(argv[6])==L"0" || wstring(argv[6])==L"1");
+            tor_lock::run(signals,argv[4],argv[5],wstring(argv[6])==L"1");
+            return 0;
+        }
         if(argc==5 && wstring(argv[1])==L"benchmark")return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true));
         if(argc==10 && (wstring(argv[1])==L"adaptive" || wstring(argv[1])==L"adaptive-v2"))
             return benchmark(dir/L"engine",signals,argv[3],read_lists(argv[4],true),argv+5,wstring(argv[1])==L"adaptive-v2");

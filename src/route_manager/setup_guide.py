@@ -6,12 +6,20 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from route_manager.browser_bridge import OPENINGS
-from route_manager.config import MODES, Settings, read_settings_file, save_settings
+from route_manager.config import (
+    MODES,
+    TRANSPORTS,
+    Settings,
+    read_settings_file,
+    save_settings,
+    socks_port,
+)
 from route_manager.countries import REGIONS
 from route_manager.flurux_policy import MODE, Policy
 from route_manager.playback import QUALITY
 from route_manager.recovery import MODES as RECOVERY
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions
+from route_manager.tor_scope import TorScope
 from route_manager.tor_video import TorVideo
 from route_manager.youtube_backup import MODES as BACKUP
 
@@ -360,6 +368,11 @@ def validate_preferences(settings: Settings) -> None:
     ):
         if value not in choices:
             raise ValueError("Не удалось прочитать параметры интерфейса или резерва.")
+    TorScope.read(settings.tor_scope)
+    TorVideo.validate_saved(settings.tor_video)
+    socks_port(settings.socks_port)
+    if settings.transport not in TRANSPORTS or settings.exit_country not in REGIONS:
+        raise ValueError("Проверьте транспорт и страну выхода Tor.")
     raw = json.loads(settings.simple_options)
     options = SimpleOptions.read(settings.simple_options)
     if not isinstance(raw, dict) or any(

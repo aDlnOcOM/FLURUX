@@ -10,13 +10,13 @@ from enum import IntEnum
 from types import TracebackType
 from typing import TYPE_CHECKING
 
-from route_manager import VERSION
+from route_manager import PROFILE, VERSION
 
 if TYPE_CHECKING:
     from tkinter import Tk
 
 # Binary format shared with packaging/diagnostic_trace.h. Keep both readers strict.
-KEY = r"Software\FLURUX\Diagnostics"
+KEY = rf"Software\{PROFILE}\Diagnostics"
 SLOTS = ("Setup", "Launcher", "VpnLauncher", "Desktop", "Vpn", "DesktopFault", "VpnFault")
 MAGIC = 0x31584446
 HEADER = struct.Struct("<7I")

@@ -499,6 +499,53 @@ class DashboardTests(unittest.TestCase):
             self.view.execute("back", "")
             self.assertIsNone(self.view.snapshot()["editor"])
 
+    def test_tor_scope_and_paths(self) -> None:
+        """Save two independent lists in the hosted editor and check both controls."""
+        from route_manager.tor_scope import TorScope
+        from route_manager.tor_video import TorVideo
+
+        self.view.execute("route", "TOR")
+        self.view.execute("tor-paths", "on")
+        self.assertTrue(self.view.snapshot()["multi_path"])
+        self.view.execute("tor-scope", "")
+        self.root.update()
+
+        def choose(label: str) -> None:
+            box = next(n for n in self.fields() if n["kind"] == "choice" and label in n["choices"])
+            self.view.execute("pick", f"{box['id']}:{box['choices'].index(label)}")
+            self.root.update()
+
+        def press(title: str) -> None:
+            field = next(n for n in self.fields() if n.get("text") == title)
+            self.view.execute("press", str(field["id"]))
+            self.root.update()
+
+        choose("Только выбранные")
+        edits = [n for n in self.fields() if n["kind"] == "text"]
+        self.assertEqual(len(edits), 2)
+        self.view.execute("edit", f"{edits[0]['id']}:firefox.exe")
+        choose("Всё, кроме исключений")
+        edits = [n for n in self.fields() if n["kind"] == "text"]
+        self.view.execute("edit", f"{edits[1]['id']}:example.org")
+        press("Сети РФ · IPv4 и IPv6")
+        press("Несколько путей · Conflux")
+        press("Сохранить")
+        saved = load_settings(self.app.settings_path)
+        scope = TorScope.read(saved.tor_scope)
+        self.assertEqual(scope.mode, "exclude")
+        self.assertEqual(scope.include.programs, "firefox.exe")
+        self.assertEqual(scope.exclude.sites, "example.org")
+        self.assertTrue(scope.ru_domains)
+        self.assertFalse(scope.ru_ips)
+        self.assertEqual(TorVideo.read(saved.tor_video).conflux, "0")
+        self.assertFalse(self.view.snapshot()["multi_path"])
+        self.assertEqual(self.app._settings_snapshot().tor_scope, scope.encode())
+        self.view.execute("back", "")
+        self.view.execute("open", "settings")
+        press("Маршрутизация TOR…")
+        self.assertTrue(any(n.get("text") == "example.org" for n in self.fields()))
+        self.view.execute("back", "")
+
     def test_tor_performance_shared_editor(self) -> None:
         """Configure video through the same WPF protocol on both pages."""
         from route_manager.config import load_settings

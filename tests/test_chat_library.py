@@ -124,7 +124,8 @@ class ChatLibraryTests(unittest.TestCase):
             save_settings(legacy / "settings.json", self.base)
             root = tk.Tk()
             try:
-                app = App(root, legacy, ROOT / "run.pyw")
+                with patch("route_manager.gui.PROFILE", "FLURUX"):
+                    app = App(root, legacy, ROOT / "run.pyw")
                 app.show_zapret()
                 chat = app.zapret.chat
                 shelf = chat.library

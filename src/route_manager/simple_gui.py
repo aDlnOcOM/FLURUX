@@ -214,6 +214,7 @@ class SimplePanel(ttk.Notebook):
 
         right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
         self.offer = ttk.Frame(right, style="Card.TFrame")
+        ttk.Button(self.offer, text="Маршрутизация TOR…", command=self.app.routing).pack(anchor="w")
         self._paragraph(
             self.offer,
             "YouTube и Discord в привычных приложениях. Ваш IP останется прежним.",
@@ -221,7 +222,7 @@ class SimplePanel(ttk.Notebook):
         )
         self._paragraph(
             self.offer,
-            "Можно включить отдельно или вместе с браузером через Tor.",
+            "Можно включить отдельно или вместе с SOCKS5 через Tor.",
             "CardMuted.TLabel",
         )
         shortcuts = ttk.Frame(self.offer, style="Card.TFrame")
@@ -358,7 +359,7 @@ class SimplePanel(ttk.Notebook):
             tools, text="Помощник настройки", command=lambda: self.app.guide.open()
         )
         self.guide_button.pack(side="left")
-        left = self.app._card(page, "Браузер со сменой IP", row=1, column=0, padding=(0, 0, 5, 0))
+        left = self.app._card(page, "TOR", row=1, column=0, padding=(0, 0, 5, 0))
         self._paragraph(left, "Подключение к сети Tor", "Card.TLabel")
         self._choice(left, self.bridge, tuple(BRIDGES.values()), "Подключение к сети Tor")
         self._paragraph(
@@ -380,6 +381,9 @@ class SimplePanel(ttk.Notebook):
             side="left", padx=(4, 0)
         )
         right = self.app._card(page, LABEL, row=1, column=1, padding=(5, 0, 0, 0))
+        ttk.Button(left, text="Маршрутизация TOR…", command=self.app.routing).pack(
+            anchor="w", pady=(5, 0)
+        )
         self._flurux_controls(right, quick=False).pack(fill="x", pady=(7, 0))
         self._paragraph(right, "Восстановление при автоповторе", "Card.TLabel")
         self.recovery_box = self._choice(
@@ -675,7 +679,9 @@ class SimplePanel(ttk.Notebook):
             self.media.set(
                 "Работает другой профиль полного режима."
                 if "zapret" in app.pending
-                else "Для подключения Zapret-FLURUX остановите текущий сеанс и выберите «Zapret-FLURUX + Tor»."
+                else app.session.scope.summary()
+                if app.session
+                else app.scope.summary()
             )
         else:
             services = [
@@ -734,7 +740,7 @@ class SimplePanel(ttk.Notebook):
         tor = mode != "zapret"
         state = "Отключено"
         detail = (
-            "Новый IP будет только в отдельном окне Edge."
+            app.scope.summary()
             if mode == "tor"
             else "Новый IP — в отдельном окне Edge. Выберите сервисы для обычных приложений."
             if tor
@@ -757,7 +763,9 @@ class SimplePanel(ttk.Notebook):
             elif ready and (not tor or app.tor_ready):
                 state = "Подключено"
                 detail = (
-                    "Откройте Edge, чтобы использовать выбранный IP."
+                    app.session.scope.summary()
+                    if mode == "tor" and app.session
+                    else "Откройте Edge, чтобы использовать выбранный IP."
                     if tor
                     else "Откройте выбранные сервисы как обычно."
                 )
@@ -789,7 +797,7 @@ class SimplePanel(ttk.Notebook):
             state, detail = "Сбой подключения", "Откройте диагностику и проверьте причину сбоя."
         self.route_label.configure(
             text={
-                "tor": "TOR  /  БРАУЗЕР",
+                "tor": "TOR",
                 "zapret": "ZAPRET  /  ПРИЛОЖЕНИЯ",
                 "both": "TOR + ZAPRET  /  БРАУЗЕР И ПРИЛОЖЕНИЯ",
             }.get(mode, "СОСТОЯНИЕ ПОДКЛЮЧЕНИЯ")
@@ -875,7 +883,12 @@ class SimplePanel(ttk.Notebook):
             if active
             else "Введите название или код страны, например DE."
         )
-        can_change = bool(current and not busy and not app.check_running)
+        can_change = bool(
+            current
+            and not busy
+            and not app.check_running
+            and (not app.session or app.session.scope.mode == "local")
+        )
         self.picker.configure(state="normal" if not active or can_change else "disabled")
         self.rotate.configure(state="normal" if can_change else "disabled")
         self.same.configure(state="normal" if can_change else "disabled")

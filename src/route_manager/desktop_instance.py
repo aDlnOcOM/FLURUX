@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from ctypes import wintypes as wt
 from pathlib import Path
 
-from route_manager import startup
+from route_manager import PROFILE, startup
 from route_manager.private_files import current_sid
 from route_manager.windows import close_handle, wait_handle
 
@@ -37,7 +37,7 @@ class WindowRequests:
 def desktop_window(*, admin: bool, tab: str = "") -> Iterator[WindowRequests | None]:
     """Claim a window role or signal its owner, including during initialization."""
     role = "vpn" if admin else "desktop"
-    prefix = f"Local\\FLURUX.{current_sid()}.{role}."
+    prefix = f"Local\\{PROFILE}.{current_sid()}.{role}."
     handles: dict[str, int] = {}
     try:
         # Create the role event last so all tab events exist before registration.

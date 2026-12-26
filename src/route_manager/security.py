@@ -274,7 +274,9 @@ def guard_session(mode: str, args: list[str], stop: Event) -> Iterator[int]:
                         raise OSError(
                             "В активных правилах нет действия Fake. Выберите штатные повторы в настройках шума."
                         )
-                    raise OSError(f"Помощник FLURUX завершился с кодом {code}.")
+                    error = OSError(f"Помощник FLURUX завершился с кодом {code}.")
+                    error.winerror = code
+                    raise error
                 if stop.is_set() or monotonic() > deadline:
                     raise OSError("Запуск помощника прерван.")
             yield child
@@ -287,10 +289,10 @@ def guard_session(mode: str, args: list[str], stop: Event) -> Iterator[int]:
             close_handle(handle)
 
 
-def unlock_network() -> None:
+def unlock_network(*, tor_only: bool = False) -> None:
     """Explicitly remove only the persistent firewall rules owned by FLURUX."""
     exe = guard_path()
-    handle = elevated_process(exe, ["unlock"], exe.parent)
+    handle = elevated_process(exe, ["tor-unlock" if tor_only else "unlock"], exe.parent)
     try:
         code = process_exit_code(handle) if wait_handle(handle, 15000) else 1460
         check_guard_rights(code)

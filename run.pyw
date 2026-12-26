@@ -55,6 +55,13 @@ def main() -> None:
             return
     sys.path.insert(0, str(root / "src"))
 
+    if len(sys.argv) == 3 and sys.argv[1] == "--tor-tun":
+        if not admin or not sys.flags.isolated:
+            raise SystemExit(5)
+        from route_manager.tor_tun import run_helper
+
+        raise SystemExit(run_helper(sys.argv[2]))
+
     if sys.argv[1:] == ["--dns-watch"]:
         if not admin or not sys.flags.isolated or sys.stdin is None or sys.stdout is None:
             raise SystemExit(5)

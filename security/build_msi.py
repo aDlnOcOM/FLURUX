@@ -127,6 +127,7 @@ def build(
             "README.md",
             "releases/v0.8.2.md",
             "releases/v1.0.0.md",
+            "releases/v1.0.1.md",
             "LICENSE",
             "docs/browser-profiles.ru.md",
             "docs/flowseal-2.0.0-issues.ru.md",
@@ -138,6 +139,8 @@ def build(
     }
     for path in sorted((ROOT / "src").rglob("*.py")):
         package_files[path.relative_to(ROOT)] = path
+    snapshot = Path("src/route_manager/assets/tor-ru.txt")
+    package_files[snapshot] = ROOT / snapshot
     for asset in (ROOT / "src/route_manager/assets").glob("*.png"):
         package_files[asset.relative_to(ROOT)] = asset
     for asset in (ROOT / "src/route_manager/extension").iterdir():

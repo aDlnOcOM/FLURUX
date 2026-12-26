@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from route_manager import FOLDER  # noqa: E402
+from route_manager import FOLDER, PROFILE  # noqa: E402
 from route_manager.config import load_settings, save_settings  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.incident_history import MAX_AGE, IncidentHistory  # noqa: E402
@@ -109,7 +109,8 @@ class RestartTests(unittest.TestCase):
         """Reload a real desktop after explicit saves and independent WPF edits."""
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(base)))
-        data = base / FOLDER
+        data = base / PROFILE
+        self.assertNotEqual(PROFILE, FOLDER)
         self.assertEqual(FOLDER, "FLURUX")
         path = data / "settings.json"
         custom = replace(

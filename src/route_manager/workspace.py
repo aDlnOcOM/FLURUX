@@ -13,7 +13,7 @@ from time import monotonic
 from tkinter import messagebox
 from typing import TYPE_CHECKING
 
-from route_manager import FOLDER
+from route_manager import FOLDER, PROFILE
 from route_manager.config import load_settings, read_settings_file, save_settings
 from route_manager.countries import REGIONS
 from route_manager.editor_view import MAX_TEXT, EditorView, enable_inline
@@ -22,6 +22,8 @@ from route_manager.profiles import load_profiles, save_profiles
 from route_manager.setup_guide import validate_preferences
 from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES
 from route_manager.tor_bundle import cached_tor
+from route_manager.tor_scope import SCOPES
+from route_manager.tor_video import TorVideo
 
 if TYPE_CHECKING:
     from route_manager.gui import App
@@ -83,6 +85,8 @@ def import_previous(source: Path, target: Path) -> None:
 
 def offer_import(root: tk.Tk) -> None:
     """Ask once, without changing an existing user profile."""
+    if PROFILE != FOLDER:
+        return
     local = Path(os.environ["LOCALAPPDATA"])
     old, new = local / "FLURUX Dev", local / FOLDER
     if any((new / p).exists() for p in ("settings.json", "profiles.dpapi")) or not any(
@@ -414,6 +418,21 @@ class Workspace:
             panel.change_ip(same=value == "same")
         elif op == "test" and value in ("tor", "youtube", "discord"):
             panel.probe(value)
+        elif op == "tor-scope":
+            app.routing()
+        elif (
+            op == "tor-paths"
+            and not active
+            and value in ("on", "off")
+            and panel.options().route == "tor"
+        ):
+            video = app.video.with_paths(value == "on")
+            save_settings(
+                app.settings_path,
+                replace(load_settings(app.settings_path), tor_video=video.encode()),
+            )
+            app.video = video
+            app._mode_changed()
         elif op == "system":
             app.open_system_vpn()
         elif op == "components":
@@ -445,6 +464,22 @@ class Workspace:
         advanced = app.advanced.busy and not self._active()
         policy = p._session_policy()
         test = app.services.available() and not app.check_running and not app.diagnostics.busy
+        scope = app.session.scope if app.session and app.pending else app.scope
+        video = (
+            TorVideo.read(app.running_settings.tor_video)
+            if app.pending and app.running_settings
+            else app.video
+        )
+        channels = ""
+        if (
+            app.tor_ready
+            and app.session
+            and app.session.channels
+            and video.conflux != "0"
+            and not app.closing
+            and p.options().route == "tor"
+        ):
+            channels = app.session.channels.snapshot().label
         return {
             "status": "Каскад" if advanced else p.state_text.get(),
             "hint": app.advanced.status.get()[:240] if advanced else p.summary.get()[:240],
@@ -471,6 +506,9 @@ class Workspace:
             "remember": p.remember.get(),
             "motion": app.motion.preference,
             "tor": app.tor_ready,
+            "tor_scope": SCOPES[scope.mode],
+            "multi_path": video.conflux == "1",
+            "paths": channels or video.paths_label,
             "rotate": app.tor_ready and not p.rotate.instate(["disabled"]),
             "youtube": bool(test and policy and policy.youtube),
             "discord": bool(test and policy and policy.discord),

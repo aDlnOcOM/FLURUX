@@ -94,7 +94,7 @@ public partial class MainWindow
         Editor.Visibility = Visibility.Collapsed;
         Home.Visibility = Visibility.Visible;
         Bottom.Text = "ПОДКЛЮЧЕНИЕ";
-        BottomRight.Text = "FLURUX  /  1.0.1";
+        BottomRight.Text = "FLURUX  /  1.0.2";
         if (IsLoaded)
         {
             Connect.Focus();
@@ -131,12 +131,17 @@ public partial class MainWindow
                 Quic.IsChecked = state.Quic;
                 Watch.IsChecked = state.Watch;
                 Remember.IsChecked = state.Remember;
+                MultiPath.IsChecked = state.MultiPath;
             }
             ModeToggle.IsEnabled = Motion.IsEnabled = Toolbar.IsEnabled = Tools.IsEnabled = Controls.IsEnabled = true;
             bool onlyTor = Route.SelectedIndex == 0, both = Route.SelectedIndex == 2;
             CountryColumn.Visibility = BridgeColumn.Visibility = ShowIf(onlyTor);
             ServicesColumn.Visibility = ProfileColumn.Visibility = Flags.Visibility = ShowIf(!onlyTor);
             Dual.Visibility = ShowIf(both);
+            TorRouting.Visibility = ShowIf(onlyTor);
+            TorScope.Content = "Область · " + state.TorScope + "…";
+            MultiPath.IsEnabled = !state.Active;
+            TorPaths.Text = state.Paths;
             Route.IsEnabled = Bridge.IsEnabled = DualBridge.IsEnabled = Services.IsEnabled =
                 Profile.IsEnabled = Flags.IsEnabled = !state.Active;
             Country.IsEnabled = DualCountry.IsEnabled = !state.Active || state.Rotate;

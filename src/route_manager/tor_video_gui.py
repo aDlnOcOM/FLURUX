@@ -205,6 +205,7 @@ class PerformanceDialog(EditorDialog):
             self.note.configure(text="Не удалось сохранить настройки. Проверьте доступ к профилю.")
             return False
         self.app.video = prefs
+        self.app._mode_changed()
         self.app.backup.set_target(quality)
         self.note.configure(
             text="Сохранено. Для изменения параметров Tor переподключитесь после просмотра."

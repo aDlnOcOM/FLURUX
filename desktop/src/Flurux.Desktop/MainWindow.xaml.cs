@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Input;
@@ -42,11 +43,35 @@ public partial class MainWindow : Window
     private void Maximize(object sender, RoutedEventArgs e) => WindowState =
         WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void Exit(object sender, RoutedEventArgs e) => Close();
+    // Keep the Windows adapter observation available if the workspace cannot start.
+    private static string ReadTorInterface()
+    {
+        try
+        {
+            var adapter = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Name, "FLURUX-Tor", StringComparison.OrdinalIgnoreCase));
+            return adapter?.OperationalStatus switch
+            {
+                null => "Адаптер TOR · отсутствует",
+                OperationalStatus.Up => "Адаптер TOR · включён",
+                _ => "Адаптер TOR · не готов"
+            };
+        }
+        catch (NetworkInformationException) { return "Адаптер TOR · нет данных"; }
+    }
+
+    private async Task RefreshTorInterfaceAsync()
+    {
+        TorInterface.Text = "Адаптер TOR · проверка…";
+        TorInterface.Text = await Task.Run(ReadTorInterface);
+    }
+
     private async void ShowTest(object sender, RoutedEventArgs e)
     {
         if (prompt != null || CoreOverlay.IsVisible) return;
         CoreOverlay.Visibility = Visibility.Visible;
         AnimatePage([CoreCard]);
+        _ = RefreshTorInterfaceAsync();
         // Reopening the card shows the current run or its last result.
         if (!model.Running && !model.CanExport && model.CanAct) await model.ActAsync();
         if (CoreOverlay.IsVisible) Run.Focus();
@@ -54,6 +79,7 @@ public partial class MainWindow : Window
 
     private async void RunTest(object sender, RoutedEventArgs e)
     {
+        _ = RefreshTorInterfaceAsync();
         await model.ActAsync();
         if (CoreOverlay.IsVisible) Run.Focus();
     }

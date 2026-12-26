@@ -7,7 +7,7 @@ from route_manager.config import Settings
 from route_manager.flurux_policy import MODE, PRESETS, Policy
 
 ROUTES = {
-    "tor": "Браузер со сменой IP",
+    "tor": "TOR",
     "zapret": "Zapret-FLURUX",
     "both": "Zapret-FLURUX + Tor",
 }

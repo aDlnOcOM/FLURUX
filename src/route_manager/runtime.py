@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import re
@@ -11,9 +12,10 @@ from pathlib import Path
 from queue import SimpleQueue
 from time import monotonic
 
-from route_manager import FOLDER, route_trace
+from route_manager import PROFILE, route_trace
 from route_manager.component_status import Stage
 from route_manager.config import (
+    TOR_CHECK,
     TRANSPORTS,
     TorConfig,
     ZapretConfig,
@@ -33,6 +35,8 @@ from route_manager.security import GUARD_FAILURES, guard_session
 from route_manager.tor_access import tor_file_access
 from route_manager.tor_channels import ChannelMonitor
 from route_manager.tor_exits import TorExits, control_args
+from route_manager.tor_scope import TorScope
+from route_manager.tor_tun import ReleaseError, adapter, check_adapter, verify_interfaces
 from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import (
     managed_process,
@@ -155,6 +159,7 @@ class Session:
         self.exits: TorExits | None = None
         self.channels: ChannelMonitor | None = None
         self.monitor_tor = False
+        self.scope = TorScope()
         self.history: IncidentHistory | None = None
         self.simple = False
         self.traces: dict[str, route_trace.Attempt] = {}
@@ -229,7 +234,7 @@ class Session:
                 self.helper_error = exc
             message = str(exc)
             status = "Ошибка запуска или работы"
-            if self.stop.is_set():
+            if self.stop.is_set() and not isinstance(exc, ReleaseError):
                 self.emit(engine, "status", "Остановлен")
                 return
             if getattr(exc, "winerror", None) == 1223:
@@ -362,7 +367,7 @@ class Session:
                     f"Порт SOCKS5 {config.port} занят или недоступен. Выберите другой порт."
                 ) from exc
         with tor_file_access("tor_state"):
-            root = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
+            root = private_directory(Path(os.environ["LOCALAPPDATA"]) / PROFILE)
             cache = private_directory(root / "tor-state")
         with ExitStack() as session:
             with tor_file_access("tor_session"):
@@ -389,6 +394,9 @@ class Session:
             def report(message: str) -> None:
                 self.emit("tor", "status", message)
 
+            tun = 0
+            next_route_check = 0.0
+
             def choose(region: str) -> None:
                 if exits:
                     report("Подбор выходного IP…")
@@ -405,7 +413,8 @@ class Session:
                         self.emit("tor", "exit", str(err))
                         raise
                     self.emit("tor", "exit", message)
-                    self.emit("tor", "status", "Подключён · 100%", ready=True)
+                    if self.scope.mode == "local" or tun:
+                        self.emit("tor", "status", "Подключён · 100%", ready=True)
 
             self.emit("tor", "status", "0 % · Запуск")
             self.emit("tor", "log", f"Транспорт · {TRANSPORTS[config.transport]}")
@@ -417,6 +426,11 @@ class Session:
                 while not self.stop.wait(0.15):
                     if cascade and self.zapret_finished.is_set():
                         raise OSError("zapret2 завершился. Каскад Tor остановлен.")
+                    if tun:
+                        check_adapter(tun)
+                        if monotonic() >= next_route_check:
+                            verify_interfaces()
+                            next_route_check = monotonic() + 2
                     if exits and exits.current:
                         requested = exits.pending()
                         if requested is not None:
@@ -437,6 +451,27 @@ class Session:
                                     active.callback(self.channels.close)
                                 if exits and not exits.current:
                                     choose(exits.region)
+                                if self.scope.mode != "local":
+                                    report("Ожидаю подтверждения TUN в Windows…")
+                                    tun = active.enter_context(
+                                        adapter(
+                                            self.entry,
+                                            self.scope,
+                                            process.pid,
+                                            config.port,
+                                            config.plugin.name.lower() if config.plugin else "",
+                                            cancelled,
+                                            user_stop=lambda: self.stop.origin == "user_stop",
+                                        )
+                                    )
+                                    report("Проверяю маршрут Windows через Tor Project…")
+                                    verify_tun(tun, self.stop)
+                                    self.emit("tor", "log", self.scope.summary())
+                                    self.emit(
+                                        "tor",
+                                        "log",
+                                        "Windows · выход контрольного приложения через Tor подтверждён. Другие программы отдельно не проверялись.",
+                                    )
                                 if self.cover_engine == "tor":
                                     self.cover.start(config.port)
                                 self.emit("tor", "status", "Подключён · 100%", ready=True)
@@ -447,6 +482,25 @@ class Session:
                         raise OSError(f"Tor завершился с кодом {code}. Подробности в журнале.")
                     if warning := progress.delay(monotonic(), config.transport):
                         self.emit("tor", "status", warning)
+
+
+def verify_tun(tun: int, stop: threading.Event) -> None:
+    """Require live TUN routing and an HTTPS Tor exit from a non-proxied application."""
+    try:
+        check_adapter(tun)
+        verify_interfaces()
+        check_route(TOR_CHECK, None, tor_check=True, stop=stop)
+        check_adapter(tun)
+        verify_interfaces()
+        if stop.is_set():
+            raise InterruptedError("Проверка остановлена.")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        # A dead helper can cause a secondary curl error during the probe.
+        check_adapter(tun)
+        route_trace.failure(exc)
+        raise OSError(
+            "Маршрут TOR не подтверждён. Для прямого доступа откройте «Маршрутизация TOR» → «Снять блокировку TOR»."
+        ) from exc
 
 
 def probe_args(url: str, port: int | None, *, tor_check: bool = False) -> list[str]:
@@ -474,7 +528,7 @@ def probe_args(url: str, port: int | None, *, tor_check: bool = False) -> list[s
         "38" if port is not None else "18",
     ]
     if tor_check:
-        args.extend(("--max-filesize", "8192"))
+        args.extend(("--no-location", "--proto", "=https", "--fail", "--max-filesize", "8192"))
     else:
         args.extend(("--output", "NUL", "--write-out", "%{http_code}\n%{time_total}"))
     return [*args, "--", url]
@@ -516,8 +570,11 @@ def check_route(
         status = json.loads(stdout)
         if not isinstance(status, dict) or status.get("IsTor") is not True:
             raise ValueError("Tor Project не подтвердил выход через Tor.")
+        ip = status.get("IP")
+        if not isinstance(ip, str) or not ipaddress.ip_address(ip).is_global:
+            raise ValueError("Tor Project не вернул публичный IP.")
         route_trace.checked(200)
-        return f"Tor подтверждён · IP {status.get('IP', 'не указан')}"
+        return f"Tor подтверждён · IP {ip}"
     code, duration = stdout.strip().splitlines()
     route_trace.checked(int(code))
     return f"HTTP {code} · {float(duration):.2f} с"

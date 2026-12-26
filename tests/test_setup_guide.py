@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from route_manager import PROFILE  # noqa: E402
 from route_manager.config import Settings, load_settings, save_settings  # noqa: E402
 from route_manager.flurux_policy import MODE, Policy  # noqa: E402
 from route_manager.gui import App, SettingsReadError  # noqa: E402
@@ -168,6 +169,18 @@ class GuideTests(TestCase):
             with self.assertRaises(ValueError):
                 restore_copy(self.path, source)
             self.assertEqual(self.path.read_bytes(), broken)
+        for key, raw in (
+            ("tor_scope", '{"mode":"device","include":{},"exclude":{}}'),
+            ("tor_video", '{"priority":"invalid"}'),
+            ("tor_video", "{}"),
+            ("transport", "unknown"),
+            ("socks_port", "100000"),
+        ):
+            save_settings(source, Settings(**{key: raw}))
+            with self.assertRaises(ValueError):
+                restore_copy(self.path, source)
+            self.assertEqual(self.path.read_bytes(), broken)
+            self.assertFalse(list(self.path.parent.glob("settings-unreadable-*.bak")))
         save_settings(source, old)
         original = source.read_bytes()
         archive = restore_copy(self.path, source)
@@ -198,7 +211,7 @@ class SetupDesktopTests(TestCase):
         return App(self.root, self.temp / "legacy", ROOT / "run.pyw")
 
     def test_unreadable_settings_abort_before_defaults_or_callbacks(self) -> None:
-        path = self.temp / "FLURUX" / "settings.json"
+        path = self.temp / PROFILE / "settings.json"
         path.parent.mkdir()
         for bad in (
             b"{",
@@ -212,7 +225,7 @@ class SetupDesktopTests(TestCase):
             self.assertEqual(path.read_bytes(), bad)
 
     def test_recovery_screen_restores_selected_copy_before_loading_the_app(self) -> None:
-        path = self.temp / "FLURUX" / "settings.json"
+        path = self.temp / PROFILE / "settings.json"
         path.parent.mkdir()
         path.write_bytes(b"damaged")
         source = self.temp / "settings-backup.json"
@@ -240,7 +253,7 @@ class SetupDesktopTests(TestCase):
         )
 
     def test_upgrade_with_manual_edits_goes_to_review_without_repeating_questions(self) -> None:
-        path = self.temp / "FLURUX" / "settings.json"
+        path = self.temp / PROFILE / "settings.json"
         saved = Guide(Settings(), "0.6.0", PROFILES, existing=False).confirmed()
         save_settings(path, replace(saved, exit_country="DE"))
         app = self.app()

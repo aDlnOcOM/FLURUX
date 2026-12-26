@@ -31,7 +31,7 @@ from route_manager.zapret_presets import FAMILIES, METHODS, QUIC_METHODS
 
 MODES = {
     "zapret": "Только Zapret",
-    "tor": "Tor",
+    "tor": "TOR",
     "both": "Zapret + Tor",
     "cascade": "WebTunnel через Zapret",
 }
@@ -104,6 +104,7 @@ class Settings:
     youtube_quality: str = "0"
     youtube_feedback: str = "on"
     tor_video: str = ""
+    tor_scope: str = field(default="", repr=False)
     setup_history: str = "{}"
     motion: str = "system"
     diagnostic_history: str = "on"

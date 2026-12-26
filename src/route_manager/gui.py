@@ -11,7 +11,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, ttk
 
-from route_manager import FOLDER, flowseal, offline, readiness, startup
+from route_manager import ADMIN_PROFILE, FOLDER, PROFILE, flowseal, offline, readiness, startup
 from route_manager.accessibility import AccessibleControls, named
 from route_manager.advanced_gui import AdvancedPanel
 from route_manager.chrome import WindowBar
@@ -73,6 +73,9 @@ from route_manager.theme import (
 from route_manager.tor_access import TorAccessError, tor_file_access
 from route_manager.tor_bundle import cached_tor, install_bundle, installed_tor, preferred_tor
 from route_manager.tor_exits import TorExits
+from route_manager.tor_scope import TorScope
+from route_manager.tor_scope_gui import ScopeDialog
+from route_manager.tor_tun import preflight as tun_preflight
 from route_manager.tor_video import TorVideo
 from route_manager.tor_video_gui import PerformanceDialog
 from route_manager.youtube_backup import BackupError, edge_args, edge_path
@@ -113,9 +116,9 @@ class App:
         if admin:
             app_dir = program_files() / FOLDER
             protected_path(app_dir)
-            data = private_directory(app_dir / "AdminData", admin=True)
+            data = private_directory(app_dir / ADMIN_PROFILE, admin=True)
         else:
-            data = private_directory(Path(os.environ["LOCALAPPDATA"]) / FOLDER)
+            data = private_directory(Path(os.environ["LOCALAPPDATA"]) / PROFILE)
             # An abandoned browser cache can be large. Keep it off the UI thread.
             threading.Thread(
                 target=clean_sessions, args=(data / "youtube-sessions",), daemon=True
@@ -125,7 +128,7 @@ class App:
         self.settings_path = data / "settings.json"
         try:
             source = self.settings_path
-            if not admin and not source.exists() and legacy_settings.exists():
+            if PROFILE == FOLDER and not admin and not source.exists() and legacy_settings.exists():
                 source = legacy_settings
             if source.exists():
                 saved, encrypted = read_settings_file(source)
@@ -149,6 +152,12 @@ class App:
         self.events: SimpleQueue[Update] = SimpleQueue()
         self.exit_country = saved.exit_country
         self.video = TorVideo.read(saved.tor_video)
+        self.scope_error = ""
+        try:
+            self.scope = TorScope.read(saved.tor_scope)
+        except ValueError:
+            self.scope = TorScope()
+            self.scope_error = saved.tor_scope
         self.dumb_mode = tk.BooleanVar(value=not admin and saved.dumb_mode != "off")
         self.backup_label = tk.StringVar(value="Резерв YouTube")
         self.recovery_mode = tk.StringVar(
@@ -616,6 +625,9 @@ class App:
             client_actions, text="Копировать SOCKS5", command=self.copy_proxy
         )
         self.copy_button.pack(side="left")
+        self.scope_button = ttk.Button(
+            client_actions, text="Маршрутизация TOR…", command=self.routing
+        )
 
         check = self._card(parent, "Проверка доступа", row=1, column=1, padding=(5, 0, 0, 0))
         self._caption(check, "Адрес сайта")
@@ -697,9 +709,17 @@ class App:
         ttk.Button(extra, text="Получить мосты", command=lambda: webbrowser.open(BRIDGE_LINK)).pack(
             side="right"
         )
-        ttk.Button(tor, text="Производительность Tor…", command=self.performance).pack(
-            anchor="w", pady=(6, 0)
+        tools = ttk.Frame(tor, style="Card.TFrame")
+        tools.pack(anchor="w", pady=(6, 0))
+        ttk.Button(tools, text="Производительность Tor…", command=self.performance).pack(
+            side="left"
         )
+        ttk.Button(tools, text="Маршрутизация TOR…", command=self.routing).pack(side="left", padx=4)
+
+    def routing(self) -> None:
+        """Edit the isolated TOR mode for the next connection."""
+        if not self.closing:
+            ScopeDialog(self)
 
     def performance(self) -> None:
         """Show the shared video panel in a native or hosted window."""
@@ -899,7 +919,18 @@ class App:
 
     def _mode_changed(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
         mode = select_key(MODES, self.mode.get())
-        self.mode_help.set(MODE_HELP[mode])
+        if mode == "tor":
+            self.scope_button.pack(side="left", padx=(5, 0))
+            scope = self.session.scope if self.session and self.pending else self.scope
+            video = (
+                TorVideo.read(self.running_settings.tor_video)
+                if self.pending and self.running_settings
+                else self.video
+            )
+            self.mode_help.set(scope.summary() + " " + video.paths_label + ".")
+        else:
+            self.scope_button.pack_forget()
+            self.mode_help.set(MODE_HELP[mode])
         if mode == "zapret":
             self.tor_clients.pack_forget()
             self.zapret_link.pack(side="bottom", anchor="w", pady=(7, 0))
@@ -941,6 +972,7 @@ class App:
             youtube_browser_exe=self.backup.exe,
             youtube_quality=self.backup.quality,
             tor_video=self.video.encode(),
+            tor_scope=self.scope_error or self.scope.encode(),
             youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
             diagnostic_history="on" if self.incidents.persistent else "off",
@@ -998,6 +1030,10 @@ class App:
         """Apply the same verified Tor exit change in either interface."""
         session = self.session if self.tor_ready else None
         exits = session.exits if session and not session.stop.is_set() else None
+        if exits and session and session.scope.mode != "local":
+            raise ValueError(
+                "Для смены выхода остановите системный TOR и выберите страну до подключения."
+            )
         if exits and self.video.stable and self.backup.watching():
             if not self.video.allow_change:
                 raise ValueError("Просмотр защищён. Разрешите смену IP в «Производительности Tor».")
@@ -1274,6 +1310,15 @@ class App:
         self.simple.failed_operation = ""
         try:
             settings = prepared or self._settings_snapshot()
+            scope = (
+                TorScope.read(settings.tor_scope)
+                if settings.mode == "tor" and not temporary
+                else TorScope()
+            )
+            if scope.mode != "local":
+                if self.advanced.busy:
+                    raise ValueError("Остановите каскад перед запуском системного TOR.")
+                tun_preflight(self.entry)
             if settings.mode == "zapret" and self.advanced.busy:
                 raise ValueError("Сначала завершите операцию на вкладке «Каскады».")
             if settings.mode != "zapret":
@@ -1369,6 +1414,8 @@ class App:
         self.session.video_feedback = self.backup.feedback
         self.session.recovery.configure(select_key(RECOVERY_MODES, self.recovery_mode.get()))
         self.session.exits = exits
+        self.session.scope = scope
+        self._mode_changed()
         self.session.cover_engine = "tor" if tor else "zapret"
         self.session.cover = CoverTraffic(
             settings.noise(), lambda msg: self.events.put(Update("app", "log", msg))
@@ -1742,8 +1789,10 @@ class App:
                 if not self.pending and self.return_mode is not None:
                     self.mode.set(self.return_mode)
                     self.return_mode = None
+                if not self.pending:
                     self._mode_changed()
-                self._refresh_controls()
+                else:
+                    self._refresh_controls()
             elif event.kind == "exit":
                 self.probe_result.set(event.message)
                 self._log("tor", event.message)
