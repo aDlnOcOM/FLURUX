@@ -6,6 +6,13 @@ namespace Flurux.Desktop;
 
 public partial class App : Application
 {
+    private static readonly string? Marker = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
+    private static readonly string? ExpectedId = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
+    internal static bool StableBuild { get; } = Marker != null && System.Text.RegularExpressions.Regex.IsMatch(Marker,
+        @"\Astable-1\.0\.3-[0-9a-f]{40}-[0-9]{1,20}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant)
+        && (string.IsNullOrEmpty(ExpectedId) || Marker == ExpectedId);
+
     private EventWaitHandle? activation;
     private RegisteredWaitHandle? listener;
 
@@ -14,18 +21,10 @@ public partial class App : Application
         if (e.Args is ["--software"])
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         base.OnStartup(e);
-        var marker = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
-        var expectedId = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
-        var stable = marker?.StartsWith("stable-1.0.2-", StringComparison.Ordinal) == true
-            && (string.IsNullOrEmpty(expectedId) || marker == expectedId);
         if (e.Args is ["--self-test"])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            var expected = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
-            var build = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-                .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
-            if (!string.IsNullOrEmpty(expected) && expected != build)
+            if (!string.IsNullOrEmpty(ExpectedId) && ExpectedId != Marker)
             {
                 Shutdown(12);
                 return;
@@ -36,7 +35,7 @@ public partial class App : Application
         try
         {
             activation = new EventWaitHandle(false, EventResetMode.AutoReset,
-                stable ? @"Local\FLURUX.Desktop.Stable" : @"Local\FLURUX.Desktop.Dev.102", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
+                StableBuild ? @"Local\FLURUX.Desktop.Stable" : @"Local\FLURUX.Desktop.Dev.103", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
             if (!first)
             {
                 activation.Set();
@@ -56,7 +55,7 @@ public partial class App : Application
             or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show("Windows не разрешила создать локальный сеанс. Код " + ex.HResult,
-                "FLURUX 1.0.2", MessageBoxButton.OK, MessageBoxImage.Error);
+                "FLURUX 1.0.3", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

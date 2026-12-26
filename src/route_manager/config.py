@@ -105,6 +105,7 @@ class Settings:
     youtube_feedback: str = "on"
     tor_video: str = ""
     tor_scope: str = field(default="", repr=False)
+    tor_recheck: str = "on"
     setup_history: str = "{}"
     motion: str = "system"
     diagnostic_history: str = "on"

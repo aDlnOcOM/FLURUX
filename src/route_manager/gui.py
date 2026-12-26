@@ -153,6 +153,7 @@ class App:
         self.exit_country = saved.exit_country
         self.video = TorVideo.read(saved.tor_video)
         self.scope_error = ""
+        self.tor_recheck = saved.tor_recheck == "on"
         try:
             self.scope = TorScope.read(saved.tor_scope)
         except ValueError:
@@ -973,6 +974,7 @@ class App:
             youtube_quality=self.backup.quality,
             tor_video=self.video.encode(),
             tor_scope=self.scope_error or self.scope.encode(),
+            tor_recheck="on" if self.tor_recheck else "off",
             youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
             diagnostic_history="on" if self.incidents.persistent else "off",
@@ -1415,6 +1417,7 @@ class App:
         self.session.recovery.configure(select_key(RECOVERY_MODES, self.recovery_mode.get()))
         self.session.exits = exits
         self.session.scope = scope
+        self.session.tor_recheck = settings.tor_recheck == "on"
         self._mode_changed()
         self.session.cover_engine = "tor" if tor else "zapret"
         self.session.cover = CoverTraffic(

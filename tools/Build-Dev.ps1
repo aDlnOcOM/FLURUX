@@ -10,9 +10,9 @@ $repo = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Runtime).Path
 $output = Join-Path $repo 'artifacts\dev'
 $common = $output
-$output = Join-Path $repo 'artifacts\release-1.0.2'
+$output = Join-Path $repo 'artifacts\release-1.0.3'
 $originalID = $env:FLURUX_BUILD_ID
-$setup = Join-Path $output 'FLURUX-1.0.2-Setup-x64.exe'
+$setup = Join-Path $output 'FLURUX-1.0.3-Setup-x64.exe'
 Push-Location -LiteralPath $repo
 try {
     if ($Stable) {
@@ -22,11 +22,15 @@ try {
         throw 'MSI replaces the installed product. Use -Stable on a clean release revision.'
     }
     & .\tools\Build-M1.ps1 -Stable:$Stable
-    if (-not $Stable) { return }
+    if (-not $Stable) {
+        & .\.venv\Scripts\python.exe -B .\packaging\build_preview.py $archive
+        if ($LASTEXITCODE -ne 0) { throw "Development desktop failed ($LASTEXITCODE)" }
+        return
+    }
     $testArgs = @()
     if ($Standalone) {
         $output = Join-Path $output 'full'
-        $setup = Join-Path $output 'FLURUX-1.0.2-Full-STANDALONE-x64.exe'
+        $setup = Join-Path $output 'FLURUX-1.0.3-Full-STANDALONE-x64.exe'
         $testArgs += @('--standalone', (Resolve-Path -LiteralPath $Standalone).Path)
     }
     if ($TestInstaller) { $testArgs += '--test-dialog' }

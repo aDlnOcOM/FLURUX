@@ -117,6 +117,8 @@ internal static class Program
         };
         window.Show();
         await Until(() => model.Online && model.CanAct);
+        Check(window.BuildLabel.Text.EndsWith("DEV", StringComparison.Ordinal) != Flurux.Desktop.App.StableBuild,
+            "visible development channel");
         Check(model.Simple && !model.CanExport, "Dumb-mode");
         Click(window.CoreButton);
         await Until(() => model.Running && model.CanAct && window.MovingBlocks == 0);
@@ -138,7 +140,7 @@ internal static class Program
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
         await Until(() => window.MovingBlocks == 0);
         Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
-        Capture(window, folder, "FLURUX-1.0.2");
+        Capture(window, folder, "FLURUX-1.0.3");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -154,7 +156,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-1.0.2-detail");
+        Capture(window, folder, "FLURUX-1.0.3-detail");
         var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
             window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");
@@ -212,6 +214,19 @@ internal static class Program
             await Until(() => Children<TextBox>(window.EditorBody).Count(box => box.IsEnabled && !box.IsReadOnly) >= 2);
             await Task.Delay(250);
             Capture(window,folder,"tor-scope");
+            Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock {Text: "Проверить правило…"}));
+            await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
+            var example = Children<TextBox>(window.EditorBody)
+                .Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Домен без https://");
+            example.Text = "shop.example.ru";
+            Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Рассчитать маршрут" }));
+            await Until(() => Children<TextBlock>(window.EditorBody).Any(b => b.Text.Contains("Домены РФ · ru")));
+            Check(Children<TextBlock>(window.EditorBody).Any(b => b.Text.Contains("Напрямую · виден ваш IP")),
+                "offline TOR rule preview in nested editor");
+            Capture(window,folder,"tor-preview");
+            Click(window.EditorBack);
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            Check(Children<ComboBox>(window.EditorBody).Single().SelectedIndex == 3, "TOR draft restored after preview");
             Click(window.EditorBack);
             await Until(() => window.Home.IsVisible && state.Editor == null);
             window.MultiPath.IsChecked = false;
@@ -268,7 +283,7 @@ internal static class Program
                         b.Content is TextBlock { Text: "Оборудование без названий моделей" }));
                     ((IToggleProvider)undo.GetPattern(PatternInterface.Toggle)!).Toggle();
                     await Until(() => !Files().Items.Contains("hardware.json") &&
-                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.0.2")));
+                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.0.3")));
                     Check(Files().SelectedItem is "summary.txt", "removing hardware restores the redacted summary");
                     Click(window.EditorBack);
                     await Until(() => state.Editor?.Key == "dialog1");

@@ -16,6 +16,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from route_manager import route_trace
+from route_manager.operation_detail import REASONS
 from route_manager.security import (
     check_engine,
     guard_path,
@@ -61,7 +62,6 @@ _ERRORS = {
     1223: "Включение системного Tor отменено.",
     1067: "Системный адаптер Tor остановлен. Проверьте другие VPN и права Windows.",
     1460: "Адаптер Tor не подтвердил запуск.",
-    1231: "Windows не направила IPv4 и IPv6 в адаптер TOR.",
 }
 
 
@@ -167,6 +167,16 @@ def _receive(handle: int) -> bytes | None:
     return packet.raw[: size.value]
 
 
+class RouteChange(OSError):
+    """Report the missing Windows route separately from a stopped helper."""
+
+    def __init__(self, reason: str, code: int = 0) -> None:
+        super().__init__(REASONS[reason])
+        self.incident_reason = reason
+        if code:
+            self.winerror = code
+
+
 class ReleaseError(OSError):
     """Windows did not confirm an explicit release of the TOR lock."""
 
@@ -177,7 +187,7 @@ def _adapter_error(code: int) -> OSError:
         message += " После сбоя откройте «Маршрутизация TOR» → «Снять блокировку TOR»."
     error = OSError(message)
     error.winerror = code
-    route_trace.failure(error)
+    route_trace.failure(error, "user_stop" if code == 1223 else "tun_stopped")
     return error
 
 
@@ -185,13 +195,15 @@ def verify_interfaces() -> None:
     """Verify that Windows selects this TUN for both address families."""
     luid = ct.c_uint64()
     index = wt.DWORD()
-    if (
-        _IP.ConvertInterfaceAliasToLuid("FLURUX-Tor", ct.byref(luid))
-        or _IP.ConvertInterfaceLuidToIndex(ct.byref(luid), ct.byref(index))
-        or not index.value
-        or any(route_interface(ip) != index.value for ip in ("1.1.1.1", "2606:4700:4700::1111"))
-    ):
-        raise _adapter_error(1231)
+    code = _IP.ConvertInterfaceAliasToLuid("FLURUX-Tor", ct.byref(luid))
+    if not code:
+        code = _IP.ConvertInterfaceLuidToIndex(ct.byref(luid), ct.byref(index))
+    if code or not index.value:
+        raise RouteChange("tun_missing", code & 0xFFFFFFFF)
+    ipv4 = route_interface("1.1.1.1") == index.value
+    ipv6 = route_interface("2606:4700:4700::1111") == index.value
+    if not (ipv4 and ipv6):
+        raise RouteChange("tun_ipv6" if ipv4 else "tun_ipv4" if ipv6 else "tun_both")
 
 
 def check_adapter(handle: int) -> None:
@@ -256,6 +268,7 @@ def adapter(
         release_failure: OSError | None = None
         if child and connected and user_stop and user_stop():
             try:
+                route_trace.mark("tun_release")
                 _send(pipe, b"stop")
                 if not wait_handle(child, 20000):
                     raise TimeoutError("Не удалось подтвердить снятие блокировки Tor.")
@@ -264,7 +277,7 @@ def adapter(
                     raise _adapter_error(code)
             except OSError as exc:
                 release_failure = exc
-                route_trace.failure(exc)
+                route_trace.failure(exc, "tun_release_failed")
         close_handle(pipe)
         if child:
             try:

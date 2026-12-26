@@ -360,6 +360,7 @@ def validate_preferences(settings: Settings) -> None:
     """Reject broken nested settings before the desktop can substitute default answers."""
     for value, choices in (
         (settings.dumb_mode, SWITCH),
+        (settings.tor_recheck, SWITCH),
         (settings.recovery_mode, RECOVERY),
         (settings.youtube_opening, OPENINGS),
         (settings.youtube_backup, BACKUP),

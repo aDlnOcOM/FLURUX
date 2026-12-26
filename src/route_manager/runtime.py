@@ -28,6 +28,7 @@ from route_manager.flurux_runtime import run_adaptive
 from route_manager.flurux_service_report import ReviewScope
 from route_manager.incident_history import IncidentHistory
 from route_manager.noise import CoverTraffic, Noise
+from route_manager.operation_detail import REASONS
 from route_manager.private_files import private_directory, private_session
 from route_manager.recovery import RecoveryControl
 from route_manager.route_facts import TOR_PHASES, TOR_TLS_WAIT
@@ -36,7 +37,13 @@ from route_manager.tor_access import tor_file_access
 from route_manager.tor_channels import ChannelMonitor
 from route_manager.tor_exits import TorExits, control_args
 from route_manager.tor_scope import TorScope
-from route_manager.tor_tun import ReleaseError, adapter, check_adapter, verify_interfaces
+from route_manager.tor_tun import (
+    ReleaseError,
+    RouteChange,
+    adapter,
+    check_adapter,
+    verify_interfaces,
+)
 from route_manager.video_feedback import VideoFeedback
 from route_manager.windows import (
     managed_process,
@@ -160,6 +167,7 @@ class Session:
         self.channels: ChannelMonitor | None = None
         self.monitor_tor = False
         self.scope = TorScope()
+        self.tor_recheck = True
         self.history: IncidentHistory | None = None
         self.simple = False
         self.traces: dict[str, route_trace.Attempt] = {}
@@ -429,7 +437,22 @@ class Session:
                     if tun:
                         check_adapter(tun)
                         if monotonic() >= next_route_check:
-                            verify_interfaces()
+                            try:
+                                verify_interfaces()
+                            except RouteChange as change:
+                                report("Маршрут Windows изменился · проверяю TOR…")
+                                self.emit("tor", "log", str(change))
+                                verify_tun(
+                                    tun,
+                                    self.stop,
+                                    retry=self.tor_recheck,
+                                    report=report,
+                                    change=change,
+                                )
+                                self.emit(
+                                    "tor", "log", "Маршрут Windows и выход Tor проверены повторно."
+                                )
+                                self.emit("tor", "status", "Подключён · 100%", ready=True)
                             next_route_check = monotonic() + 2
                     if exits and exits.current:
                         requested = exits.pending()
@@ -452,6 +475,7 @@ class Session:
                                 if exits and not exits.current:
                                     choose(exits.region)
                                 if self.scope.mode != "local":
+                                    route_trace.mark("tun_helper")
                                     report("Ожидаю подтверждения TUN в Windows…")
                                     tun = active.enter_context(
                                         adapter(
@@ -465,7 +489,9 @@ class Session:
                                         )
                                     )
                                     report("Проверяю маршрут Windows через Tor Project…")
-                                    verify_tun(tun, self.stop)
+                                    verify_tun(
+                                        tun, self.stop, retry=self.tor_recheck, report=report
+                                    )
                                     self.emit("tor", "log", self.scope.summary())
                                     self.emit(
                                         "tor",
@@ -484,22 +510,82 @@ class Session:
                         self.emit("tor", "status", warning)
 
 
-def verify_tun(tun: int, stop: threading.Event) -> None:
-    """Require live TUN routing and an HTTPS Tor exit from a non-proxied application."""
-    try:
+class TorProofError(ValueError):
+    """Reject a negative Tor result separately from a malformed response."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(REASONS[reason])
+        self.incident_reason = reason
+
+
+def _settle_routes(
+    tun: int,
+    stop: threading.Event,
+    retry: bool,
+    report: Callable[[str], None] | None,
+    change: RouteChange | None,
+) -> None:
+    if change is None:
+        try:
+            verify_interfaces()
+            return
+        except RouteChange as exc:
+            change = exc
+    if not retry or change.incident_reason == "tun_missing":
+        raise change
+    route_trace.mark("tun_recheck")
+    for attempt, delay in enumerate((0.5, 1.5), 1):
+        if report:
+            report(f"Проверка маршрутов Windows · {attempt} из 2")
+        if stop.wait(delay):
+            raise InterruptedError("Проверка остановлена.")
         check_adapter(tun)
-        verify_interfaces()
+        try:
+            verify_interfaces()
+            return
+        except RouteChange as exc:
+            if exc.incident_reason == "tun_missing":
+                raise
+    raise change
+
+
+def verify_tun(
+    tun: int,
+    stop: threading.Event,
+    *,
+    retry: bool = True,
+    report: Callable[[str], None] | None = None,
+    change: RouteChange | None = None,
+) -> None:
+    """Reconfirm the exit only under a live guard, after both routes are correct."""
+    route_trace.step(Stage.CHECK)
+    route_trace.mark("tun_routes")
+    if stop.is_set():
+        raise InterruptedError("Проверка остановлена.")
+    check_adapter(tun)
+    try:
+        _settle_routes(tun, stop, retry, report, change)
+        if stop.is_set():
+            raise InterruptedError("Проверка остановлена.")
+        route_trace.mark("tun_exit")
+        if report:
+            report("Проверяю выход через Tor Project…")
         check_route(TOR_CHECK, None, tor_check=True, stop=stop)
         check_adapter(tun)
+        route_trace.mark("tun_routes")
         verify_interfaces()
         if stop.is_set():
             raise InterruptedError("Проверка остановлена.")
+        route_trace.mark("tun_active")
+    except InterruptedError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         # A dead helper can cause a secondary curl error during the probe.
         check_adapter(tun)
-        route_trace.failure(exc)
+        reason = getattr(exc, "incident_reason", "tun_probe_failed")
+        route_trace.failure(exc, reason)
         raise OSError(
-            "Маршрут TOR не подтверждён. Для прямого доступа откройте «Маршрутизация TOR» → «Снять блокировку TOR»."
+            f"Маршрут TOR не подтверждён. {REASONS[reason]} Для прямого доступа откройте «Маршрутизация TOR» → «Снять блокировку TOR»."
         ) from exc
 
 
@@ -528,7 +614,18 @@ def probe_args(url: str, port: int | None, *, tor_check: bool = False) -> list[s
         "38" if port is not None else "18",
     ]
     if tor_check:
-        args.extend(("--no-location", "--proto", "=https", "--fail", "--max-filesize", "8192"))
+        args.extend(
+            (
+                "--no-location",
+                "--proto",
+                "=https",
+                "--fail",
+                "--max-filesize",
+                "8192",
+                "--write-out",
+                "\\n%{http_code}",
+            )
+        )
     else:
         args.extend(("--output", "NUL", "--write-out", "%{http_code}\n%{time_total}"))
     return [*args, "--", url]
@@ -564,15 +661,33 @@ def check_route(
                 process.kill()
                 process.communicate()
         if process.returncode:
+            if tor_check and port is None:
+                # Let verify_tun capture helper failure first if curl failed as a result.
+                error = OSError(REASONS["tun_probe_failed"])
+                setattr(error, "raw_exit", process.returncode)
+                raise error
             route_trace.process_exit(process.returncode)
             raise OSError(stderr.strip() or str(process.returncode))
     if tor_check:
-        status = json.loads(stdout)
-        if not isinstance(status, dict) or status.get("IsTor") is not True:
-            raise ValueError("Tor Project не подтвердил выход через Tor.")
-        ip = status.get("IP")
-        if not isinstance(ip, str) or not ipaddress.ip_address(ip).is_global:
-            raise ValueError("Tor Project не вернул публичный IP.")
+        body, _, code = stdout.rpartition("\n")
+        try:
+            status = json.loads(body)
+            if (
+                code != "200"
+                or not isinstance(status, dict)
+                or type(status.get("IsTor")) is not bool
+            ):
+                raise ValueError
+            ip = status.get("IP")
+            if not isinstance(ip, str) or "%" in ip:
+                raise ValueError
+            address = ipaddress.ip_address(ip)
+            if not address.is_global or address.is_multicast:
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise TorProofError("tor_exit_invalid") from None
+        if not status["IsTor"]:
+            raise TorProofError("tor_exit_direct")
         route_trace.checked(200)
         return f"Tor подтверждён · IP {ip}"
     code, duration = stdout.strip().splitlines()

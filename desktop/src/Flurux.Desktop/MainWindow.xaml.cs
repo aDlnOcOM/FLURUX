@@ -18,6 +18,11 @@ public partial class MainWindow : Window
     internal MainWindow(Dashboard dashboard, WorkspaceClient? workspace = null)
     {
         InitializeComponent();
+        if (!App.StableBuild)
+        {
+            BuildLabel.Text += " · DEV";
+            Title += " · DEV";
+        }
         DataContext = model = dashboard;
         this.workspace = workspace;
         PreviewKeyDown += CoreKeys;

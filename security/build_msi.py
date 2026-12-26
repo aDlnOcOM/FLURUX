@@ -128,6 +128,7 @@ def build(
             "releases/v0.8.2.md",
             "releases/v1.0.0.md",
             "releases/v1.0.1.md",
+            "releases/v1.0.2.md",
             "LICENSE",
             "docs/browser-profiles.ru.md",
             "docs/flowseal-2.0.0-issues.ru.md",

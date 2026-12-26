@@ -98,7 +98,9 @@ class StabilizationTests(TestCase):
             '{"IsTor":true}',
         ):
             process = Mock(
-                returncode=0, communicate=Mock(return_value=(body, "")), poll=Mock(return_value=0)
+                returncode=0,
+                communicate=Mock(return_value=(body + "\n200", "")),
+                poll=Mock(return_value=0),
             )
             with (
                 patch.object(runtime.subprocess, "Popen", return_value=nullcontext(process)),
@@ -117,7 +119,7 @@ class StabilizationTests(TestCase):
         ):
             runtime.verify_tun(7, threading.Event())
         self.assertEqual(error.exception.winerror, 740)
-        failure.assert_called_once_with(error.exception)
+        failure.assert_called_once_with(error.exception, "tun_stopped")
 
     def test_stop_and_failures(self) -> None:
         for scenario in ("stop", "process", "pipe", "guard", "owner"):

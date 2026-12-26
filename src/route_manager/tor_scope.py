@@ -62,7 +62,8 @@ def ru_networks() -> tuple[str, ...]:
     return tuple(map(str, nets))
 
 
-def _program(value: str) -> str:
+def program_name(value: str) -> str:
+    """Validate a literal Windows executable name or its complete path."""
     path = PureWindowsPath(value)
     if (
         not 4 < len(value) <= 512
@@ -102,7 +103,7 @@ class Targets:
         fields: dict[str, list[str]] = {}
         for row in self.programs.splitlines():
             if row.strip():
-                path = _program(row.strip())
+                path = program_name(row.strip())
                 # sing-box compares literal paths case-sensitively, unlike Windows.
                 # Quote all user text. Only the generated basename boundary can vary.
                 start = "^" if "\\" in path else r"(?:^|\\)"
@@ -182,6 +183,20 @@ class TorScope:
         return SCOPES[self.mode] + " · TCP через Tor. На этом пути UDP и QUIC заблокированы."
 
 
+def rule_groups(scope: TorScope) -> list[tuple[str, dict[str, list[str]]]]:
+    """Return the ordered match groups used by both the adapter and the offline preview."""
+    if scope.mode not in ("include", "exclude"):
+        return []
+    custom = scope.include if scope.mode == "include" else scope.exclude
+    groups = [("custom", selector) for selector in custom.selectors()]
+    if scope.mode == "exclude":
+        if scope.ru_domains:
+            groups.append(("ru_domains", {"domain_suffix": list(RU_DOMAINS)}))
+        if scope.ru_ips:
+            groups.append(("ru_ips", {"ip_cidr": list(ru_networks())}))
+    return groups
+
+
 def tun_config(
     scope: TorScope, port: int, bypass: list[str], *, probe: Path | None = None
 ) -> dict[str, object]:
@@ -207,13 +222,7 @@ def tun_config(
                     "outbound": "tor",
                 }
             )
-        selectors = getattr(scope, scope.mode).selectors()
-        if scope.mode == "exclude":
-            if scope.ru_domains:
-                selectors.append({"domain_suffix": list(RU_DOMAINS)})
-            if scope.ru_ips:
-                selectors.append({"ip_cidr": list(ru_networks())})
-        for match in selectors:
+        for _, match in rule_groups(scope):
             if scope.mode == "include":
                 rules.append({**match, "network": "tcp", "action": "route", "outbound": "tor"})
                 rules.append({**match, "action": "reject"})

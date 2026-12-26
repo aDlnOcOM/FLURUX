@@ -499,6 +499,48 @@ class DashboardTests(unittest.TestCase):
             self.view.execute("back", "")
             self.assertIsNone(self.view.snapshot()["editor"])
 
+    def test_tor_preview_keeps_draft_and_forgets_example(self) -> None:
+        """Examine an unsaved exclusion, change the example and return to the same editor."""
+        self.view.execute("route", "TOR")
+        self.view.execute("tor-scope", "")
+        self.root.update()
+
+        def field(name: str) -> Node:
+            nodes = self.fields()
+            return next((n for n in nodes if n.get("name") == name), None) or next(
+                n for n in nodes if n.get("text") == name
+            )
+
+        def press(name: str) -> None:
+            self.view.execute("press", str(field(name)["id"]))
+            self.root.update()
+
+        def edit(name: str, value: str) -> None:
+            self.view.execute("edit", f"{field(name)['id']}:{value}")
+            self.root.update()
+
+        selection = field("Область действия TOR")
+        self.view.execute("pick", f"{selection['id']}:3")
+        self.root.update()
+        edit("Сайты и сети TOR", "site.test")
+        press("Повторить проверку при смене маршрута")
+        press("Проверить правило…")
+        edit("Домен без https://", "private.site.test")
+        press("Рассчитать маршрут")
+        self.assertTrue(field("Напрямую · виден ваш IP"))
+        self.assertTrue(field("Ваш домен · site.test"))
+        edit("Домен без https://", "else.test")
+        self.assertFalse(any(n.get("text") == "Напрямую · виден ваш IP" for n in self.fields()))
+        press("К спискам")
+        self.assertEqual(field("Сайты и сети TOR")["text"], "site.test")
+        self.assertEqual(self.app.scope.mode, "local")
+        press("Сохранить")
+        saved = load_settings(self.app.settings_path)
+        self.assertNotIn("private.site.test", saved.tor_scope)
+        self.assertIn("site.test", saved.tor_scope)
+        self.assertEqual(saved.tor_recheck, "off")
+        self.assertEqual(self.app._settings_snapshot().tor_recheck, "off")
+
     def test_tor_scope_and_paths(self) -> None:
         """Save two independent lists in the hosted editor and check both controls."""
         from route_manager.tor_scope import TorScope

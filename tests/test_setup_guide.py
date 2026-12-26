@@ -173,6 +173,7 @@ class GuideTests(TestCase):
             ("tor_scope", '{"mode":"device","include":{},"exclude":{}}'),
             ("tor_video", '{"priority":"invalid"}'),
             ("tor_video", "{}"),
+            ("tor_recheck", "yes"),
             ("transport", "unknown"),
             ("socks_port", "100000"),
         ):
