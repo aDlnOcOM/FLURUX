@@ -238,6 +238,12 @@ def check(setup: Path, root: Path) -> None:
     saved = load_settings(settings)
     if saved.dumb_mode != "off" or saved.motion != "reduced" or saved.exit_country != "DE":
         raise ValueError("Dashboard choices were not saved")
+    if json.loads(saved.desktop_layout) != {
+        "density": "compact",
+        "menu": "icons",
+        "pins": ["tests"],
+    }:
+        raise ValueError("Desktop layout was not preserved")
     scope = TorScope.read(saved.tor_scope)
     if (
         scope.mode != "exclude"

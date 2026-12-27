@@ -93,6 +93,12 @@ public partial class MainWindow
                 client.Send("open", "help");
                 e.Handled = true;
             }
+            else if (e.Key == Key.Escape && Appearance.IsVisible)
+            {
+                SetAppearance(false);
+                AppearanceButton.Focus();
+                e.Handled = true;
+            }
             else if (e.Key == Key.Escape && Editor.IsVisible) { LeaveEditor(); e.Handled = true; }
             else if (e.Key == Key.Escape && PlanDetails.IsVisible)
             {
@@ -138,6 +144,7 @@ public partial class MainWindow
             if (state.Revision >= workspace!.Sent)
             {
                 model.Simple = state.Simple;
+                DisplayAppearance(state);
                 Route.SelectedItem = state.Route;
                 Country.SelectedItem = DualCountry.SelectedItem = state.Region;
                 Bridge.SelectedItem = DualBridge.SelectedItem = state.Bridge;

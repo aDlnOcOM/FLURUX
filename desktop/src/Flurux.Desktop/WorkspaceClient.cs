@@ -12,6 +12,8 @@ internal sealed record ConnectionSetting(string Name, string Current, string Pla
     public bool Changed => Current != Planned;
 }
 
+internal sealed record DesktopLayout(string Density, string Menu, string[] Pins);
+
 internal sealed record RouteState(
     string Status, string Hint, string Action, bool Enabled, bool Active, bool Simple,
     string CurrentRoute, string Route, string Services, string Profile, string Region, string Bridge,
@@ -19,7 +21,7 @@ internal sealed record RouteState(
     bool Youtube, bool Discord, string Exit, string Recovery, string Reserve, bool Inspecting, string Notice,
     bool FailureAvailable, string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null,
     Dictionary<string,string>? Preferences = null, ConnectionSetting[]? Comparison = null,
-    bool CanPlan = false, string LivePaths = "");
+    bool CanPlan = false, string LivePaths = "", DesktopLayout? Layout = null);
 
 // The user process owns the editor and its route lifetime. No privileged command channel.
 internal sealed class WorkspaceClient(string folder) : IDisposable
@@ -133,6 +135,7 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
             {
                 Sent++;
                 if (!saveButton && !op.StartsWith("plan-", StringComparison.Ordinal) &&
+                    !op.StartsWith("layout-", StringComparison.Ordinal) &&
                     op is not ("mode" or "motion" or "route" or "services" or "region"
                     or "profile" or "bridge" or "voice" or "quic" or "watch" or "remember" or "edit" or "tor-paths"))
                     lastAction = Sent;

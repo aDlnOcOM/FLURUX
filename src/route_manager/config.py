@@ -108,6 +108,7 @@ class Settings:
     tor_recheck: str = "on"
     setup_history: str = "{}"
     motion: str = "system"
+    desktop_layout: str = "{}"
     diagnostic_history: str = "on"
 
     def noise_key(self) -> str:

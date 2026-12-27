@@ -525,6 +525,29 @@ internal static class Program
             Check(Children<ComboBox>(window.EditorBody).Any(b=>b.Items.Count>3), "DNS loaded without native window");
             Click(Section("settings"));
             await Until(() => Active("settings"));
+            Click(window.AppearanceButton);
+            await Until(() => window.Appearance.IsVisible && window.MenuChoice.SelectedIndex == 2);
+            window.DensityChoice.SelectedIndex = 1;
+            window.MotionChoice.SelectedIndex = 1;
+            await Until(() => state.Layout?.Density == "compact" && state.Motion == "reduced");
+            Check(Section("home").Height <= 32 && window.Editor.Margin.Left == 14, "compact navigation and editor");
+            CheckBox Pin(string key) => window.PinChoices.Children.OfType<CheckBox>().Single(box => (string)box.Tag == key);
+            foreach (var key in new[] { "dns", "flurux", "mesh" })
+            {
+                var peer = new CheckBoxAutomationPeer(Pin(key));
+                ((IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!).Toggle();
+                await Until(() => state.Layout!.Pins.Contains(key));
+            }
+            Check(!Pin("tests").IsEnabled && Pin("dns").IsEnabled &&
+                window.EditorNav.Children[1] == Section("dns") && window.EditorNav.Children[3] == Section("mesh"),
+                "pin limit, ordering and unique navigation");
+            Capture(window,folder,"appearance");
+            Click(window.ResetAppearance);
+            await Until(() => state.Layout is { Density: "normal", Menu: "auto", Pins.Length: 0 } && state.Motion == "system");
+            Check(state.Route == "Zapret-FLURUX" && state.Services == "Только YouTube" && window.MenuChoice.SelectedIndex == 0 &&
+                Pin("tests").IsEnabled && window.EditorNav.Children[1] == Section("incidents"),
+                "appearance reset preserves the selected route and services");
+            Click(window.AppearanceButton);
             TextBox LocalPort() => Children<TextBox>(window.EditorBody).Single(b =>
                 System.Windows.Automation.AutomationProperties.GetName(b) == "Порт SOCKS5");
             string savedPort = LocalPort().Text;
@@ -676,6 +699,9 @@ internal static class Program
             Check(true, "minimize and restore");
             // Close in the same dispatcher turn. No delay to let the controller catch up.
             backend.Send("motion","reduced");
+            backend.Send("layout-menu","icons");
+            backend.Send("layout-density","compact");
+            backend.Send("layout-pin","tests");
             backend.Send("region","Германия");
         }
         finally
@@ -690,6 +716,8 @@ internal static class Program
         try
         {
             await Until(() => snapshot != null);
+            Check(snapshot!.Layout is { Menu: "icons", Density: "compact", Pins: ["tests"] },
+                "navigation preferences survive immediate close and restart");
             Check(!snapshot!.Simple && snapshot.Motion == "reduced" && snapshot.Region == "Германия" &&
                 snapshot.Route == "Zapret-FLURUX + Tor" && snapshot.Services == "Только YouTube",
                 "preferences survive immediate close and process restart");

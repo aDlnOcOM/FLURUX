@@ -32,7 +32,6 @@ public partial class MainWindow
     private readonly List<TextBlock> navigationLabels = [];
     private readonly TextBlock routesHeading = new() { Text = "МАРШРУТЫ", FontSize = 11,
         FontWeight = FontWeights.SemiBold, Margin = new Thickness(12,8,0,4) };
-    private bool? compactOverride;
     private string currentSection = "";
 
     private void BuildNavigation()
@@ -61,17 +60,9 @@ public partial class MainWindow
             var group = section.Key is "settings" or "help" ? PinnedNav : EditorNav;
             group.Children.Add(button);
         }
-        Sidebar.SizeChanged += (_,e) => {
-            if (!e.HeightChanged) return;
-            var height = Math.Clamp(Math.Floor((e.NewSize.Height - 68) / (navigation.Count + 1)), 30, 44);
-            foreach (var button in navigation.Values) button.Height = height;
-            FindSettings.Height = height;
-        };
-        SizeChanged += (_,e) => {
-            if (!e.WidthChanged) return;
-            if ((e.NewSize.Width < 980) != (e.PreviousSize.Width < 980)) compactOverride = null;
-            LayoutNavigation();
-        };
+        BuildAppearance();
+        Sidebar.SizeChanged += (_,e) => { if (e.HeightChanged) ApplyDensity(); };
+        SizeChanged += (_,e) => { if (e.WidthChanged) LayoutNavigation(); };
         HomeContent.SizeChanged += (_,e) => {
             FullHeading.Visibility = ShowIf(!model.Simple && e.NewSize.Width >= 510);
             FitHero();
@@ -81,7 +72,7 @@ public partial class MainWindow
 
     private void LayoutNavigation()
     {
-        bool compact = compactOverride ?? ActualWidth < 980;
+        bool compact = layout.Menu == "icons" || (layout.Menu == "auto" && ActualWidth < 980);
         Sidebar.Width = compact ? 62 : 194;
         string title = compact ? "Развернуть меню" : "Свернуть меню";
         ToggleSidebar.ToolTip = title;
@@ -92,14 +83,15 @@ public partial class MainWindow
 
     private void ToggleNavigation(object sender, RoutedEventArgs args)
     {
-        compactOverride = Sidebar.Width > 62;
-        LayoutNavigation();
+        workspace?.Send("layout-menu", Sidebar.Width > 62 ? "icons" : "labels");
     }
 
     private void DisplayNavigation(RouteState state)
     {
         string key = state.Editor?.Key ?? "home";
         bool full = !state.Simple;
+        AppearanceButton.Visibility = ShowIf(key is "settings" or "simple");
+        if (key is not ("settings" or "simple")) SetAppearance(false);
         bool available = full && navigation.ContainsKey(key);
         Sidebar.Visibility = ToggleSidebar.Visibility = ShowIf(available);
         SimplePreferences.Visibility = SimpleDiagnostics.Visibility = SimpleHelp.Visibility = ShowIf(!full);
@@ -132,8 +124,9 @@ public partial class MainWindow
     private void CycleTab(int direction)
     {
         // Transient dialogs have their own Back action, and must not trap Ctrl+Tab.
-        var pages = Sections.Where(s => s.Key is not ("incidents" or "tor-scope")).ToArray();
-        int index = Array.FindIndex(pages, s => s.Key == currentSection);
-        Navigate(pages[(index + direction + pages.Length) % pages.Length].Key);
+        var pages = EditorNav.Children.OfType<Button>().Concat(PinnedNav.Children.OfType<Button>())
+            .Select(button => (string)button.Tag).Where(key => key is not ("incidents" or "tor-scope")).ToArray();
+        int index = Array.IndexOf(pages, currentSection);
+        Navigate(pages[(index + direction + pages.Length) % pages.Length]);
     }
 }

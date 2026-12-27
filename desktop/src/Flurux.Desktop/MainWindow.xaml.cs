@@ -29,20 +29,7 @@ public partial class MainWindow : Window
         ShowHome();
         if (workspace != null) InitializeWorkspace(workspace);
         Loaded += async (_, _) => await model.ConnectAsync();
-        SizeChanged += (_, _) =>
-        {
-            bool small = ActualHeight < 640;
-            HomeStatus.FontSize = ActualWidth < 900 || small ? 26 : 34;
-            HomeContent.Margin = small ? new Thickness(16,8,16,8) : new Thickness(24,12,24,14);
-            HomeBar.Margin = new Thickness(0,0,0,small ? 6 : 12);
-            FitHero();
-            HomeIntro.Margin = small ? new Thickness(18,8,0,8) :
-                ActualHeight < 700 ? new Thickness(20,12,0,12) : new Thickness(28,24,0,24);
-            HomeStatus.Margin = small ? new Thickness(0,4,0,3) : new Thickness(0,8,0,6);
-            MainActions.Margin = new Thickness(0,small ? 8 : 15,0,0);
-            Controls.Margin = new Thickness(0,small ? 8 : 12,0,0);
-            Controls.Padding = small ? new Thickness(14,8,14,8) : new Thickness(18,13,18,13);
-        };
+        SizeChanged += (_, _) => ApplyDensity();
         StateChanged += (_, _) =>
         {
             if (WindowState == WindowState.Minimized) transition.Stop();

@@ -15,6 +15,7 @@ from route_manager.config import (
     socks_port,
 )
 from route_manager.countries import REGIONS
+from route_manager.desktop_layout import DesktopLayout
 from route_manager.flurux_policy import MODE, Policy
 from route_manager.playback import QUALITY
 from route_manager.recovery import MODES as RECOVERY
@@ -371,6 +372,7 @@ def validate_preferences(settings: Settings) -> None:
             raise ValueError("Не удалось прочитать параметры интерфейса или резерва.")
     TorScope.read(settings.tor_scope)
     TorVideo.validate_saved(settings.tor_video)
+    DesktopLayout.read(settings.desktop_layout)
     socks_port(settings.socks_port)
     if settings.transport not in TRANSPORTS or settings.exit_country not in REGIONS:
         raise ValueError("Проверьте транспорт и страну выхода Tor.")

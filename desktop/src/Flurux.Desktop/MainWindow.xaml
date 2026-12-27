@@ -447,10 +447,45 @@
       <DockPanel x:Name="EditorHead" Margin="0,0,0,10">
         <Button x:Name="EditorBack" DockPanel.Dock="Left" Click="ReturnToPage" Content="← Назад" Style="{StaticResource Nav}" ToolTip="Назад · Esc"/>
         <TextBlock DockPanel.Dock="Right" Style="{StaticResource Code}" VerticalAlignment="Center" Text="ESC" Margin="12,0,6,0"/>
+        <Button x:Name="AppearanceButton" DockPanel.Dock="Right" Content="Вид окна" Style="{StaticResource Nav}"
+                AutomationProperties.Name="Настроить вид окна" Visibility="Collapsed" Click="ToggleAppearance"/>
         <TextBlock x:Name="EditorTitle" VerticalAlignment="Center" FontSize="21" FontWeight="SemiBold" Margin="10,0,0,0" TextWrapping="Wrap"/>
       </DockPanel>
       <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel x:Name="EditorBody" Margin="0,0,6,6"/>
+        <StackPanel>
+          <Border x:Name="Appearance" Background="#191C21" Padding="16,13" CornerRadius="8"
+                  Margin="0,0,6,12" Visibility="Collapsed">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,8">
+                <Button x:Name="ResetAppearance" DockPanel.Dock="Right" Style="{StaticResource Nav}" Content="Сбросить вид"
+                        ToolTip="Вернуть обычную плотность и автоматический вид меню, убрать закрепления и использовать анимацию Windows"
+                        Click="ResetLayout"/>
+                <TextBlock Text="Вид окна" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              </DockPanel>
+              <UniformGrid x:Name="AppearanceRow" Columns="3" Rows="1">
+                <StackPanel Margin="0,0,6,0">
+                  <TextBlock Text="Плотность" Style="{StaticResource Label}"/>
+                  <ComboBox x:Name="DensityChoice" AutomationProperties.Name="Плотность интерфейса" SelectionChanged="AppearanceChoice"/>
+                </StackPanel>
+                <StackPanel x:Name="MenuColumn" Margin="0,0,6,0">
+                  <TextBlock Text="Боковое меню" Style="{StaticResource Label}"/>
+                  <ComboBox x:Name="MenuChoice" AutomationProperties.Name="Боковое меню" SelectionChanged="AppearanceChoice"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Анимация" Style="{StaticResource Label}"/>
+                  <ComboBox x:Name="MotionChoice" AutomationProperties.Name="Анимация интерфейса" SelectionChanged="AppearanceChoice"/>
+                </StackPanel>
+              </UniformGrid>
+              <StackPanel x:Name="PinsPanel" Margin="0,14,0,0">
+                <TextBlock x:Name="PinsNote" TextWrapping="Wrap" Foreground="{StaticResource Gold}" AutomationProperties.LiveSetting="Polite"/>
+                <WrapPanel x:Name="PinChoices" Margin="0,5,0,0"/>
+              </StackPanel>
+              <TextBlock Text="Изменения сохраняются сразу. Сброс вида сохраняет маршруты и профили."
+                         TextWrapping="Wrap" Style="{StaticResource Label}" FontSize="13" Margin="0,10,0,0"/>
+            </StackPanel>
+          </Border>
+          <StackPanel x:Name="EditorBody" Margin="0,0,6,6"/>
+        </StackPanel>
       </ScrollViewer>
       <TextBlock x:Name="EditorError" Grid.Row="2" Foreground="{StaticResource Gold}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
     </Grid>

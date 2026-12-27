@@ -498,6 +498,56 @@ class DashboardTests(unittest.TestCase):
         self.view.execute("mode", "on")
         self.assertEqual(self.view.snapshot()["preferences"], {})
 
+    def test_layout_is_persistent_bounded_and_independent_of_routes(self) -> None:
+        from route_manager.desktop_layout import DesktopLayout
+
+        self.view.execute("region", "Германия")
+        self.view.execute("route", "Zapret-FLURUX + Tor")
+        original = load_settings(self.app.settings_path)
+        self.view.execute("motion", "off")
+        self.view.execute("layout-menu", "icons")
+        self.view.execute("layout-density", "compact")
+        for key in ("dns", "tests", "mesh"):
+            self.view.execute("layout-pin", key)
+        expected = DesktopLayout("compact", "icons", ("dns", "tests", "mesh"))
+        self.assertEqual(self.app.desktop_layout, expected)
+        self.assertEqual(self.app._settings_snapshot().desktop_layout, expected.encode())
+        self.assertEqual(load_settings(self.app.settings_path).desktop_layout, expected.encode())
+        for key in ("secret", "home", "log"):
+            with self.assertRaises(ValueError):
+                self.view.execute("layout-pin", key)
+        with patch("route_manager.workspace.save_settings", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.view.execute("layout-reset", "")
+        self.assertEqual(self.app.desktop_layout, expected)
+        self.assertEqual(self.app.motion.preference, "off")
+        self.view.execute("layout-pin", "tests")
+        self.assertEqual(self.app.desktop_layout.pins, ("dns", "mesh"))
+        self.view.execute("layout-reset", "")
+        self.assertEqual(self.app.motion.preference, "system")
+        self.assertEqual(
+            load_settings(self.app.settings_path),
+            replace(original, motion="system", desktop_layout=DesktopLayout().encode()),
+        )
+
+    def test_layout_accepts_existing_profiles_and_rejects_untrusted_keys(self) -> None:
+        from route_manager.desktop_layout import DesktopLayout
+        from route_manager.setup_guide import validate_preferences
+
+        self.assertEqual(DesktopLayout.read("{}"), DesktopLayout())
+        for raw in (
+            '{"pins":["log","log"]}',
+            '{"pins":"dns"}',
+            '{"density":"tiny"}',
+            '{"menu":null}',
+            '{"pins":[{}]}',
+            '{"route":"TOR"}',
+        ):
+            with self.assertRaises(ValueError):
+                validate_preferences(
+                    replace(load_settings(self.app.settings_path), desktop_layout=raw)
+                )
+
     def test_hidden_controllers(self) -> None:
         """Load forms including nested tabs without mapping Tk or losing the active form."""
         for page in (

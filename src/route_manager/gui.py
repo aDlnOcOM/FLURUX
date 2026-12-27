@@ -34,6 +34,7 @@ from route_manager.config import (
 )
 from route_manager.countries import REGIONS
 from route_manager.desktop_instance import WindowRequests
+from route_manager.desktop_layout import DesktopLayout
 from route_manager.diagnostics_gui import DiagnosticsPanel
 from route_manager.exit_gui import edit_exit
 from route_manager.flurux_checks_gui import ServicePanel
@@ -141,6 +142,7 @@ class App:
             raise SettingsReadError(self.settings_path) from exc
         startup.advance(startup.Step.WIDGETS)
         self.setup_history = saved.setup_history
+        self.desktop_layout = DesktopLayout.read(saved.desktop_layout)
         keep_history = not admin and startup.history_allowed(saved.diagnostic_history == "on")
         self.incidents = IncidentHistory(data, keep=keep_history)
         self.session_log = SessionLog(data, self.incidents.session, keep=keep_history, admin=admin)
@@ -977,6 +979,7 @@ class App:
             tor_recheck="on" if self.tor_recheck else "off",
             youtube_feedback="on" if self.backup.use_video.get() else "off",
             motion=self.motion.preference,
+            desktop_layout=self.desktop_layout.encode(),
             diagnostic_history="on" if self.incidents.persistent else "off",
             noise_profiles=self.noise_profiles,
             exit_country=self.exit_country,

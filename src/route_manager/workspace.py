@@ -484,6 +484,16 @@ class Workspace:
                 app.settings_path, replace(load_settings(app.settings_path), motion=value)
             )
             app.motion.apply_preference(value)
+        elif op.startswith("layout-"):
+            layout = app.desktop_layout.edit(op, value)
+            saved = load_settings(app.settings_path)
+            motion = "system" if op == "layout-reset" else saved.motion
+            save_settings(
+                app.settings_path, replace(saved, desktop_layout=layout.encode(), motion=motion)
+            )
+            app.desktop_layout = layout
+            if op == "layout-reset":
+                app.motion.apply_preference(motion)
         elif (not active or planned) and (
             (op in CHOICES and value in CHOICES[op]) or (op in FLAGS and value in ("on", "off"))
         ):
@@ -608,6 +618,7 @@ class Workspace:
             "watch": p.watch.get(),
             "remember": p.remember.get(),
             "motion": app.motion.preference,
+            "layout": asdict(app.desktop_layout),
             "tor": app.tor_ready,
             "comparison": self._comparison(),
             "can_plan": self._can_plan(),
