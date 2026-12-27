@@ -31,9 +31,17 @@ public partial class MainWindow : Window
         Loaded += async (_, _) => await model.ConnectAsync();
         SizeChanged += (_, _) =>
         {
-            var compact = ActualHeight < 700;
-            HomeStatus.FontSize = ActualWidth < 900 ? 26 : 34;
-            HomeIntro.Margin = compact ? new Thickness(20,12,0,12) : new Thickness(28,24,0,24);
+            bool small = ActualHeight < 640;
+            HomeStatus.FontSize = ActualWidth < 900 || small ? 26 : 34;
+            HomeContent.Margin = small ? new Thickness(16,8,16,8) : new Thickness(24,12,24,14);
+            HomeBar.Margin = new Thickness(0,0,0,small ? 6 : 12);
+            MainHero.MinHeight = small ? 155 : 205;
+            HomeIntro.Margin = small ? new Thickness(18,8,0,8) :
+                ActualHeight < 700 ? new Thickness(20,12,0,12) : new Thickness(28,24,0,24);
+            HomeStatus.Margin = small ? new Thickness(0,4,0,3) : new Thickness(0,8,0,6);
+            MainActions.Margin = new Thickness(0,small ? 8 : 15,0,0);
+            Controls.Margin = new Thickness(0,small ? 8 : 12,0,0);
+            Controls.Padding = small ? new Thickness(14,8,14,8) : new Thickness(18,13,18,13);
         };
         StateChanged += (_, _) =>
         {
@@ -76,6 +84,7 @@ public partial class MainWindow : Window
     private async void ShowTest(object sender, RoutedEventArgs e)
     {
         if (prompt != null || CoreOverlay.IsVisible) return;
+        Sidebar.IsEnabled = ToggleSidebar.IsEnabled = false;
         CoreOverlay.Visibility = Visibility.Visible;
         AnimatePage([CoreCard]);
         _ = RefreshTorInterfaceAsync();
@@ -112,6 +121,7 @@ public partial class MainWindow : Window
         if (CoreOverlay.Visibility != Visibility.Visible) return;
         transition.Stop();
         CoreOverlay.Visibility = Visibility.Collapsed;
+        Sidebar.IsEnabled = ToggleSidebar.IsEnabled = prompt == null;
         if (CoreButton.IsVisible) CoreButton.Focus();
     }
 

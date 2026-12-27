@@ -210,7 +210,7 @@ internal static class Program
         {
             await Until(() => state != null && window.Connect.IsEnabled);
             Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
-            Check(state!.Simple && !state.Active && state.Status == "Отключено", "real workspace ready");
+            Check(state!.Simple && !state.Active && state.Status == "Отключено" && !window.Sidebar.IsVisible && window.SimplePreferences.IsVisible, "real workspace ready");
             Capture(window,folder,"home");
             Check(window.TorRouting.IsVisible && state.Route == "TOR", "dedicated TOR route");
             window.MultiPath.IsChecked = true;
@@ -444,10 +444,20 @@ internal static class Program
             await Until(() => state.Services == "Только YouTube" && !window.Voice.IsEnabled);
             var toggle = new CheckBoxAutomationPeer(window.ModeToggle);
             ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
-            await Until(() => !state.Simple && window.Tools.IsVisible);
+            await Until(() => !state.Simple && window.Sidebar.IsVisible);
+            Button Section(string key) => Children<Button>(window.Sidebar).Single(b => b.Tag as string == key);
+            bool Active(string key) => System.Windows.Automation.AutomationProperties.GetItemStatus(Section(key)) == "Открыто";
+            Check(Active("home") && window.PinnedNav.IsVisible && window.Sidebar.ActualWidth > 150 &&
+                !window.SimplePreferences.IsVisible && !window.Tools.IsVisible &&
+                Children<Button>(window.Sidebar).All(b => b.Focusable && !string.IsNullOrEmpty(
+                    System.Windows.Automation.AutomationProperties.GetName(b))), "full navigation has accessible names and a single home marker");
             Capture(window,folder,"full");
-            backend.Send("open","cascade");
-            await Until(() => window.EditorNav.IsVisible);
+            Click(window.ToggleSidebar);
+            await Until(() => window.Sidebar.ActualWidth < 80);
+            Click(window.ToggleSidebar);
+            await Until(() => window.Sidebar.ActualWidth > 150);
+            Click(Section("cascade"));
+            await Until(() => state.Editor?.Key == "cascade" && Active("cascade"));
             await Until(() => window.MovingBlocks == 0);
             Capture(window,folder,"navigation");
             var nested = Children<Button>(window.EditorBody).First(b => b.Content is string label && label.StartsWith("Вход"));
@@ -455,12 +465,95 @@ internal static class Program
             Click(nested);
             await Until(() => state.Editor?.Path != path);
             Check(window.Editor.IsVisible && Children<PasswordBox>(window.EditorBody).Any(), "nested route tab and masked password");
-            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "dns"));
+            Click(Section("dns"));
             await Until(() => state.Editor?.Key == "dns");
             Check(Children<ComboBox>(window.EditorBody).Any(b=>b.Items.Count>3), "DNS loaded without native window");
-            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "settings"));
-            await Until(() => state.Editor?.Key == "settings");
-            Click(window.EditorNav.Children.OfType<Button>().First(b => (string)b.Tag == "zapret"));
+            Click(Section("settings"));
+            await Until(() => Active("settings"));
+            TextBox LocalPort() => Children<TextBox>(window.EditorBody).Single(b =>
+                System.Windows.Automation.AutomationProperties.GetName(b) == "Порт SOCKS5");
+            string savedPort = LocalPort().Text;
+            LocalPort().Text = "19876";
+            Click(Section("mesh"));
+            await Until(() => Active("mesh"));
+            Click(Section("log"));
+            await Until(() => Active("log"));
+            Click(Section("home"));
+            await Until(() => Active("home") && window.Home.IsVisible);
+            Click(Section("settings"));
+            await Until(() => Active("settings"));
+            Check(LocalPort().Text == "19876", "fast page switch preserves pending editor changes");
+            LocalPort().Text = savedPort;
+            Click(Section("home"));
+            await Until(() => Active("home"));
+
+            void SearchKey(Key key)
+            {
+                var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), Environment.TickCount, key)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                window.RaiseEvent(args);
+                if (!args.Handled) throw new InvalidOperationException("unhandled search key " + key);
+            }
+
+            void PickSetting(string name)
+            {
+                if (!window.Finder.IsVisible) Click(window.FindSettings);
+                window.Query.Text = name;
+                Check(window.Finder.IsVisible && window.Matches.SelectedIndex == 0, "search results for " + name);
+                SearchKey(Key.Enter);
+            }
+            Click(window.FindSettings);
+            SearchKey(Key.Down);
+            Check(window.Matches.SelectedIndex == 1, "Down selects a search result from the input");
+            SearchKey(Key.Up);
+            Check(window.Matches.SelectedIndex == 0, "Up restores the first result");
+            window.Query.Text = "нет такой настройки";
+            Check(window.Matches.Items.Count == 0 && window.NoMatch.IsVisible && !window.WorkspaceHost.IsEnabled,
+                "empty search keeps the underlying workspace inactive");
+            window.Query.Text = "";
+            await Task.Delay(150);
+            Capture(window,folder,"search");
+            int lastResult = window.Matches.Items.Count - 1;
+            window.Matches.SelectedIndex = lastResult;
+            window.Matches.ScrollIntoView(window.Matches.SelectedItem);
+            SearchKey(Key.Enter);
+            await Until(() => Active("help"));
+            Click(window.EditorBack);
+            await Until(() => window.Finder.IsVisible);
+            Check(window.Matches.SelectedIndex == lastResult && FocusManager.GetFocusedElement(window) is ListBoxItem &&
+                Children<ScrollViewer>(window.Matches).First().VerticalOffset > 0,
+                "search returns to the focused result and keeps scroll position");
+            PickSetting("путь");
+            await Until(() => state.Editor?.Key == "dialog1" && !window.Sidebar.IsVisible && window.MovingBlocks == 0);
+            Check(FocusManager.GetFocusedElement(window) is CheckBox paths &&
+                System.Windows.Automation.AutomationProperties.GetName(paths) == "Несколько путей · Conflux",
+                "path search focuses Conflux without changing it");
+            Click(window.EditorBack);
+            await Until(() => window.Finder.IsVisible);
+            Check(window.Query.Text == "путь" && window.Matches.SelectedIndex == 0, "Back restores the previous query");
+            PickSetting("исключения");
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            Check(FocusManager.GetFocusedElement(window) == SiteRules() && SiteRules().Text.Contains("saved.example.test"),
+                "exclusion search reaches the saved TOR list");
+            Click(window.EditorBack);
+            await Until(() => window.Finder.IsVisible);
+            PickSetting("порты TLS");
+            await Until(() => state.Editor?.Key == "flurux" && Mentions("Порты TLS") && window.MovingBlocks == 0);
+            Click(window.EditorBack);
+            await Until(() => window.Finder.IsVisible);
+            PickSetting("голос");
+            await Until(() => Active("flurux") && Mentions("Discord · голос") && window.MovingBlocks == 0);
+            Check(FocusManager.GetFocusedElement(window) is CheckBox voice &&
+                System.Windows.Automation.AutomationProperties.GetName(voice) == "Discord · голос и STUN",
+                "voice search opens the rules tab without toggling voice");
+            Capture(window,folder,"search-voice");
+            Click(Section("home"));
+            await Until(() => Active("home") && window.Home.IsVisible);
+            Click(Section("tor-scope"));
+            await Until(() => state.Editor?.Key == "dialog1" && !window.Sidebar.IsVisible);
+            Click(window.EditorBack);
+            await Until(() => Active("home") && window.Home.IsVisible);
+            Click(Section("zapret"));
             await Until(() => state.Editor?.Key == "zapret");
             await Until(() => window.MovingBlocks == 0);
             Check(window.EditorHead.Opacity == 1 && window.EditorBody.Opacity == 1, "rapid navigation settles");
@@ -471,7 +564,27 @@ internal static class Program
             window.Width = 800;
             window.Height = 590;
             await Task.Delay(150);
+            Check(window.Sidebar.ActualWidth < 80 && window.PinnedNav.IsVisible && window.FindLabel.Visibility == Visibility.Collapsed &&
+                window.Connect.TranslatePoint(new Point(0,0),window).Y + window.Connect.ActualHeight < window.ActualHeight - 42,
+                "800x590 keeps compact navigation and Connect in view");
+            Check(window.Components.TranslatePoint(new Point(0,0),window).Y + window.Components.ActualHeight < window.ActualHeight - 42,
+                "small screen shows secondary connection controls");
             Capture(window, folder, "combined");
+            Click(window.FindSettings);
+            await Task.Delay(150);
+            Capture(window,folder,"compact-search");
+            SearchKey(Key.Escape);
+            Check(!window.Finder.IsVisible && window.WorkspaceHost.IsEnabled, "Esc dismisses only search");
+            Click(Section("cascade"));
+            await Until(() => Active("cascade") && window.MovingBlocks == 0);
+            Capture(window,folder,"compact-routes");
+            Click(Section("home"));
+            await Until(() => window.Home.IsVisible && Active("home"));
+            ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
+            await Until(() => state.Simple && window.SimplePreferences.IsVisible && !window.Sidebar.IsVisible);
+            ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
+            await Until(() => !state.Simple && Active("home"));
+            Check(window.Dual.IsVisible && state.Route == "Zapret-FLURUX + Tor", "mode switch keeps combined route");
             backend.Send("motion","on");
             await Until(() => window.Rotor.Moving);
             var frames = window.Rotor.Frames;

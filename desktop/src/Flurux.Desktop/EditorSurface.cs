@@ -108,6 +108,21 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
         finally { applying = false; }
     }
 
+    public bool RevealField(string name, string fallback)
+    {
+        FrameworkElement? Find(string label) => controls.Values.FirstOrDefault(c =>
+            c.IsEnabled && AutomationProperties.GetName(c) == label);
+        var field = Find(name) ?? (fallback.Length == 0 ? null : Find(fallback));
+        if (field == null) return false;
+        host.Dispatcher.InvokeAsync(() =>
+        {
+            if (!field.IsVisible || !field.IsEnabled) return;
+            field.Focus();
+            field.BringIntoView();
+        }, DispatcherPriority.Loaded);
+        return true;
+    }
+
     public void RevealSelection(EditorPage next)
     {
         // Only navigate once. Subsequent status updates must preserve typing and focus.

@@ -1,8 +1,5 @@
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Controls;
-using System.Windows.Automation;
-using System.Windows.Media;
 
 namespace Flurux.Desktop;
 
@@ -17,92 +14,51 @@ public partial class MainWindow
     private void AnimatePage(IEnumerable<FrameworkElement> blocks) =>
         transition.Enter(IsLoaded && WindowState != WindowState.Minimized && Rotor.MotionEnabled && Rotor.Preference != "reduced", blocks);
 
-    private static readonly (string Key,string Title)[] Sections = [
-        ("connection","Маршруты"),("zapret","Zapret"),("flurux","Zapret-FLURUX"),("cascade","Каскады"),
-        ("mesh","Mesh"),("dns","База DNS"),("settings","Настройки"),("log","Журнал"),("tests","Тесты"),("help","Справка")
-    ];
-    private int selectedTab = -1;
-
-    private void BuildNavigation()
-    {
-        foreach (var (key, title) in Sections)
-        {
-            var tab = new Button { Content = title, Style = (Style)FindResource("Nav"), Tag = key, Padding = new Thickness(8,6,8,6) };
-            tab.Click += Page;
-            EditorNav.Children.Add(tab);
-        }
-    }
-
-    private void CycleTab(int direction)
-    {
-        selectedTab = (selectedTab + direction + Sections.Length) % Sections.Length;
-        editorSurface?.Flush();
-        workspace?.Send("open",Sections[selectedTab].Key);
-    }
-
-    private void HighlightSection(int index)
-    {
-        selectedTab = index;
-        EditorNav.Visibility = ShowIf(index >= 0);
-        EditorTitle.Visibility = ShowIf(index < 0);
-        for (int i = 0; i < EditorNav.Children.Count; i++)
-        {
-            var tab = (Button)EditorNav.Children[i];
-            if (i == index)
-            {
-                tab.Background = (Brush)FindResource("Gold");
-                tab.Foreground = Brushes.Black;
-            }
-            else
-            {
-                tab.ClearValue(Control.BackgroundProperty);
-                tab.ClearValue(Control.ForegroundProperty);
-            }
-            AutomationProperties.SetItemStatus(tab,i == index ? "Открыто" : "");
-        }
-    }
-
     private void DisplayEditor(RouteState state)
     {
         var page = state.Editor;
-        ModeToggle.IsEnabled = prompt is null && page?.Key != "guide" && page?.Key.StartsWith("dialog") != true;
+        DisplayNavigation(state);
+        ModeToggle.IsEnabled = !Finder.IsVisible && prompt is null && page?.Key != "guide" && page?.Key.StartsWith("dialog") != true;
         if (page == null)
         {
             if (Editor.Visibility == Visibility.Visible) ShowHome();
+            FinishSearchNavigation(null);
             return;
         }
         DismissCore();
         Home.Visibility = Visibility.Collapsed;
         Editor.Visibility = Visibility.Visible;
-        EditorTitle.Text = page.Title;
+        EditorTitle.Text = Sidebar.IsVisible && navigation.TryGetValue(page.Key, out var tab)
+            ? System.Windows.Automation.AutomationProperties.GetName(tab) : page.Title;
         EditorError.Text = state.Fault;
         EditorError.Visibility = ShowIf(state.Fault.Length > 0);
-        Bottom.Text = page.Title.ToUpperInvariant();
+        Bottom.Text = EditorTitle.Text.ToUpperInvariant();
         BottomRight.Text = "FLURUX  /  1.1.0";
         bool changed = editorSurface!.Show(page);
         editorSurface.Motion(state.Motion,state.Active);
         if (changed)
         {
-            int index = state.Simple ? -1 : Array.FindIndex(Sections, s => s.Key == page.Key);
-            HighlightSection(index);
             EditorScroll.ScrollToHome();
-            if (index < 0) EditorBack.Focus();
-            else ((Button)EditorNav.Children[index]).Focus();
+            if (Sidebar.IsVisible && navigation.TryGetValue(page.Key, out var active)) active.Focus();
+            else EditorBack.Focus();
             editorSurface.RevealSelection(page);
             AnimatePage(editorSurface.Blocks);
         }
+        FinishSearchNavigation(page);
     }
 
     private void ReturnToPage(object sender, RoutedEventArgs e) => LeaveEditor();
     private void LeaveEditor()
     {
         editorSurface?.Flush();
+        if (ReturnToSearch()) return;
         workspace?.Send("back");
     }
 
     private void ShowPrompt(EditorPrompt item)
     {
         DismissCore();
+        HideSearch(true);
         previousFocus = Keyboard.FocusedElement;
         prompt = item;
         QuestionTitle.Text = item.Title;
@@ -111,6 +67,7 @@ public partial class MainWindow
         AnswerNo.Visibility = ShowIf(ask);
         AnswerYes.Content = item.Kind == "yesno" ? "Да" : "ОК";
         AnswerNo.Content = item.Kind == "yesno" ? "Нет" : "Отмена";
+        ToggleSidebar.IsEnabled = Sidebar.IsEnabled = false;
         Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = ModeToggle.IsEnabled = false;
         Question.Visibility = Visibility.Visible;
         (ask ? AnswerNo : AnswerYes).Focus();
@@ -125,6 +82,7 @@ public partial class MainWindow
         prompt = null;
         transition.Stop();
         Question.Visibility = Visibility.Collapsed;
+        ToggleSidebar.IsEnabled = Sidebar.IsEnabled = true;
         Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = true;
         ModeToggle.IsEnabled = routeState != null && routeState.Editor?.Key != "guide" &&
             routeState.Editor?.Key.StartsWith("dialog") != true;

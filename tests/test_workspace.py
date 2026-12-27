@@ -453,6 +453,51 @@ class DashboardTests(unittest.TestCase):
         assert isinstance(editor, dict)
         return flatten(editor["content"])
 
+    def test_setting_links_select_tabs_without_changing_rules(self) -> None:
+        """Reach each indexed tab without saving, connecting or applying changes."""
+        self.view.execute("mode", "off")
+        original = self.app.settings_path.read_bytes()
+        initial = self.view.snapshot()["preferences"]
+        for key, label in (
+            ("flurux-limits", "Порты TLS"),
+            ("flurux-auto", "Повторять подбор после двух сбоев"),
+            ("flurux-rules", "Discord · голос и STUN"),
+        ):
+            with self.subTest(key=key):
+                self.view.execute("open", key)
+                self.root.update()
+                self.assertEqual(self.view.snapshot()["editor"]["key"], "flurux")
+                self.assertTrue(
+                    any(n.get("text") == label or n.get("name") == label for n in self.fields())
+                )
+                self.assertEqual(self.view.snapshot()["preferences"], initial)
+        self.assertIsNone(self.app.session)
+        self.assertEqual(self.app.settings_path.read_bytes(), original)
+        self.view.execute("tor-scope", "")
+        self.view.execute("open", "flurux-auto")
+        self.assertEqual(self.view.snapshot()["editor"]["key"], "dialog1")
+        self.view.execute("back", "")
+        self.assertTrue(any(n.get("text") == "Discord · голос и STUN" for n in self.fields()))
+        with self.assertRaises(ValueError):
+            self.view.execute("open", "flurux-unknown")
+
+    def test_search_metadata_is_a_closed_set(self) -> None:
+        """Show only known preferences in full mode, never arbitrary user strings."""
+        self.view.execute("mode", "off")
+        self.app.bridge_sets["obfs4"] = "PRIVATE-BRIDGE"
+        self.app.advanced.current["password"] = "PRIVATE-CREDENTIAL"
+        self.app.tor.set("PRIVATE-PATH")
+        self.app.flurux.target.set("PRIVATE-SITE")
+        self.app.flurux.voice.set(False)
+        values = self.view.snapshot()["preferences"]
+        self.assertEqual(
+            set(values), {"voice", "youtube", "discord", "quic", "lists", "watch", "scope", "paths"}
+        )
+        self.assertEqual(values["voice"], "Выключено")
+        self.assertNotIn("PRIVATE", json.dumps(values))
+        self.view.execute("mode", "on")
+        self.assertEqual(self.view.snapshot()["preferences"], {})
+
     def test_hidden_controllers(self) -> None:
         """Load forms including nested tabs without mapping Tk or losing the active form."""
         for page in (

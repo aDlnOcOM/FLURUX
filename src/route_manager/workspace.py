@@ -38,6 +38,7 @@ CHOICES = {
     "bridge": tuple(BRIDGES.values()),
 }
 FLAGS = ("voice", "quic", "watch", "remember")
+FLURUX_TABS = {"flurux-rules": 0, "flurux-limits": 1, "flurux-auto": 2}
 PAGES = (
     "connection",
     "settings",
@@ -303,11 +304,14 @@ class Workspace:
 
     def _open(self, page: str) -> None:
         app = self.app
-        if page not in PAGES:
+        if page not in PAGES and page not in FLURUX_TABS:
             raise ValueError("Unknown page")
         if app.guide.winfo_manager() or self.editor.dialogs:
             return
         self.editor.clear()
+        if page in FLURUX_TABS:
+            app.flurux.pages.select(FLURUX_TABS[page])  # type: ignore[no-untyped-call]
+            page = "flurux"
         if page in self.pages or page == "simple":
             self.page = page
         if page == "failure":
@@ -461,6 +465,26 @@ class Workspace:
             return operation
         return ""
 
+    def _preferences(self) -> dict[str, str]:
+        """Expose only predefined, non-sensitive options from the full-mode controls."""
+        app = self.app
+        if app.dashboard_simple:
+            return {}
+        panel = app.flurux
+        flags = {
+            "voice": panel.voice,
+            "discord": panel.discord,
+            "youtube": panel.youtube,
+            "quic": panel.quic,
+            "lists": panel.custom,
+            "watch": panel.watch,
+        }
+        return {
+            "paths": app.video.paths_label,
+            "scope": SCOPES[app.scope.mode],
+            **{name: "Включено" if flag.get() else "Выключено" for name, flag in flags.items()},
+        }
+
     def snapshot(self) -> dict[str, object]:
         """Send dashboard state and the requested form without exporting stored passwords."""
         app = self.app
@@ -526,6 +550,7 @@ class Workspace:
             "saved": [[v["id"], v["name"][:80]] for v in app.advanced.saved[:128]],
             "revision": self.revision,
             "editor": self._form(),
+            "preferences": self._preferences(),
             "fault": self.fault,
         }
 

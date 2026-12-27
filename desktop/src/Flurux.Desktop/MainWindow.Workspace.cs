@@ -41,6 +41,10 @@ public partial class MainWindow
         client.Lost += message =>
         {
             routeState = null;
+            ResetSearchTarget();
+            HideSearch(false);
+            currentSection = "";
+            Sidebar.Visibility = ToggleSidebar.Visibility = SystemVpn.Visibility = Visibility.Collapsed;
             prompt = null;
             Question.Visibility = Visibility.Collapsed;
             Alerts.IsEnabled = Home.IsEnabled = Editor.IsEnabled = true;
@@ -57,27 +61,30 @@ public partial class MainWindow
         void ModeChanged(object sender, RoutedEventArgs e)
         {
             if (rendering) return;
+            ResetSearchTarget();
             if (Editor.IsVisible) LeaveEditor();
             client.Send("mode", ModeToggle.IsChecked == true ? "on" : "off");
-            Tools.Visibility = ShowIf(ModeToggle.IsChecked != true);
         }
         ModeToggle.Checked += ModeChanged;
         ModeToggle.Unchecked += ModeChanged;
         PreviewKeyDown += (_, e) =>
         {
+            if (e.Handled || CoreOverlay.IsVisible) return;
+            if (SearchKey(e)) return;
             if (e.Key == Key.Escape && e.OriginalSource is ComboBox { IsDropDownOpen:true }) return;
             if (prompt != null)
             {
                 if (e.Key == Key.Escape) { Answer(false); e.Handled = true; }
                 return;
             }
-            if (e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && EditorNav.IsVisible)
+            if (e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && Sidebar.IsVisible)
             {
                 CycleTab(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
                 e.Handled = true;
             }
             else if (e.Key == Key.F1 && client.Connected && ModeToggle.IsEnabled)
             {
+                ResetSearchTarget();
                 editorSurface.Flush();
                 client.Send("open", "help");
                 e.Handled = true;
@@ -121,7 +128,6 @@ public partial class MainWindow
             if (state.Revision >= workspace!.Sent)
             {
                 model.Simple = state.Simple;
-                Tools.Visibility = ShowIf(!state.Simple);
                 Route.SelectedItem = state.Route;
                 Country.SelectedItem = DualCountry.SelectedItem = state.Region;
                 Bridge.SelectedItem = DualBridge.SelectedItem = state.Bridge;
@@ -133,7 +139,9 @@ public partial class MainWindow
                 Remember.IsChecked = state.Remember;
                 MultiPath.IsChecked = state.MultiPath;
             }
-            ModeToggle.IsEnabled = Motion.IsEnabled = Toolbar.IsEnabled = Tools.IsEnabled = Controls.IsEnabled = true;
+            Motion.IsEnabled = Toolbar.IsEnabled = Tools.IsEnabled = Controls.IsEnabled = true;
+            Sidebar.IsEnabled = prompt == null && !CoreOverlay.IsVisible;
+            ToggleSidebar.IsEnabled = Sidebar.IsEnabled && !Finder.IsVisible;
             bool onlyTor = Route.SelectedIndex == 0, both = Route.SelectedIndex == 2;
             CountryColumn.Visibility = BridgeColumn.Visibility = ShowIf(onlyTor);
             ServicesColumn.Visibility = ProfileColumn.Visibility = Flags.Visibility = ShowIf(!onlyTor);
@@ -207,6 +215,7 @@ public partial class MainWindow
     }
     private void Page(object sender, RoutedEventArgs e)
     {
+        ResetSearchTarget();
         editorSurface?.Flush();
         var page = (string)((Button)sender).Tag;
         workspace?.Send("open", page == "preferences" ? model.Simple ? "simple" : "settings" : page);

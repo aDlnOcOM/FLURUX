@@ -196,12 +196,47 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="SidebarButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#D2D7E0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="Button">
+          <Grid Margin="0,1">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="Transparent" BorderThickness="1.5">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <Border x:Name="Marker" CornerRadius="1.5" HorizontalAlignment="Left" Width="3" Height="18" Background="{StaticResource Gold}" Visibility="Collapsed"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Face" Property="Background" Value="#252930"/>
+              <Setter Property="Foreground" Value="White"/>
+            </Trigger>
+            <Trigger Property="AutomationProperties.ItemStatus" Value="Открыто">
+              <Setter TargetName="Face" Property="Background" Value="#332D23"/>
+              <Setter TargetName="Marker" Property="Visibility" Value="Visible"/>
+              <Setter Property="Foreground" Value="{StaticResource Gold}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Face" Property="BorderBrush" Value="#F3F4F6"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.72"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
   <Grid x:Name="Shell" Background="#0E1013">
     <Grid.RowDefinitions><RowDefinition Height="60"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="42"/></Grid.RowDefinitions>
     <Border Background="#12151A" Padding="24,0,10,0">
       <DockPanel LastChildFill="False">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="ToggleSidebar" WindowChrome.IsHitTestVisibleInChrome="True" Visibility="Collapsed" Margin="-12,0,10,0" Style="{StaticResource Chrome}" Click="ToggleNavigation">
+            <Path Stroke="#D2D7E0" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M0,0 H17 M0,6 H17 M0,12 H17"/>
+          </Button>
           <Path Data="M0,0 H32 V24 L24,32 H0 Z M7,7 V25 H12 V18 H20 L23,14 H12 V11 H24 L27,7 Z"
                 Fill="{StaticResource Gold}" Margin="0,0,11,0"/>
           <TextBlock Text="FLURUX" FontWeight="Bold" FontSize="24" VerticalAlignment="Center"/>
@@ -217,20 +252,44 @@
         </StackPanel>
       </DockPanel>
     </Border>
-    <ScrollViewer x:Name="Home" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
-      <Grid Margin="24,12,24,14">
+    <Grid x:Name="WorkspaceHost" Grid.Row="1">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border x:Name="Sidebar" Visibility="Collapsed" Background="#14171C" Width="194" Padding="9,8,9,10" AutomationProperties.Name="Разделы FLURUX">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Button x:Name="FindSettings" Style="{StaticResource SidebarButton}" Background="#22262D" Margin="0,0,0,7"
+                  Click="ShowSearch" AutomationProperties.Name="Поиск настроек" AutomationProperties.AcceleratorKey="Ctrl+K" ToolTip="Поиск настроек · Ctrl+K">
+            <DockPanel>
+              <Grid Width="41"><Path HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{StaticResource Muted}" StrokeThickness="1.6"
+                   Data="M 14,8 A 6,6 0 1 1 2,8 A 6,6 0 1 1 14,8 M 12.3,12.3 L 18,18" StrokeEndLineCap="Round"/></Grid>
+              <DockPanel x:Name="FindLabel">
+                <TextBlock DockPanel.Dock="Right" Text="Ctrl+K" Margin="0,0,10,0" Style="{StaticResource Code}" VerticalAlignment="Center"/>
+                <TextBlock Text="Поиск" VerticalAlignment="Center"/>
+              </DockPanel>
+            </DockPanel>
+          </Button>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <StackPanel x:Name="EditorNav" KeyboardNavigation.DirectionalNavigation="Contained"/>
+          </ScrollViewer>
+          <StackPanel x:Name="PinnedNav" Grid.Row="2" Margin="0,6,0,0"/>
+        </Grid>
+      </Border>
+    <ScrollViewer x:Name="Home" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+      <Grid x:Name="HomeContent" Margin="24,12,24,14">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel x:Name="HomeBar" Margin="0,0,0,12">
           <Button x:Name="CoreButton" IsEnabled="{Binding CanAct}" DockPanel.Dock="Right" Content="Проверка ядра" Click="ShowTest" Style="{StaticResource Nav}"/>
+          <Button x:Name="SystemVpn" Visibility="Collapsed" DockPanel.Dock="Right" Content="Системный VPN" Tag="system" Click="Command" Style="{StaticResource Nav}"/>
+          <TextBlock x:Name="FullHeading" Margin="0,0,16,0" Visibility="Collapsed" DockPanel.Dock="Left" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="21" Text="Подключение"/>
           <WrapPanel x:Name="Toolbar" IsEnabled="False">
             <WrapPanel.Resources><Style TargetType="Button" BasedOn="{StaticResource Nav}"/></WrapPanel.Resources>
-            <Button Content="Параметры" Tag="preferences" Click="Page"/>
-            <Button Content="Диагностика" Tag="incidents" Click="Page"/>
+            <Button x:Name="SimplePreferences" Content="Параметры" Tag="preferences" Click="Page"/>
+            <Button x:Name="SimpleDiagnostics" Content="Диагностика" Tag="incidents" Click="Page"/>
             <Button Content="Помощник" Tag="guide" Click="Page"/>
-            <Button Content="Справка · F1" Tag="help" Click="Page"/>
+            <Button x:Name="SimpleHelp" Content="Справка · F1" Tag="help" Click="Page"/>
           </WrapPanel>
         </DockPanel>
         <Border x:Name="MainHero" Grid.Row="1" CornerRadius="9" MinHeight="205" Background="#17191D" BorderThickness="1" BorderBrush="#4A4335">
@@ -243,7 +302,7 @@
               </StackPanel>
               <TextBlock x:Name="HomeStatus" FontSize="34" FontWeight="SemiBold" Margin="0,8,0,6" Text="Подготовка" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               <TextBlock x:Name="HomeHint" Style="{StaticResource Label}" TextWrapping="Wrap" LineHeight="20" Text="Читаем настройки текущего пользователя…"/>
-              <WrapPanel Margin="0,15,0,0">
+              <WrapPanel x:Name="MainActions" Margin="0,15,0,0">
                 <Button x:Name="Connect" Background="{StaticResource Gold}" Foreground="#191711" Content="Подключиться" IsEnabled="False" Click="ConnectRoute"/>
                 <Button x:Name="Browser" Visibility="Collapsed" Content="Открыть Edge" Tag="edge" Margin="7,0,0,0" Click="Command"/>
                 <Button x:Name="FailureReport" Visibility="Collapsed" Content="Причина сбоя" Tag="failure" Margin="7,0,0,0"
@@ -317,18 +376,6 @@
         </Border>
         <Border x:Name="Tools" Grid.Row="4" Background="#191C21" CornerRadius="8" Margin="0,12,0,0" Padding="14,10" Visibility="Collapsed">
           <StackPanel>
-            <WrapPanel>
-              <WrapPanel.Resources><Style TargetType="Button" BasedOn="{StaticResource Nav}"/></WrapPanel.Resources>
-              <Button Content="Маршруты" Tag="connection" Click="Page"/>
-              <Button Content="Zapret" Tag="zapret" Click="Page"/>
-              <Button Content="Zapret-FLURUX" Tag="flurux" Click="Page"/>
-              <Button Content="Каскады" Tag="cascade" Click="Page"/>
-              <Button Content="Mesh" Tag="mesh" Click="Page"/>
-              <Button Content="База DNS" Tag="dns" Click="Page"/>
-              <Button Content="Журнал" Tag="log" Click="Page"/>
-              <Button Content="Тесты" Tag="tests" Click="Page"/>
-              <Button Content="Системный VPN" Tag="system" Click="Command"/>
-            </WrapPanel>
             <DockPanel x:Name="SavedRow" Visibility="Collapsed" Margin="0,6,0,0">
               <TextBlock VerticalAlignment="Center" Text="Сохранённый профиль" Style="{StaticResource Label}" Margin="6,0,12,0"/>
               <Button DockPanel.Dock="Right" Content="Открыть профиль" Click="OpenSaved" Style="{StaticResource Nav}" Margin="10,4,0,0"/>
@@ -339,18 +386,18 @@
         <TextBlock x:Name="Notice" Grid.Row="5" Foreground="{StaticResource Gold}" Margin="2,10,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
       </Grid>
     </ScrollViewer>
-    <Grid x:Name="Editor" Grid.Row="1" Visibility="Collapsed" Margin="24,12,24,10">
+    <Grid x:Name="Editor" Grid.Column="1" Visibility="Collapsed" Margin="24,12,24,10">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <DockPanel x:Name="EditorHead" Margin="0,0,0,10">
         <Button x:Name="EditorBack" DockPanel.Dock="Left" Click="ReturnToPage" Content="← Назад" Style="{StaticResource Nav}" ToolTip="Назад · Esc"/>
         <TextBlock DockPanel.Dock="Right" Style="{StaticResource Code}" VerticalAlignment="Center" Text="ESC" Margin="12,0,6,0"/>
-        <WrapPanel x:Name="EditorNav" DockPanel.Dock="Left" Visibility="Collapsed" Margin="8,0,0,0"/>
         <TextBlock x:Name="EditorTitle" VerticalAlignment="Center" FontSize="21" FontWeight="SemiBold" Margin="10,0,0,0" TextWrapping="Wrap"/>
       </DockPanel>
       <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="EditorBody" Margin="0,0,6,6"/>
       </ScrollViewer>
       <TextBlock x:Name="EditorError" Grid.Row="2" Foreground="{StaticResource Gold}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+    </Grid>
     </Grid>
     <StackPanel Grid.Row="2" x:Name="Alerts">
       <StackPanel x:Name="Recovery" Visibility="Collapsed" Margin="24,4,24,10">
@@ -435,6 +482,56 @@
             </DockPanel>
           </Border>
         </StackPanel>
+      </Border>
+    </Grid>
+    <Grid x:Name="Finder" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" Background="#AC07090C"
+          KeyboardNavigation.TabNavigation="Cycle" MouseLeftButtonDown="SearchOutside">
+      <Border MaxWidth="620" MaxHeight="480" Margin="28,16" Background="#191C21" CornerRadius="10" Padding="18,16">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,10">
+            <Button x:Name="CloseFind" Click="CloseSearch" Style="{StaticResource Nav}" Content="Закрыть · Esc" DockPanel.Dock="Right" Margin="0"/>
+            <TextBlock FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Text="Поиск настроек"/>
+          </DockPanel>
+          <Grid Grid.Row="1" Margin="0,0,0,10">
+            <TextBox x:Name="Query" Style="{StaticResource Input}" AutomationProperties.Name="Поиск настроек" MaxLength="80" TextChanged="SearchChanged"/>
+            <TextBlock x:Name="QueryHint" Text="Например, путь, голос или исключения" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,0" Style="{StaticResource Label}"/>
+          </Grid>
+          <ListBox x:Name="Matches" Grid.Row="2" AutomationProperties.Name="Результаты поиска" Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   ScrollViewer.CanContentScroll="False" PreviewMouseLeftButtonUp="ChooseMatch">
+            <ListBox.ItemTemplate><DataTemplate>
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Foreground="{StaticResource Gold}" Margin="12,0,0,0" MaxWidth="230" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Text="{Binding Title}" Foreground="#F3F4F6" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                </DockPanel>
+                <TextBlock Text="{Binding Hint}" Margin="0,3,0,0" TextWrapping="Wrap" Style="{StaticResource Label}"/>
+              </StackPanel>
+            </DataTemplate></ListBox.ItemTemplate>
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="Hit" CornerRadius="5" Padding="12,8" Margin="0,1,4,1" BorderThickness="1.5" BorderBrush="Transparent" Background="Transparent">
+                    <ContentPresenter/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="Background" Value="#252930"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter TargetName="Hit" Property="Background" Value="#312D25"/>
+                      <Setter TargetName="Hit" Property="BorderBrush" Value="{StaticResource Gold}"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Hit" Property="BorderBrush" Value="White"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value></Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+          </ListBox>
+          <TextBlock Grid.Row="2" x:Name="NoMatch" Visibility="Collapsed" Text="Ничего не найдено. Попробуйте другое название." HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <TextBlock Grid.Row="3" x:Name="MatchCount" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Label}" Margin="0,10,0,0"/>
+        </Grid>
       </Border>
     </Grid>
     <Grid x:Name="Question" Grid.Row="1" Grid.RowSpan="2" Background="#EC0E1013" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">

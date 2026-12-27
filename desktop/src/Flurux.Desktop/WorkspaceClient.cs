@@ -12,7 +12,8 @@ internal sealed record RouteState(
     string CurrentRoute, string Route, string Services, string Profile, string Region, string Bridge,
     bool Voice, bool Quic, bool Watch, bool Remember, string Motion, bool Tor, string TorScope, bool MultiPath, bool AutoPaths, string Paths, bool Rotate,
     bool Youtube, bool Discord, string Exit, string Recovery, string Reserve, bool Inspecting, string Notice,
-    bool FailureAvailable, string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null);
+    bool FailureAvailable, string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null,
+    Dictionary<string,string>? Preferences = null);
 
 // The user process owns the editor and its route lifetime. No privileged command channel.
 internal sealed class WorkspaceClient(string folder) : IDisposable
