@@ -146,6 +146,15 @@ class Evidence:
     recovery_seconds: list[float] = field(default_factory=list)
 
 
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """Describe one activity from this run without inferring it from another protocol."""
+
+    title: str
+    result: str
+    action: str = ""
+
+
 @dataclass(slots=True)
 class _Video:
     last: tuple[float, Playback, bool] | None = None
@@ -185,6 +194,7 @@ class Stability:
         self.udp = DatagramMetrics()
         self.circuits = CircuitMetrics()
         self.paths = ""
+        self.monitor_paths = True
         self.series_note = ""
         self.route_changed = False
         self.protected_restart = False
@@ -347,8 +357,9 @@ class Stability:
             "Этап не определён",
         ) or re.fullmatch(r"HTTP [1-5][0-9]{2}", reading.stage):
             note += f" · {reading.stage}"
-        if reading.ms is not None and math.isfinite(reading.ms) and reading.ms >= 0:
-            note += f" · первый байт {reading.ms:.0f} мс"
+        if reading.ms is not None and math.isfinite(reading.ms) and reading.ms > 0:
+            delay = "<1" if reading.ms < 1 else f"{reading.ms:.0f}"
+            note += f" · первый байт {delay} мс"
         self._event(reading.end, task, note)
         if reading.status == "ok":
             self._restore(task, reading.end)
@@ -592,13 +603,119 @@ class Stability:
             self.video.first, self.video.stalls * rate, self.video.waiting * rate / 1000, share
         )
 
+    def _finding(self, title: str, keys: tuple[str, ...], hint: str) -> Finding:
+        measured = [key for key in keys if key in self.tasks]
+        if not measured:
+            return Finding(title, "Не выбрано")
+        failures = [key for key in measured if self.tasks[key].failures]
+        if failures:
+            names = ", ".join(TASKS[key] for key in failures)
+            return Finding(title, "Были сбои · " + names, "Сверьте время сбоев в событиях.")
+        if self.cancelled:
+            return Finding(title, "Тест прерван")
+        if keys == CALL and self.protected_restart:
+            return Finding(title, "Смена стратегии", "Повторите проверку звука в обе стороны.")
+        if "video" in keys and (self.video.stalls or self.video.waiting):
+            return Finding(title, "Были остановки", "Проверьте запас видео и пропущенные кадры.")
+        missing = [TASKS[k] for k in keys if k not in self.tasks or not self.complete(k)]
+        if not self.ended and len(measured) == len(keys):
+            if keys[0] in (*SITES, "udp") and self.tasks[keys[0]].slots:
+                return Finding(title, "Идёт измерение")
+            if (
+                keys[0] in ("video", "stable")
+                and self.video.last
+                and self.video.missing_since is None
+            ):
+                return Finding(title, "Поступают данные плеера")
+        if missing:
+            if len(measured) < len(keys):
+                hint = "Включите обе проверки звука в новом тесте."
+            elif self.ended and all(key in CONTINUOUS for key in keys):
+                hint = "Выберите проверенную задачу и нажмите «Весь период»."
+            elif self.ended:
+                hint = "Повторите тест. " + hint
+            return Finding(title, "Нет подтверждения · " + ", ".join(missing), hint)
+        if self.gap:
+            return Finding(title, "Пропуск наблюдений", "Повторите без перерыва в наблюдении.")
+        if not self.ended:
+            return Finding(title, "Есть данные · тест идёт")
+        return Finding(title, "Подтверждено вручную" if keys[0] in HUMAN else "Проверено")
+
+    def findings(self) -> list[Finding]:
+        """Summarize actual task evidence, including omitted and incomplete activities."""
+        rows = [
+            self._finding("Видео", ("video",), "Откройте ролик в связанном браузере."),
+            self._finding("Звонок Discord", CALL, "Проверьте звук в обе стороны."),
+            self._finding("Сообщения Discord", ("messages",), "Подтвердите обмен сообщениями."),
+            self._finding("Игра", ("game",), "Проверьте связь в игре до конца таймера."),
+        ]
+        if "chat" in self.tasks:
+            rows.append(self._finding("Игровой чат", ("chat",), "Проверьте чат в игре."))
+        if not self.paths:
+            rows.append(Finding("TOR", "Не проверялся"))
+        elif self.route_changed or self.gap or self.cancelled:
+            rows.append(
+                Finding(
+                    "TOR",
+                    "Условия изменились или замер прерван",
+                    "Повторите замер на одном маршруте.",
+                )
+            )
+        elif not self.monitor_paths:
+            rows.append(Finding("TOR", "Выбран один путь · группа Conflux не измеряется"))
+        elif not self.circuits.readings:
+            rows.append(
+                Finding(
+                    "TOR", "Нет измерений цепочек", "Проверьте режим путей и данные контроллера."
+                )
+            )
+        else:
+            rows.append(
+                Finding(
+                    "TOR",
+                    f"Два пути и более · {self.circuits.multi} из {self.circuits.readings} наблюдений группы",
+                )
+            )
+        for key in (*SITES, "udp", "stable", "seek", "quality", "screen", "reconnect"):
+            if key not in self.tasks:
+                continue
+            if key == "udp" and self.udp.sent > len(self.udp.replies):
+                rows.append(Finding(TASKS[key], "Есть потери", "Сверьте ответы контрольного узла."))
+                continue
+            hint = {
+                "screen": "Подтвердите показ экрана.",
+                "reconnect": "Отметьте выход и возврат в звонок.",
+                "quality": "Измените качество в плеере.",
+                "seek": "Перемотайте ролик.",
+                "stable": "Оставьте ролик на одном качестве.",
+            }.get(key, "Дождитесь всех интервалов проверки.")
+            rows.append(self._finding(TASKS[key], (key,), hint))
+        return sorted(rows, key=lambda item: (not item.action, not item.result.startswith("Были")))
+
+    def next_step(self, rows: list[Finding]) -> str:
+        """Choose an actionable instruction before the full event log."""
+        if self.cancelled:
+            return "Запустите новый тест для полной оценки."
+        if not self.ended and not self.engine_ready:
+            return "Дождитесь восстановления основного профиля."
+        for row in rows:
+            if row.action:
+                return f"{row.title} · {row.action}"
+        return "Сверьте детали проверки." if self.ended else "Дождитесь завершения таймера."
+
     def report(self) -> str:
         """Create a reproducible, local, address-free report for display and export."""
         plan = self.plan
         win = sys.getwindowsversion()
+        rows = self.findings()
         name = "Свой" if plan.preset == "custom" else plan.preset + " мин"
         lines = [
             f"FLURUX {VERSION} · Стабильность · {self.verdict}",
+            "Следующий шаг · " + self.next_step(rows),
+            "",
+            "Сводка по задачам",
+            *(f"{row.title} · {row.result}" for row in rows),
+            "",
             f"{self.started.isoformat(timespec='seconds')} · Windows {win.major}.{win.minor}.{win.build}",
             f"{name} · прошло {clock(self.elapsed)} из {clock(plan.seconds)} · интервал {plan.interval} с",
             f"Сеть · {plan.network}   Браузер · {plan.browser} {plan.browser_version}".rstrip(),

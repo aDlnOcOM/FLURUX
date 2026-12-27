@@ -239,7 +239,7 @@ class ServicePanel(ttk.Frame):
     def back(self) -> None:
         """Restore the user's original tab and focus."""
         if self.long.winfo_manager():
-            self.long.leave()
+            self.long.go_back()
             return
         self.app._show_mode()
         if self.app.dumb_mode.get():

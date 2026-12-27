@@ -95,7 +95,7 @@ class StabilityPanel(ttk.Frame):
         self.rowconfigure(1, weight=1)
         header = ttk.Frame(self)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        self.back = ttk.Button(header, text="← Назад", command=self.leave)
+        self.back = ttk.Button(header, text="← Назад", command=self.go_back)
         self.back.pack(side="left")
         self.heading = ttk.Label(header, text="Стабильность", style="Section.TLabel")
         self.heading.pack(side="left", padx=10)
@@ -167,11 +167,22 @@ class StabilityPanel(ttk.Frame):
         self.instructions.grid(row=3, column=0, columnspan=2, sticky="w")
         self.live = ttk.Frame(self)
         self.live.columnconfigure(0, weight=1)
-        self.live.rowconfigure(1, weight=1)
+        self.live.rowconfigure(2, weight=1)
         self.progress = named(
             ttk.Progressbar(self.live, style="Checks.Horizontal.TProgressbar"), "Время испытания"
         )
-        self.progress.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.progress.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.next_action = tk.StringVar()
+        next_label = named(
+            ttk.Label(
+                self.live, textvariable=self.next_action, style="Meta.TLabel", wraplength=630
+            ),
+            "Следующий шаг",
+        )
+        next_label.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+        next_label.bind(
+            "<Configure>", lambda e: next_label.configure(wraplength=max(175, e.width - 4))
+        )
         self.table = named(
             ttk.Treeview(
                 self.live,
@@ -192,13 +203,13 @@ class StabilityPanel(ttk.Frame):
             self.table.column(key, width=width, minwidth=55)
         self.table.tag_configure("error", foreground=DANGER)
         self.table.tag_configure("ok", foreground=ACCENT)
-        self.table.grid(row=1, column=0, sticky="nsew")
+        self.table.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(self.live, command=self.table.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
+        scroll.grid(row=2, column=1, sticky="ns")
         self.table.configure(yscrollcommand=scroll.set)
         self.table.bind("<<TreeviewSelect>>", self._selected)
         actions = ttk.Frame(self.live)
-        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.confirm = ttk.Button(actions, text="Подтвердить", command=self._confirm)
         self.table.bind("<Return>", lambda e: self.confirm.focus_set())
         self.confirm.pack(side="left")
@@ -408,6 +419,13 @@ class StabilityPanel(ttk.Frame):
             self._preset()
             self.configure_plan()
 
+    def go_back(self) -> None:
+        """Return from a live report before leaving the monitor."""
+        if self.monitor and self.reader.winfo_manager():
+            self.toggle_report()
+            return
+        self.leave()
+
     def leave(self) -> None:
         """Cancel safely on navigation and keep the last report accessible."""
         if self.monitor:
@@ -528,6 +546,7 @@ class StabilityPanel(ttk.Frame):
         )
         if self.tor_only:
             self.run.paths = prefs.paths_label
+            self.run.monitor_paths = prefs.conflux != "0"
             self.initial_exit = (
                 app.session.exits.current if app.session and app.session.exits else None
             )
@@ -766,6 +785,7 @@ class StabilityPanel(ttk.Frame):
         if not run:
             return
         self.progress.configure(value=run.elapsed)
+        self.next_action.set("Следующий шаг · " + run.next_step(run.findings()))
         self.caption.set(f"{run.verdict}  ·  {clock(run.elapsed)} / {clock(run.plan.seconds)}")
         for key, entry in run.tasks.items():
             tag = "error" if entry.failures else "ok" if run.complete(key) else ""

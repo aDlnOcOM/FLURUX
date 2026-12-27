@@ -171,8 +171,8 @@ class DiagnosticsPanel(ttk.Frame):
         for index, (key, title) in enumerate(
             (
                 ("WEB", "WEB · сайт доступен"),
-                ("VIDEO", "VIDEO · скорость HD"),
-                ("GAME", "GAME · задержка UDP"),
+                ("VIDEO", "VIDEO · скорость загрузки"),
+                ("GAME", "GAME · проба STUN"),
             )
         ):
             cards.columnconfigure(index, weight=1, uniform="scores")
@@ -519,7 +519,10 @@ class DiagnosticsPanel(ttk.Frame):
         selected = self.table.selection()
         self.try_tor.pack_forget()
         if selected and (r := self.results.get(selected[0])):
-            self.detail.set(r.describe())
+            detail = r.describe()
+            if r.loss is not None:
+                detail += " · STUN проверяет UDP. Звонок и игра требуют подтверждения."
+            self.detail.set(detail)
             if not self.busy and self._selected_tor() is not None:
                 self.try_tor.pack(side="right", padx=5)
 

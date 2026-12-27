@@ -308,6 +308,12 @@ def http_sample(
     if len(parts) != 6:
         return 0, None, None, f"curl {code}"
     status, ttfb, size, speed, version, mime = parts
+    try:
+        first = float(ttfb) * 1000
+    except ValueError:
+        first = 0.0
+    # A zero curl milestone means that the first byte was not timed.
+    first_ms = first if math.isfinite(first) and first > 0 else None
     if trace is not None:
         trace.record(header, ttfb, size)
         # A received redirect or error is evidence even if its body timed out.
@@ -318,7 +324,7 @@ def http_sample(
     if require_body and 200 <= int(status) < 300 and not int(size):
         return 0, None, None, "Пустой ответ HTTPS"
     if minimum_bytes and 200 <= int(status) < 300 and int(size) < minimum_bytes:
-        return 0, float(ttfb) * 1000, None, f"Получено меньше {minimum_bytes // 1024} КиБ"
+        return 0, first_ms, None, f"Получено меньше {minimum_bytes // 1024} КиБ"
     media_type = mime.partition(";")[0].strip().lower()
     if (
         content_types
@@ -331,7 +337,7 @@ def http_sample(
             )
         )
     ):
-        return 0, float(ttfb) * 1000, None, "Неожиданный тип ответа или пустой файл"
+        return 0, first_ms, None, "Неожиданный тип ответа или пустой файл"
     mbps = (
         float(speed) * 8 / 1e6
         if video
@@ -341,7 +347,7 @@ def http_sample(
         and not code
         else None
     )
-    return int(status), float(ttfb) * 1000, mbps, "HTTP/" + version
+    return int(status), first_ms, mbps, "HTTP/" + version
 
 
 def _read(sock: socket.socket, size: int) -> bytes:

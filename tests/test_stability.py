@@ -47,6 +47,51 @@ def screen(t: int) -> Playback:
 
 
 class StabilityTests(unittest.TestCase):
+    def test_overview_distinguishes_datagrams_sites_and_user_activity(self) -> None:
+        run = trial(Plan("custom", 1, ("udp", "discord", "messages", "listen"), 60))
+        run.probe(Probe("udp", 0, 0.2, "ok", datagrams=(3, 4, 5, 6)))
+        run.probe(Probe("discord", 0, 0.2, "ok", ms=0))
+        run.manual("messages", "confirm")
+        run.finish(60)
+        run.manual("listen", "confirm")
+        report = run.report()
+        self.assertIn("Сообщения Discord · Подтверждено вручную", report)
+        self.assertIn("Звонок Discord · Нет подтверждения · Собеседник слышит меня", report)
+        self.assertIn("Игра · Не выбрано", report)
+        self.assertIn("TOR · Не проверялся", report)
+        self.assertNotIn("первый байт 0 мс", report)
+        self.assertLess(report.index("Следующий шаг"), report.index("Сеть ·"))
+
+    def test_overview_tracks_both_directions_and_game_outages(self) -> None:
+        run = trial(Plan("custom", 1, ("listen", "speak", "game", "chat"), 60))
+        run.manual("game", "fail")
+        run.tick(3)
+        run.manual("game", "restore")
+        run.finish(60)
+        for task in run.plan.tasks:
+            run.manual(task, "confirm")
+        self.assertIn("Звонок Discord · Подтверждено вручную", run.report())
+        self.assertIn("Игровой чат · Подтверждено вручную", run.report())
+        self.assertEqual(run.findings()[0].title, "Игра")
+        self.assertIn("Были сбои", run.findings()[0].result)
+
+    def test_overview_distinguishes_conflux_request_from_observations(self) -> None:
+        from route_manager.tor_channels import Channels
+
+        run = trial(Plan("custom", 1, ("video",), 60))
+        run.paths = "Несколько путей"
+        run.circuits.add(Channels(2, (None, None)))
+        self.assertIn("TOR · Нет измерений цепочек", run.report())
+        run.circuits.add(Channels(2, (1, 0)))
+        self.assertIn("Два пути и более · 0 из 1", run.report())
+        run.circuits.add(Channels(2, (2, 1)))
+        self.assertIn("Два пути и более · 1 из 2", run.report())
+        self.assertIn("Видео · Нет подтверждения", run.report())
+        run.route_changed = True
+        self.assertIn("TOR · Условия изменились", run.report())
+        run.finish(5)
+        self.assertIn("Видео · Тест прерван", run.report())
+
     def test_presets_and_custom_plan(self) -> None:
         plans = [Plan(k, int(k), tasks) for k, tasks in PRESETS.items()]
         plans.append(

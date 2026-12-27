@@ -38,6 +38,16 @@ class Payload(BaseHTTPRequestHandler):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_missing_curl_timestamp_is_never_a_zero_delay(self) -> None:
+        for raw in ("0.000000", "-1", "nan", "", "inf"):
+            with patch(
+                "route_manager.diagnostics.output", return_value=(0, f"200|{raw}|8|5|2|text/html")
+            ):
+                code, first, _, _ = http_sample("https://example.test", None, threading.Event())
+                self.assertEqual(code, 200)
+                self.assertIsNone(first)
+                self.assertNotIn("0 мс", Result("test", ttfb_ms=first).describe())
+
     def test_curl_reports_a_stalled_body_using_one_local_request(self) -> None:
         release = threading.Event()
 

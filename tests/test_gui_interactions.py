@@ -805,6 +805,17 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(panel.table.selection(), ("messages",))
             panel.confirm.invoke()
             panel.view.invoke()
+            monitor = panel.monitor
+            self.assertIn("Сводка по задачам", panel.report.get("1.0", "end"))
+            for back in (panel.back.invoke, short.back):
+                back()
+                self.root.update()
+                self.assertTrue(panel.live.winfo_ismapped())
+                self.assertIs(panel.monitor, monitor)
+                self.assertIsNone(panel.stopping)
+                self.assertEqual(panel.table.selection(), ("messages",))
+                self.assertTrue(app.diagnostics.busy)
+                panel.view.invoke()
             self.assertIn("Подтверждено пользователем", panel.report.get("1.0", "end"))
             self.root.update()
             self.assertTrue(panel.refresh.winfo_ismapped())
