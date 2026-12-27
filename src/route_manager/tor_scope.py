@@ -1,14 +1,13 @@
 """Compile the routing policy for the Windows Tor adapter, independent of other routes."""
 
-import hashlib
 import ipaddress
 import json
 import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from functools import cache
 from pathlib import Path, PureWindowsPath
 
+from route_manager.tor_ru import bundled
 from route_manager.zapret_lists import domain_name
 
 SCOPES = {
@@ -43,24 +42,9 @@ RU_DOMAINS = tuple(
 MAX_POLICY = 48000
 
 
-@cache
 def ru_networks() -> tuple[str, ...]:
-    """Read the shipped snapshot. A missing or malformed list must stop activation."""
-    source = Path(__file__).with_name("assets") / "tor-ru.txt"
-    text = source.read_text(encoding="ascii")
-    if (
-        hashlib.sha256(text.encode("ascii")).hexdigest()
-        != "af3ee18059f11bbf2649bd893a5608110af9958555100704a8f28d395f6c6a92"
-    ):
-        raise ValueError("Список сетей РФ изменён. Восстановите установку FLURUX.")
-    rows = text.splitlines()
-    nets = tuple(ipaddress.ip_network(row) for row in rows if row and not row.startswith("#"))
-    if not 500 < len(nets) < 50000 or any(
-        not n.is_global or n.is_multicast or n.prefixlen < (8 if n.version == 4 else 19)
-        for n in nets
-    ):
-        raise ValueError("Повреждён список сетей РФ. Восстановите установку FLURUX.")
-    return tuple(map(str, nets))
+    """Use only the network list bound to this build's reviewed manifest."""
+    return bundled().networks
 
 
 def program_name(value: str) -> str:

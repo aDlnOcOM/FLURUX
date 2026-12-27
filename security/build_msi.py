@@ -140,8 +140,9 @@ def build(
     }
     for path in sorted((ROOT / "src").rglob("*.py")):
         package_files[path.relative_to(ROOT)] = path
-    snapshot = Path("src/route_manager/assets/tor-ru.txt")
-    package_files[snapshot] = ROOT / snapshot
+    for name in ("tor-ru.txt", "tor-ru.json"):
+        snapshot = Path("src/route_manager/assets") / name
+        package_files[snapshot] = ROOT / snapshot
     for asset in (ROOT / "src/route_manager/assets").glob("*.png"):
         package_files[asset.relative_to(ROOT)] = asset
     for asset in (ROOT / "src/route_manager/extension").iterdir():

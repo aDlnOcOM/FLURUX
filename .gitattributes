@@ -1,4 +1,6 @@
 * text=auto
+src/route_manager/assets/tor-ru.txt text eol=lf
+src/route_manager/assets/tor-ru.json text eol=lf
 *.py text eol=lf
 *.pyw text eol=lf
 *.md text eol=lf

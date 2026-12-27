@@ -36,6 +36,7 @@ def build_preview(runtime: Path) -> Path:
             "*.py",
             "assets/*.png",
             "assets/tor-ru.txt",
+            "assets/tor-ru.json",
             "extension/*.js",
             "extension/*.html",
         ):

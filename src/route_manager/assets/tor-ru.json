@@ -1,0 +1,10 @@
+{
+  "country": "RU",
+  "ipv4": 8711,
+  "ipv6": 2159,
+  "list_sha256": "af3ee18059f11bbf2649bd893a5608110af9958555100704a8f28d395f6c6a92",
+  "query_time": "2026-12-24T00:00:00",
+  "schema": 1,
+  "source": "https://stat.ripe.net/data/country-resource-list/data.json?resource=RU&v4_format=prefix",
+  "source_sha256": "ed51d2c07db1b65088794eb17ff669081544f76ab526bb00c339aa4c55a8271c"
+}

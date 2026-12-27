@@ -65,9 +65,12 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(stream.read())
             for file in ("adapter.js", "worker.js", "popup.js", "popup.html", "video.js"):
                 self.assertIn("src/route_manager/extension/" + file, entries)
-            networks = "src/route_manager/assets/tor-ru.txt"
-            snapshot = (ROOT / networks).read_bytes()
-            self.assertEqual(entries[networks], (len(snapshot), hashlib.sha256(snapshot).digest()))
+            for name in ("tor-ru.txt", "tor-ru.json"):
+                networks = f"src/route_manager/assets/{name}"
+                snapshot = (ROOT / networks).read_bytes()
+                self.assertEqual(
+                    entries[networks], (len(snapshot), hashlib.sha256(snapshot).digest())
+                )
             for manual in ("browser-profiles", "setup-guide", "stability"):
                 item = f"docs/{manual}.ru.md"
                 content = (ROOT / item).read_bytes()

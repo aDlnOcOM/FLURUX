@@ -417,7 +417,9 @@ def build_setup(
         spec.loader.exec_module(module)
         msi = temp / "FLURUX-Desktop-x64.msi"
         paths = [*files, *(p.relative_to(ROOT) for p in (ROOT / "src").rglob("*.py"))]
-        paths.append(Path("src/route_manager/assets/tor-ru.txt"))
+        paths.extend(
+            Path("src/route_manager/assets") / name for name in ("tor-ru.txt", "tor-ru.json")
+        )
         paths.extend(p.relative_to(ROOT) for p in (ROOT / "src/route_manager/assets").glob("*.png"))
         paths.extend(
             p.relative_to(ROOT)
