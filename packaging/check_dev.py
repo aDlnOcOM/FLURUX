@@ -21,6 +21,9 @@ from check_setup import check_launcher  # noqa: E402
 
 from route_manager import FOLDER, PRODUCT, VERSION, readiness  # noqa: E402
 from route_manager.config import load_settings, save_settings  # noqa: E402
+from route_manager.tor_ru import MANIFEST_SHA256, read_snapshot  # noqa: E402
+from route_manager.tor_scope import TorScope  # noqa: E402
+from route_manager.tor_video import TorVideo  # noqa: E402
 
 
 def extract(setup: Path, root: Path) -> Path:
@@ -130,6 +133,8 @@ def extract(setup: Path, root: Path) -> Path:
     ):
         if not (app / entry).is_file():
             raise ValueError(entry)
+    snapshot = read_snapshot(app / "src/route_manager/assets", MANIFEST_SHA256)
+    logging.info("Verified installed network data: %s prefixes", len(snapshot.networks))
     logging.info("Extracted and checked %d MSI files", len(files))
     return app
 
@@ -228,11 +233,21 @@ def check(setup: Path, root: Path) -> None:
         ["dotnet", integration, app / "FLURUX.Core.exe", setup.parent / "screens", app],
         env=env,
         check=True,
-        timeout=80,
+        timeout=150,
     )
     saved = load_settings(settings)
     if saved.dumb_mode != "off" or saved.motion != "reduced" or saved.exit_country != "DE":
         raise ValueError("Dashboard choices were not saved")
+    scope = TorScope.read(saved.tor_scope)
+    if (
+        scope.mode != "exclude"
+        or scope.ru_ips
+        or not scope.ru_domains
+        or scope.exclude.sites != "saved.example.test"
+        or TorVideo.read(saved.tor_video).conflux != "auto"
+    ):
+        raise ValueError("Saved TOR selection differs from the tested editor state")
+    logging.info("Verified stored TOR exclusions and automatic Conflux mode")
 
 
 if __name__ == "__main__":
