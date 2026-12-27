@@ -107,6 +107,24 @@ internal static class Program
         png.Save(f);
     }
 
+    private static void CheckChannel(MainWindow window)
+    {
+        var marker = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
+        var version = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+        var valid = $"stable-{version}-{new string('b', 40)}-12345";
+        Check(Flurux.Desktop.App.IsStableRelease(valid, null) &&
+            Flurux.Desktop.App.IsStableRelease(valid, valid) &&
+            !Flurux.Desktop.App.IsStableRelease(valid, valid + "0") &&
+            !Flurux.Desktop.App.IsStableRelease(valid.Replace(version, "0.0.0"), null) &&
+            !Flurux.Desktop.App.IsStableRelease(valid.Replace("stable-", "dev-"), null) &&
+            !Flurux.Desktop.App.IsStableRelease(valid + "\n", null) &&
+            !Flurux.Desktop.App.IsStableRelease(null, null), "desktop rejects foreign and malformed release markers");
+        bool stable = marker?.StartsWith("stable-", StringComparison.Ordinal) == true;
+        Check(Flurux.Desktop.App.StableBuild == stable && window.BuildLabel.Text.StartsWith(version, StringComparison.Ordinal)
+            && window.BuildLabel.Text.Contains("DEV", StringComparison.Ordinal) != stable
+            && window.Title.Contains("DEV", StringComparison.Ordinal) != stable, "desktop title matches the requested channel");
+    }
+
     private static async Task WindowAsync(string core, string folder)
     {
         using var model = new Dashboard(core);
@@ -117,8 +135,7 @@ internal static class Program
         };
         window.Show();
         await Until(() => model.Online && model.CanAct);
-        Check(window.BuildLabel.Text.EndsWith("DEV", StringComparison.Ordinal) != Flurux.Desktop.App.StableBuild,
-            "visible development channel");
+        CheckChannel(window);
         Check(window.WindowStyle == WindowStyle.None &&
             System.Windows.Shell.WindowChrome.GetWindowChrome(window) is
                 { UseAeroCaptionButtons: false, CaptionHeight: > 0 } chrome &&
@@ -266,6 +283,7 @@ internal static class Program
             await Until(() => state != null && window.Connect.IsEnabled);
             Check(window.Country.Items.Count >= 30 && window.Route.Items.Count == 3, "route and region choices");
             Check(state!.Simple && !state.Active && state.Status == "Отключено" && !window.Sidebar.IsVisible && window.SimplePreferences.IsVisible, "real workspace ready");
+            CheckChannel(window);
             Capture(window,folder,"home");
             Check(window.TorRouting.IsVisible && state.Route == "TOR", "dedicated TOR route");
             window.MultiPath.IsChecked = true;

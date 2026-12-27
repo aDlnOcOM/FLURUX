@@ -1,5 +1,6 @@
 using System.IO;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Windows;
 
 namespace Flurux.Desktop;
@@ -9,9 +10,13 @@ public partial class App : Application
     private static readonly string? Marker = typeof(App).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(item => item.Key == "FluruxBuild")?.Value;
     private static readonly string? ExpectedId = Environment.GetEnvironmentVariable("FLURUX_BUILD_ID");
-    internal static bool StableBuild { get; } = Marker != null && System.Text.RegularExpressions.Regex.IsMatch(Marker,
-        @"\Astable-1\.0\.3-[0-9a-f]{40}-[0-9]{1,20}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant)
-        && (string.IsNullOrEmpty(ExpectedId) || Marker == ExpectedId);
+    private static readonly string ProductVersion = typeof(App).Assembly.GetName().Version!.ToString(3);
+    internal static bool StableBuild { get; } = IsStableRelease(Marker, ExpectedId);
+
+    internal static bool IsStableRelease(string? marker, string? expected) =>
+        marker is not null && (string.IsNullOrEmpty(expected) || marker == expected) &&
+        Regex.IsMatch(marker, @"\Astable-" + Regex.Escape(ProductVersion) + @"-[0-9a-f]{40}-[0-9]{1,20}\z",
+            RegexOptions.CultureInvariant);
 
     private EventWaitHandle? activation;
     private RegisteredWaitHandle? listener;
@@ -24,7 +29,8 @@ public partial class App : Application
         if (e.Args is ["--self-test"])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            if (!string.IsNullOrEmpty(ExpectedId) && ExpectedId != Marker)
+            if (!string.IsNullOrEmpty(ExpectedId) &&
+                (ExpectedId != Marker || ExpectedId.StartsWith("stable-", StringComparison.Ordinal) != StableBuild))
             {
                 Shutdown(12);
                 return;
@@ -35,7 +41,8 @@ public partial class App : Application
         try
         {
             activation = new EventWaitHandle(false, EventResetMode.AutoReset,
-                StableBuild ? @"Local\FLURUX.Desktop.Stable" : @"Local\FLURUX.Desktop.Dev.103", new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
+                StableBuild ? @"Local\FLURUX.Desktop.Stable" : $@"Local\FLURUX.Desktop.Dev.{ProductVersion}",
+                new NamedWaitHandleOptions { CurrentUserOnly = true }, out var first);
             if (!first)
             {
                 activation.Set();
