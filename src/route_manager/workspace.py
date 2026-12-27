@@ -6,7 +6,7 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from queue import Empty, Full, Queue
 from time import monotonic
@@ -15,14 +15,16 @@ from typing import TYPE_CHECKING
 
 from route_manager import FOLDER, PROFILE
 from route_manager.config import load_settings, read_settings_file, save_settings
+from route_manager.connection_preview import compare_connection
 from route_manager.countries import REGIONS
 from route_manager.editor_view import MAX_TEXT, EditorView, enable_inline
 from route_manager.private_files import private_directory
 from route_manager.profiles import load_profiles, save_profiles
 from route_manager.setup_guide import validate_preferences
-from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES
+from route_manager.simple_mode import BRIDGES, PROFILES, ROUTES, SERVICES, SimpleOptions
 from route_manager.tor_bundle import cached_tor
-from route_manager.tor_scope import SCOPES
+from route_manager.tor_compare import RoutePlan
+from route_manager.tor_scope import SCOPES, TorScope
 from route_manager.tor_video import TorVideo
 
 if TYPE_CHECKING:
@@ -236,6 +238,8 @@ class Workspace:
         self.revision = 0
         self.fault = ""
         self.next_refresh = 0.0
+        self._transport_stamp: tuple[int, int] | None = None
+        self._transport = ""
         self.editor = EditorView(app.root)
         self.editor.list_actions[app.help.list] = app.help.show_selection
         self.editor.list_actions[app.guide.listing] = app.guide.show_selection
@@ -357,6 +361,95 @@ class Workspace:
         app = self.app
         return bool(app.pending or app.downloading or app.simple.request)
 
+    def _can_plan(self) -> bool:
+        app = self.app
+        return bool(
+            app.pending
+            and app.session
+            and app.running_settings
+            and not app.session.stop.is_set()
+            and not app.closing
+            and not app.downloading
+            and not app.simple.request
+            and not app.advanced.busy
+        )
+
+    def _saved_transport(self) -> str:
+        # A full-mode editor can contain unsaved changes. Only retain the saved transport ID.
+        path = self.app.settings_path
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_ino)
+            if stamp != self._transport_stamp:
+                self._transport = read_settings_file(path)[0].transport
+                self._transport_stamp = stamp
+            return self._transport
+        except FileNotFoundError:
+            return "direct"
+        except (OSError, ValueError):
+            return ""
+
+    def _comparison(self) -> list[dict[str, str]]:
+        app = self.app
+        session, running = app.session, app.running_settings
+        if not app.pending or not session or not running:
+            return []
+        options = app.simple.options()
+        return compare_connection(
+            running,
+            RoutePlan(session.scope, TorVideo.read(running.tor_video), session.tor_recheck),
+            session.exits.region if session.exits else running.exit_country,
+            options,
+            RoutePlan(
+                app.scope if options.route == "tor" else TorScope(), app.video, app.tor_recheck
+            ),
+            app.exit_country,
+            self._saved_transport()
+            if options.bridge == "saved" and options.route != "zapret"
+            else "",
+            invalid_scope=bool(app.scope_error),
+        )
+
+    def _plan(self, op: str, value: str) -> None:
+        """Write a dashboard choice before reflecting it in the next connection's controls."""
+        app = self.app
+        panel = app.simple
+        saved = load_settings(app.settings_path)
+        if op == "region":
+            region = next(code for code, name in REGIONS.items() if name == value)
+            save_settings(app.settings_path, replace(saved, exit_country=region))
+            app.exit_country = region
+            panel.region.set(value)
+        else:
+            labels = {"route": ROUTES, "services": SERVICES, "bridge": BRIDGES}
+            choice: str | bool = value
+            if op in labels:
+                choice = next(key for key, name in labels[op].items() if name == value)
+            if op in FLAGS:
+                choice = value == "on"
+            fields = asdict(panel.options())
+            fields[op] = choice
+            updated = SimpleOptions(**fields)
+            save_settings(app.settings_path, replace(saved, simple_options=updated.encode()))
+            if op in FLAGS:
+                flags = {
+                    "voice": panel.voice,
+                    "quic": panel.quic,
+                    "watch": panel.watch,
+                    "remember": panel.remember,
+                }
+                flags[op].set(value == "on")
+            else:
+                choices = {
+                    "route": panel.route,
+                    "services": panel.services,
+                    "profile": panel.profile,
+                    "bridge": panel.bridge,
+                }
+                choices[op].set(value)
+        if not app.pending:
+            panel.message.set("Параметры сохранены. Они применятся при следующем подключении.")
+
     def execute(self, op: str, value: str) -> None:
         """Dispatch dashboard commands and input addressed to a visible form control."""
         app = self.app
@@ -373,6 +466,12 @@ class Workspace:
         if app.guide.winfo_manager() or self.editor.dialogs:
             return
         active = self._active()
+        # A queued idle edit must not silently turn into an edit of the next connection.
+        planned = op.startswith("plan-")
+        if planned:
+            op = op.removeprefix("plan-")
+            if not self._can_plan() or op not in (*CHOICES, *FLAGS, "tor-paths"):
+                raise ValueError("Unknown or unavailable command")
         if op == "mode" and value in ("on", "off"):
             save_settings(
                 app.settings_path, replace(load_settings(app.settings_path), dumb_mode=value)
@@ -385,28 +484,10 @@ class Workspace:
                 app.settings_path, replace(load_settings(app.settings_path), motion=value)
             )
             app.motion.apply_preference(value)
-        elif op in CHOICES and value in CHOICES[op] and (not active or op == "region"):
-            choices = {
-                "route": panel.route,
-                "services": panel.services,
-                "region": panel.region,
-                "profile": panel.profile,
-                "bridge": panel.bridge,
-            }
-            choices[op].set(value)
-            if op == "region":
-                panel.save_country()
-            else:
-                panel.save_options()
-        elif op in FLAGS and value in ("on", "off") and not active:
-            flags = {
-                "voice": panel.voice,
-                "quic": panel.quic,
-                "watch": panel.watch,
-                "remember": panel.remember,
-            }
-            flags[op].set(value == "on")
-            panel.save_options()
+        elif (not active or planned) and (
+            (op in CHOICES and value in CHOICES[op]) or (op in FLAGS and value in ("on", "off"))
+        ):
+            self._plan(op, value)
         elif op == "start" and not active and not panel.action.instate(["disabled"]):
             panel.toggle_connection()
         elif op == "stop" and active:
@@ -426,7 +507,7 @@ class Workspace:
             app.routing()
         elif (
             op == "tor-paths"
-            and not active
+            and (not active or planned)
             and value in ("on", "off", "auto")
             and panel.options().route == "tor"
         ):
@@ -492,20 +573,14 @@ class Workspace:
         advanced = app.advanced.busy and not self._active()
         policy = p._session_policy()
         test = app.services.available() and not app.check_running and not app.diagnostics.busy
-        scope = app.session.scope if app.session and app.pending else app.scope
-        video = (
-            TorVideo.read(app.running_settings.tor_video)
-            if app.pending and app.running_settings
-            else app.video
-        )
         channels = ""
         if (
             app.tor_ready
             and app.session
             and app.session.channels
-            and video.conflux != "0"
+            and app.running_settings
+            and TorVideo.read(app.running_settings.tor_video).conflux != "0"
             and not app.closing
-            and p.options().route == "tor"
         ):
             channels = app.session.channels.snapshot().label
         return {
@@ -534,10 +609,13 @@ class Workspace:
             "remember": p.remember.get(),
             "motion": app.motion.preference,
             "tor": app.tor_ready,
-            "tor_scope": SCOPES[scope.mode],
-            "multi_path": video.conflux == "1",
-            "auto_paths": video.conflux == "auto",
-            "paths": channels or video.paths_label,
+            "comparison": self._comparison(),
+            "can_plan": self._can_plan(),
+            "live_paths": channels,
+            "tor_scope": SCOPES[app.scope.mode] if not app.scope_error else "Проверьте правила",
+            "multi_path": app.video.conflux == "1",
+            "auto_paths": app.video.conflux == "auto",
+            "paths": app.video.paths_label,
             "rotate": app.tor_ready and not p.rotate.instate(["disabled"]),
             "youtube": bool(test and policy and policy.youtube),
             "discord": bool(test and policy and policy.discord),

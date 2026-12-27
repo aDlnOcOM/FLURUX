@@ -35,7 +35,7 @@ public partial class MainWindow : Window
             HomeStatus.FontSize = ActualWidth < 900 || small ? 26 : 34;
             HomeContent.Margin = small ? new Thickness(16,8,16,8) : new Thickness(24,12,24,14);
             HomeBar.Margin = new Thickness(0,0,0,small ? 6 : 12);
-            MainHero.MinHeight = small ? 155 : 205;
+            FitHero();
             HomeIntro.Margin = small ? new Thickness(18,8,0,8) :
                 ActualHeight < 700 ? new Thickness(20,12,0,12) : new Thickness(28,24,0,24);
             HomeStatus.Margin = small ? new Thickness(0,4,0,3) : new Thickness(0,8,0,6);

@@ -41,6 +41,10 @@ public partial class MainWindow
         client.Lost += message =>
         {
             routeState = null;
+            ShowPlan(null);
+            LiveActions.Visibility = Visibility.Collapsed;
+            IdleActions.Visibility = Visibility.Visible;
+            RouteLabel.Text = "FLURUX";
             ResetSearchTarget();
             HideSearch(false);
             currentSection = "";
@@ -90,6 +94,12 @@ public partial class MainWindow
                 e.Handled = true;
             }
             else if (e.Key == Key.Escape && Editor.IsVisible) { LeaveEditor(); e.Handled = true; }
+            else if (e.Key == Key.Escape && PlanDetails.IsVisible)
+            {
+                ExpandPlan(false);
+                ComparePlan.Focus();
+                e.Handled = true;
+            }
         };
         Loaded += (_, _) => client.Start();
     }
@@ -109,7 +119,7 @@ public partial class MainWindow
         }
     }
 
-    private void Display(RouteState state)
+    internal void Display(RouteState state)
     {
         if (closing) return;
         rendering = true;
@@ -148,12 +158,13 @@ public partial class MainWindow
             Dual.Visibility = ShowIf(both);
             TorRouting.Visibility = ShowIf(onlyTor);
             TorScope.Content = "Область · " + state.TorScope + "…";
-            MultiPath.IsEnabled = !state.Active;
-            AutoPaths.IsEnabled = !state.Active && !state.AutoPaths;
+            bool editable = !state.Active || state.CanPlan;
+            MultiPath.IsEnabled = editable;
+            AutoPaths.IsEnabled = editable && !state.AutoPaths;
             TorPaths.Text = state.Paths;
             Route.IsEnabled = Bridge.IsEnabled = DualBridge.IsEnabled = Services.IsEnabled =
-                Profile.IsEnabled = Flags.IsEnabled = !state.Active;
-            Country.IsEnabled = DualCountry.IsEnabled = !state.Active || state.Rotate;
+                Profile.IsEnabled = Flags.IsEnabled = editable;
+            Country.IsEnabled = DualCountry.IsEnabled = editable;
             Voice.IsEnabled = Services.SelectedIndex != 1;
             Remember.IsEnabled = Profile.SelectedIndex == 0;
             HomeStatus.Text = state.Status;
@@ -163,15 +174,23 @@ public partial class MainWindow
             Connect.IsEnabled = state.Enabled && state.Revision >= workspace.Sent;
             FailureReport.Visibility = ShowIf(state.FailureAvailable);
             Browser.Visibility = Copy.Visibility = Probe.Visibility = ShowIf(state.Tor);
-            Rotate.Visibility = Same.Visibility = ShowIf(state.Rotate);
+            Rotate.Visibility = ShowIf(state.Rotate && (onlyTor || both));
+            Rotate.ToolTip = "Сменить IP в текущем сеансе. Страна выхода — " + state.Region;
+            Same.Visibility = ShowIf(state.Rotate);
             Chat.Visibility = ShowIf(state.Discord);
             YT.Visibility = ShowIf(state.Youtube);
             Live.Visibility = ShowIf(state.Youtube || state.Discord);
             ExitText.Visibility = ShowIf(state.Exit.Length > 0);
             ExitText.Text = state.Exit;
+            LivePaths.Text = state.LivePaths;
+            LivePaths.Visibility = ShowIf(state.LivePaths.Length > 0);
+            bool live = state.Tor || state.Youtube || state.Discord;
+            LiveActions.Visibility = ShowIf(live);
+            IdleActions.Visibility = ShowIf(!live);
+            ShowPlan(state.Comparison);
             Notice.Text = state.Notice;
             Notice.Visibility = ShowIf(state.Notice.Length > 0);
-            Components.IsEnabled = !state.Inspecting;
+            Components.IsEnabled = !state.Active && !state.Inspecting;
             Components.Content = state.Inspecting ? "Идёт проверка…" : "Проверить компоненты";
             ReserveText.Text = state.Reserve;
             Reserve.Visibility = ShowIf(state.Reserve.Length > 0);
@@ -199,19 +218,68 @@ public partial class MainWindow
         finally { rendering = false; }
     }
 
+    private void ShowPlan(ConnectionSetting[]? rows)
+    {
+        if (rows is not { Length: > 0 })
+        {
+            if (PlanPanel.Visibility == Visibility.Collapsed) return;
+            ExpandPlan(false);
+            PlanPanel.Visibility = Visibility.Collapsed;
+            PlanRows.ItemsSource = null;
+            PlanSummary.Text = "";
+            FitHero();
+            return;
+        }
+        if (PlanRows.ItemsSource is ConnectionSetting[] previous && rows.SequenceEqual(previous)) return;
+        PlanPanel.Visibility = Visibility.Visible;
+        FitHero();
+        var changed = rows.Where(item => item.Changed).ToArray();
+        PlanRows.ItemsSource = rows;
+        PlanSummary.Text = changed.Length switch
+        {
+            0 => "Параметры ниже можно менять без остановки сеанса.",
+            1 => $"{changed[0].Name} · {changed[0].Current} → {changed[0].Planned}",
+            _ => $"Отличий · {changed.Length}. Текущий сеанс продолжит работу без изменений."
+        };
+        AutomationProperties.SetItemStatus(ComparePlan, PlanSummary.Text);
+    }
+
+    private void ToggleComparison(object sender, RoutedEventArgs e) =>
+        ExpandPlan(PlanDetails.Visibility != Visibility.Visible);
+
+    private void ExpandPlan(bool expanded)
+    {
+        PlanDetails.Visibility = ShowIf(expanded);
+        ComparePlan.Content = expanded ? "Свернуть" : "Сравнить";
+        AutomationProperties.SetName(ComparePlan, expanded ?
+            "Свернуть сравнение параметров" : "Сравнить текущий сеанс со следующим подключением");
+    }
+
+    private void FitHero()
+    {
+        bool compact = HomeContent.ActualWidth < 620 ||
+            (PlanPanel.Visibility == Visibility.Visible && ActualHeight < 640);
+        Grid.SetColumnSpan(HomeIntro, compact ? 2 : 1);
+        Rotor.Visibility = Motion.Visibility = ShowIf(!compact);
+        MainHero.MinHeight = compact ? 0 : ActualHeight < 640 ? 155 : 205;
+    }
+
     private void OpenSaved(object sender, RoutedEventArgs e)
     {
         if (Saved.SelectedValue is string id) workspace?.Send("saved", id);
     }
+    private void SendChoice(string key, string value) =>
+        workspace?.Send(routeState?.CanPlan == true ? "plan-" + key : key, value);
+
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
         if (!rendering && sender is ComboBox { Tag: string key, SelectedItem: string value })
-            workspace?.Send(key,value);
+            SendChoice(key,value);
     }
     private void Flag(object sender, RoutedEventArgs e)
     {
         if (!rendering && sender is CheckBox { Tag: string key } button)
-            workspace?.Send(key, button.IsChecked == true ? "on" : "off");
+            SendChoice(key, button.IsChecked == true ? "on" : "off");
     }
     private void Page(object sender, RoutedEventArgs e)
     {
@@ -223,7 +291,8 @@ public partial class MainWindow
     private void Command(object sender, RoutedEventArgs e)
     {
         var parts = ((string)((Button)sender).Tag).Split(':', 2);
-        workspace?.Send(parts[0], parts.Length == 2 ? parts[1] : "");
+        if (parts[0] == "tor-paths") SendChoice(parts[0], parts[1]);
+        else workspace?.Send(parts[0], parts.Length == 2 ? parts[1] : "");
     }
     private void ConnectRoute(object sender, RoutedEventArgs e)
     {

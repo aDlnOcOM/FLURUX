@@ -7,13 +7,19 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Flurux.Desktop;
 
+internal sealed record ConnectionSetting(string Name, string Current, string Planned)
+{
+    public bool Changed => Current != Planned;
+}
+
 internal sealed record RouteState(
     string Status, string Hint, string Action, bool Enabled, bool Active, bool Simple,
     string CurrentRoute, string Route, string Services, string Profile, string Region, string Bridge,
     bool Voice, bool Quic, bool Watch, bool Remember, string Motion, bool Tor, string TorScope, bool MultiPath, bool AutoPaths, string Paths, bool Rotate,
     bool Youtube, bool Discord, string Exit, string Recovery, string Reserve, bool Inspecting, string Notice,
     bool FailureAvailable, string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null,
-    Dictionary<string,string>? Preferences = null);
+    Dictionary<string,string>? Preferences = null, ConnectionSetting[]? Comparison = null,
+    bool CanPlan = false, string LivePaths = "");
 
 // The user process owns the editor and its route lifetime. No privileged command channel.
 internal sealed class WorkspaceClient(string folder) : IDisposable
@@ -126,8 +132,9 @@ internal sealed class WorkspaceClient(string folder) : IDisposable
             if (op != "answer")
             {
                 Sent++;
-                if (!saveButton && op is not ("mode" or "motion" or "route" or "services" or "region"
-                    or "profile" or "bridge" or "voice" or "quic" or "watch" or "remember" or "edit"))
+                if (!saveButton && !op.StartsWith("plan-", StringComparison.Ordinal) &&
+                    op is not ("mode" or "motion" or "route" or "services" or "region"
+                    or "profile" or "bridge" or "voice" or "quic" or "watch" or "remember" or "edit" or "tor-paths"))
                     lastAction = Sent;
             }
         }

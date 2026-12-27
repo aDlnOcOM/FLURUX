@@ -72,8 +72,10 @@ public partial class MainWindow
             if ((e.NewSize.Width < 980) != (e.PreviousSize.Width < 980)) compactOverride = null;
             LayoutNavigation();
         };
-        HomeContent.SizeChanged += (_,e) =>
+        HomeContent.SizeChanged += (_,e) => {
             FullHeading.Visibility = ShowIf(!model.Simple && e.NewSize.Width >= 510);
+            FitHero();
+        };
         LayoutNavigation();
     }
 

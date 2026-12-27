@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from route_manager.config import load_settings, save_settings  # noqa: E402
+from route_manager.config import load_settings, read_settings_file, save_settings  # noqa: E402
 from route_manager.editor_view import Node  # noqa: E402
 from route_manager.gui import App  # noqa: E402
 from route_manager.profiles import STRATEGIES, load_profiles, save_profiles, template  # noqa: E402
@@ -988,6 +988,124 @@ class DashboardTests(unittest.TestCase):
         app.expected_engines = set(app.pending)
         app.tor_port = 19050
         return app.session
+
+    def test_next_connection_is_separate_from_the_live_session(self) -> None:
+        """Stage the next profile without switching the running route or its service tests."""
+        from route_manager.tor_exits import TorExits
+
+        app = self.app
+        self.view.execute("route", "Zapret-FLURUX + Tor")
+        self.view.execute("services", "Только YouTube")
+        self.view.execute("region", "Нидерланды")
+        session = self._combined()
+        session.exits = TorExits("NL")
+        app.ready_engines = {"tor", "zapret"}
+        app.tor_ready = True
+        before = app.running_settings
+        app.simple.refresh()
+        baseline = self.view.snapshot()
+        self.assertTrue(baseline["can_plan"])
+        self.assertTrue(all(row["current"] == row["planned"] for row in baseline["comparison"]))
+        with patch.object(app, "apply_exit") as rotate, patch.object(app, "start") as start:
+            self.view.execute("plan-region", "Германия")
+            self.view.execute("plan-services", "Только Discord")
+            self.view.execute("plan-profile", "Баланс")
+            self.view.execute("plan-voice", "off")
+            self.view.execute("plan-bridge", "Встроенный мост Snowflake")
+            self.view.execute("mode", "off")
+            self.view.execute("mode", "on")
+            app.simple.refresh()
+            rotate.assert_not_called()
+            start.assert_not_called()
+        state = self.view.snapshot()
+        rows = {row["name"]: (row["current"], row["planned"]) for row in state["comparison"]}
+        self.assertEqual(rows["Выбор страны"], ("Нидерланды", "Германия"))
+        self.assertEqual(rows["Сервисы"], ("YouTube", "Discord"))
+        self.assertEqual(rows["Голос Discord"], ("—", "Выкл."))
+        self.assertEqual(rows["Транспорт TOR"], ("Прямое подключение", "Snowflake"))
+        self.assertEqual(rows["Профиль"][1], "Баланс")
+        self.assertIs(app.running_settings, before)
+        self.assertIs(app.session, session)
+        self.assertTrue(session.exits.changes.empty())
+        self.assertFalse(session.stop.is_set())
+        self.assertTrue(state["youtube"])
+        self.assertFalse(state["discord"])
+        saved = load_settings(app.settings_path)
+        self.assertEqual(saved.exit_country, "DE")
+        self.assertEqual(SimpleOptions.read(saved.simple_options), app.simple.options())
+        self.view.execute("plan-route", "TOR")
+        self.view.execute("plan-tor-paths", "on")
+        state = self.view.snapshot()
+        self.assertTrue(state["multi_path"])
+        self.assertEqual(state["current_route"], "Zapret-FLURUX + Tor")
+        self.assertEqual(state["route"], "TOR")
+        self.assertTrue(state["youtube"])
+        self.assertIs(app.running_settings, before)
+        session.stop.set()
+        self.assertFalse(self.view.snapshot()["can_plan"])
+        with self.assertRaises(ValueError):
+            self.view.execute("plan-tor-paths", "off")
+        app.pending.clear()
+        self.assertEqual(self.view.snapshot()["comparison"], [])
+        with self.assertRaises(ValueError):
+            self.view.execute("plan-route", "Zapret-FLURUX")
+
+    def test_planned_edit_rejects_unrelated_commands_and_failed_saves(self) -> None:
+        """Do not start or stop a session or acknowledge a failed write as a saved edit."""
+        session = self._combined()
+        previous = self.app.simple.options()
+        for op, value in (
+            ("plan-stop", ""),
+            ("plan-ip", "change"),
+            ("route", "TOR"),
+            ("plan-profile", "private"),
+            ("plan-watch", "bad"),
+            ("plan-start", ""),
+        ):
+            with self.assertRaises(ValueError):
+                self.view.execute(op, value)
+        with patch("route_manager.workspace.save_settings", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.view.execute("plan-watch", "on")
+            with self.assertRaises(OSError):
+                self.view.execute("plan-region", "Германия")
+        self.assertEqual(self.app.simple.options(), previous)
+        self.assertEqual(self.app.exit_country, "")
+        self.assertFalse(session.stop.is_set())
+
+    def test_dashboard_compares_rules_without_exposing_private_values(self) -> None:
+        """Detect same-size replacements, ignore inactive lists, and use the stored transport."""
+        from route_manager.tor_scope import Targets, TorScope
+        from route_manager.tor_video import TorVideo
+
+        app = self.app
+        self.view.execute("route", "TOR")
+        session = self._combined()
+        app.pending = {"tor"}
+        session.scope = TorScope("exclude", exclude=Targets("alpha.exe", "first.test"))
+        app.scope = TorScope("exclude", exclude=Targets("bravo.exe", "other.test"))
+        app.video = TorVideo(conflux="1")
+        saved = replace(load_settings(app.settings_path), transport="obfs4", obfs4_bridges="SECRET")
+        save_settings(app.settings_path, saved)
+        app.running_settings = replace(saved, mode="tor", transport="direct")
+        with patch("route_manager.workspace.read_settings_file", wraps=read_settings_file) as read:
+            preview = self.view.snapshot()["comparison"]
+            self.assertEqual(preview, self.view.snapshot()["comparison"])
+            self.assertEqual(read.call_count, 1)
+        for token in ("alpha.exe", "bravo.exe", "first.test", "other.test", "SECRET"):
+            self.assertNotIn(token, json.dumps(preview))
+        rows = {row["name"]: row["planned"] for row in preview}
+        self.assertEqual(rows["Сайты и сети"], "Новый список")
+        self.assertEqual(rows["Программы"], "Новый список")
+        self.assertEqual(rows["Пути TOR"], "Несколько путей")
+        self.assertEqual(rows["Транспорт TOR"], "obfs4")
+        save_settings(app.settings_path, replace(saved, transport="snowflake"))
+        session.scope = replace(session.scope, mode="local")
+        app.scope = replace(app.scope, mode="local")
+        rows = {row["name"]: row["planned"] for row in self.view.snapshot()["comparison"]}
+        self.assertNotIn("Программы", rows)
+        self.assertNotIn("Сайты и сети", rows)
+        self.assertEqual(rows["Транспорт TOR"], "Snowflake")
 
     def test_blocked_tor_keeps_service_probe_and_pins_its_failure(self) -> None:
         """A working service must stay usable, even after a later successful check."""

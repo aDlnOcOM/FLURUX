@@ -193,6 +193,61 @@ internal static class Program
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
+    private static void CheckPlanning(MainWindow window, RouteState idle, string folder)
+    {
+        // Exercise layout with deterministic session data, without touching a user's network.
+        var sample = idle with {
+            Active = true, CanPlan = true, Tor = true, Rotate = true,
+            Enabled = true, Status = "Подключено", Action = "Отключиться",
+            Hint = "Tor работает в окне Edge и программах с SOCKS5.",
+            CurrentRoute = "TOR", Route = "TOR", TorScope = "Всё, кроме исключений",
+            Notice = "", Exit = "Нидерланды · 192.0.2.4 · 91 мс", Region = "Германия",
+            MultiPath = true, AutoPaths = false, Paths = "Несколько путей",
+            LivePaths = "Связаны · 2   /   Принимают данные · 1",
+            Comparison = [
+                new("Маршрут", "TOR", "TOR"),
+                new("Выбор страны", "Нидерланды", "Германия"),
+                new("Транспорт TOR", "Прямое подключение", "Прямое подключение"),
+                new("Область TOR", "Только SOCKS5 и окно Edge", "Всё, кроме исключений"),
+                new("Пути TOR", "Пути · авто", "Несколько путей")
+            ]
+        };
+        window.Display(sample);
+        Capture(window, folder, "plan-compact");
+        Check(window.PlanPanel.IsVisible && window.LiveActions.IsVisible && window.MultiPath.IsEnabled &&
+            !window.Rotor.IsVisible && !window.Components.IsEnabled && window.PlanSummary.Text.Contains("3") &&
+            window.LiveBackup.IsVisible && !window.IdleActions.IsVisible &&
+            window.TorPaths.TranslatePoint(new Point(0,window.TorPaths.ActualHeight),window).Y < window.ActualHeight - 34 &&
+            window.Country.TranslatePoint(new Point(0,window.Country.ActualHeight),window).Y < window.ActualHeight - 42,
+            "session fixture keeps next country, live actions and comparison at 800x590");
+        Click(window.ComparePlan);
+        window.UpdateLayout();
+        Check(window.PlanDetails.IsVisible && window.PlanRows.Items.Count == 5 &&
+            window.ExitText.Text.Contains("Нидерланды") && window.Country.Text == "Германия" &&
+            window.LivePaths.Text.Contains("Принимают") && window.TorPaths.Text == "Несколько путей",
+            "session fixture separates measured status and planned options");
+        window.Display(sample with { Simple = true, Comparison = [new("Пути TOR", "Пути · авто", "Один путь")] });
+        Check(window.PlanDetails.IsVisible && window.PlanSummary.Text.Contains("Один путь") &&
+            window.SimplePreferences.IsVisible, "mode change keeps comparison expanded");
+        window.Display(sample with { Route = "Zapret-FLURUX", CanPlan = false });
+        Check(!window.Rotate.IsVisible && window.Same.IsVisible && window.Copy.IsVisible &&
+            !window.Route.IsEnabled && window.RouteLabel.Text == "TOR",
+            "session fixture hides rotation to an invisible country and locks edits on stop");
+        window.Width = 1050;
+        window.Height = 850;
+        window.Display(sample);
+        Capture(window, folder, "plan-compare");
+        Click(window.ComparePlan);
+        Check(!window.PlanDetails.IsVisible && window.Rotor.IsVisible, "comparison folds on a large window");
+        window.Display(idle);
+        window.Width = 800;
+        window.Height = 590;
+        window.UpdateLayout();
+        Check(!window.PlanPanel.IsVisible && !window.LiveActions.IsVisible &&
+            window.PlanRows.Items.Count == 0 && window.Route.IsEnabled && window.IdleActions.IsVisible,
+            "stopped session clears comparison and restores draft");
+    }
+
     private static async Task WorkspaceAsync(string core, string folder, string workspace)
     {
         using var model = new Dashboard(core);
@@ -585,6 +640,8 @@ internal static class Program
             ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
             await Until(() => !state.Simple && Active("home"));
             Check(window.Dual.IsVisible && state.Route == "Zapret-FLURUX + Tor", "mode switch keeps combined route");
+            await Until(() => state.Revision >= backend.Sent && window.MovingBlocks == 0);
+            CheckPlanning(window, state, folder);
             backend.Send("motion","on");
             await Until(() => window.Rotor.Moving);
             var frames = window.Rotor.Frames;
