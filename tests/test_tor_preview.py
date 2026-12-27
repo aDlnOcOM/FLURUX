@@ -57,11 +57,14 @@ class PreviewTests(TestCase):
             )
             self.assertEqual(result.action, "direct")
             self.assertEqual(len(result.reasons), 4)
+            self.assertTrue(result.ru_network)
             self.assertFalse(result.missing)
             for domains, ips in ((False, False), (True, False), (False, True), (True, True)):
                 scope = TorScope("exclude", ru_domains=domains, ru_ips=ips)
+                decision = preview(scope, domain="site.ru", ip=ip)
+                self.assertEqual(decision.ru_network, ips)
                 self.assertEqual(
-                    preview(scope, domain="site.ru", ip=ip).action,
+                    decision.action,
                     "direct" if domains or ips else "tor",
                 )
             self.assertEqual(

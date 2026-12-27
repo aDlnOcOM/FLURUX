@@ -283,6 +283,9 @@
               <Button x:Name="TorScope" Tag="tor-scope" Click="Command" AutomationProperties.Name="Маршрутизация TOR"/>
               <CheckBox x:Name="MultiPath" Style="{StaticResource Switch}" Content="Несколько путей · Conflux"
                         Tag="tor-paths" Checked="Flag" Unchecked="Flag" Margin="14,0,8,0" VerticalAlignment="Center"/>
+              <Button x:Name="AutoPaths" Tag="tor-paths:auto" Click="Command" Content="Авто" Margin="0,0,10,0"
+                      AutomationProperties.Name="Вернуть автоматический выбор путей Tor"
+                      ToolTip="Tor выберет число путей. Приоритет профиля сохранится."/>
               <TextBlock x:Name="TorPaths" Style="{StaticResource Label}" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </WrapPanel>
             <WrapPanel x:Name="Flags" Margin="0,8,0,0" Visibility="Collapsed">

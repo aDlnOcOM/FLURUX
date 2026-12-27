@@ -30,6 +30,7 @@ class Decision:
     action: Action
     reasons: tuple[str, ...]
     missing: tuple[str, ...] = ()
+    ru_network: bool = False
 
     def summary(self) -> str:
         """Show the result with the known limits of a local prediction."""
@@ -47,7 +48,8 @@ def _ru_ranges() -> tuple[Network, ...]:
 
 def _match(
     scope: TorScope, exe: str, host: str, address: Address | None
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], bool]:
+    ru_network = False
     found: list[str] = []
     missing: list[str] = []
     for origin, selectors in rule_groups(scope):
@@ -76,10 +78,11 @@ def _match(
                 )
                 network = next((net for net in networks if address in net), None)
                 if network:
+                    ru_network |= origin == "ru_ips"
                     label = "Сети РФ" if origin == "ru_ips" else "Ваша сеть"
                     found.append(f"{label} · {network}")
     # One positive selector is sufficient. Further selectors cannot reverse its action.
-    return found, [] if found else list(dict.fromkeys(missing))
+    return found, [] if found else list(dict.fromkeys(missing)), ru_network
 
 
 def preview(
@@ -129,10 +132,10 @@ def preview(
         and host == "check.torproject.org"
     ):
         return Decision("tor", ("Контрольный HTTPS-запрос системного curl.",))
-    matches, missing = _match(scope, exe, host, address)
+    matches, missing, ru_network = _match(scope, exe, host, address)
     selected = bool(matches) if scope.mode == "include" else not matches
     action: Action = "direct" if not selected else ("tor" if protocol == "tcp" else "reject")
     reasons = matches or (
         ["Всё устройство"] if scope.mode == "device" else ["Нет совпадения по указанным данным"]
     )
-    return Decision(action, tuple(reasons), tuple(missing))
+    return Decision(action, tuple(reasons), tuple(missing), ru_network)

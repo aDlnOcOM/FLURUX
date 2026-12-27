@@ -13,9 +13,12 @@ from route_manager.security import unlock_network
 from route_manager.theme import ACCENT, BG, INK, INPUT, TEXT
 from route_manager.tor_audit import Audit, Finding, audit
 from route_manager.tor_bundle import packaged_tor
+from route_manager.tor_compare import RoutePlan
 from route_manager.tor_preview import preview
+from route_manager.tor_ru import bundled
 from route_manager.tor_scope import SCOPES, Targets, TorScope, ru_networks
 from route_manager.tor_tun import interface_snapshot
+from route_manager.tor_video import TorVideo
 from route_manager.windows import system_curl
 
 if TYPE_CHECKING:
@@ -177,18 +180,29 @@ class PreviewDialog(ScopeChild):
         self.verdict = label(right, "", "Card.TLabel")
         self.reasons = label(right, "")
         self.limits = label(right, "")
+        self.ru_alert = label(right, "", "Card.TLabel")
         ttk.Separator(right).pack(fill="x", pady=8)
-        label(right, "Программа и адрес проверяются независимо. Достаточно одного совпадения.")
+        if draft.mode in ("include", "exclude"):
+            label(right, "Для выбора правила достаточно совпадения программы или адреса.")
+        if draft.mode != "local":
+            label(
+                right,
+                "DNS на порту 53 идёт через Tor. На пути через Tor FLURUX блокирует остальной UDP, включая QUIC. Если браузер скрывает имя сайта, доменное правило может не сработать.",
+            )
         label(
             right,
-            "FLURUX не запрашивает DNS и не сохраняет пример. Скрытое имя сайта или общий IP могут изменить реальный маршрут.",
+            "Фактическое соединение не проверено. Расчёт не отправляет запросов и не сохраняет пример.",
         )
-        self._reset()
         actions = ttk.Frame(body)
         actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         ttk.Button(
             actions, text="Рассчитать маршрут", command=self._evaluate, style="Primary.TButton"
         ).pack(side="left")
+        self.omit_ips = ttk.Button(
+            actions, text="Отключить сети РФ в черновике", command=self._omit_ips
+        )
+        self.omit_ips.pack(side="left", padx=8)
+        self._reset()
         ttk.Button(actions, text="К спискам", command=self.destroy).pack(side="right")
         self.bind("<Return>", lambda _: self._evaluate())
         self.grab_set()
@@ -204,6 +218,8 @@ class PreviewDialog(ScopeChild):
         self.verdict.configure(text="Введите данные и нажмите «Рассчитать маршрут».")
         self.reasons.configure(text="")
         self.limits.configure(text="")
+        self.ru_alert.configure(text="")
+        self.omit_ips.configure(state="disabled")
 
     def _evaluate(self) -> None:
         try:
@@ -226,6 +242,12 @@ class PreviewDialog(ScopeChild):
             self._reset()
             self.verdict.configure(text=str(exc)[:180])
             return
+        self.omit_ips.configure(state="normal" if decision.ru_network else "disabled")
+        self.ru_alert.configure(
+            text="Адрес входит в сети РФ. Другие сайты на этом IP тоже могут открыться напрямую. Можно отключить сети и оставить настройки доменов."
+            if decision.ru_network
+            else ""
+        )
         self.verdict.configure(text=decision.summary())
         self.reasons.configure(text="\n".join(decision.reasons))
         self.limits.configure(
@@ -233,6 +255,16 @@ class PreviewDialog(ScopeChild):
             if decision.missing
             else ""
         )
+
+    def _omit_ips(self) -> None:
+        if self.omit_ips.instate(["disabled"]):
+            return
+        self.owner.nets.set(False)
+        self.draft = replace(self.draft, ru_ips=False)
+        message = "Сети РФ выключены в черновике. Настройки доменов не изменились."
+        self.owner.note.configure(text=message + " Нажмите «Сохранить» для следующего подключения.")
+        self._evaluate()
+        self.ru_alert.configure(text=message)
 
 
 class AuditDialog(ScopeChild):
@@ -443,6 +475,119 @@ class AuditDialog(ScopeChild):
         self._render("Исходный черновик восстановлен. Настройки на диске не изменились.")
 
 
+class ComparisonDialog(ScopeChild):
+    """Compare local copies of the active, saved and proposed policy."""
+
+    def __init__(self, owner: "ScopeDialog") -> None:
+        super().__init__(owner, "Сравнение настроек TOR")
+        self.draft = RoutePlan(owner._draft(), owner._video(), owner.recheck.get())
+        app = owner.app
+        self.saved = RoutePlan(app.scope, app.video, app.tor_recheck)
+        self.live: RoutePlan | None = None
+        session = app.session
+        if session and "tor" in app.pending and app.running_settings and not session.stop.is_set():
+            self.live = RoutePlan(
+                session.scope, TorVideo.read(app.running_settings.tor_video), session.tor_recheck
+            )
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure((0, 1), weight=1, uniform="views")
+        body.rowconfigure(1, weight=1)
+        self.views: list[tuple[str, RoutePlan | None, RoutePlan]] = []
+        stored = None if app.scope_error else self.saved
+        if self.live:
+            if stored:
+                self.views.append(("Сеанс и сохранённые", self.live, stored))
+            self.views.append(("Сеанс и черновик", self.live, self.draft))
+        self.views.append(("Сохранённые и черновик", stored, self.draft))
+        self.selector = named(
+            ttk.Combobox(body, state="readonly", values=tuple(name for name, _, _ in self.views)),
+            "Сравнить настройки",
+        )
+        self.selector.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        self.selector.current(0)
+        self.selector.bind("<<ComboboxSelected>>", lambda _: self._render())
+        context = (
+            "Сеанс на момент открытия. Для обновления откройте это окно снова."
+            if self.live
+            else "Нет активного сеанса TOR. Сравните сохранённые данные и черновик."
+        )
+        ttk.Label(body, text=context, style="Muted.TLabel", wraplength=355).grid(
+            row=0, column=1, sticky="w", padx=(8, 0)
+        )
+        self.headers = []
+        self.details = []
+        self.lists = []
+        for column in (0, 1):
+            panel = app._card(
+                body,
+                "Маршрут " + str(column + 1),
+                row=1,
+                column=column,
+                padding=(5 if column else 0, 0, 0 if column else 5, 0),
+            )
+            header = ttk.Label(panel, style="Card.TLabel", wraplength=350)
+            header.pack(fill="x", pady=(5, 2))
+            self.headers.append(header)
+            detail = ttk.Label(panel, style="CardMuted.TLabel", wraplength=350)
+            detail.pack(fill="x", pady=(2, 6))
+            self.details.append(detail)
+            field = named(app._text(panel, 6), "Правила слева" if column == 0 else "Правила справа")
+            field.pack(fill="both", expand=True)
+            self.lists.append(field)
+        self.diff = ttk.Label(body, style="Meta.TLabel", wraplength=790)
+        self.diff.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 3))
+        try:
+            stamp = bundled().manifest
+            info = f"База РФ · RIPEstat · {stamp.query_time[:10]} · IPv4 {stamp.ipv4} · IPv6 {stamp.ipv6} · SHA-256 проверена"
+        except ValueError as exc:
+            info = str(exc)
+        ttk.Label(body, text=info, style="Muted.TLabel", wraplength=790).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(2, 5)
+        )
+        ttk.Button(body, text="К спискам", command=self.destroy).grid(
+            row=4, column=0, columnspan=2, sticky="w"
+        )
+        self._render()
+        self.grab_set()
+        self.selector.focus_set()
+
+    def _render(self) -> None:
+        _, left, right = self.views[self.selector.current()]
+        for index, plan in enumerate((left, right)):
+            if plan is None:
+                title = "Сохранённые настройки повреждены"
+                description = "Сравнение недоступно."
+                text = "Проверьте и сохраните настройки TOR."
+            else:
+                source = (
+                    "Сеанс"
+                    if plan is self.live
+                    else "Черновик"
+                    if plan is self.draft
+                    else "Сохранено"
+                )
+                title = source + " · " + SCOPES[plan.scope.mode]
+                description = plan.description()
+                text = plan.lists()
+            self.headers[index].configure(text=title)
+            self.details[index].configure(text=description)
+            field = self.lists[index]
+            field.configure(state="normal")
+            field.delete("1.0", "end")
+            field.insert("1.0", text)
+            field.configure(state="disabled")
+        message = "Повреждённые настройки нельзя использовать для сравнения."
+        if left is not None:
+            changes = left.differences(right)
+            message = (
+                "Отличаются · " + ", ".join(changes)
+                if changes
+                else "Для выбранных режимов настройки и тексты списков совпадают."
+            )
+        self.diff.configure(text=message)
+
+
 class ScopeDialog(EditorDialog):
     """Keep include and exclude drafts separate while changing the selected scope."""
 
@@ -477,16 +622,21 @@ class ScopeDialog(EditorDialog):
         self.selection.bind("<<ComboboxSelected>>", self._switch)
         self.hint = label(left, "")
         self.multiple = tk.BooleanVar(self, app.video.conflux == "1")
-        self.changed = False
+        self.path_mode = app.video.conflux
+        path_controls = ttk.Frame(left, style="Card.TFrame")
+        path_controls.pack(fill="x", pady=(6, 0))
         self.paths = ttk.Checkbutton(
-            left,
+            path_controls,
             text="Несколько путей · Conflux",
             variable=self.multiple,
             command=self._paths,
             style="Simple.TCheckbutton",
         )
-        self.paths.pack(anchor="w", pady=(7, 0))
-        self.info = label(left, app.video.paths_label + " · число цепочек определяет Tor.")
+        self.paths.pack(side="left")
+        self.auto_paths = ttk.Button(path_controls, text="Авто", command=self._auto)
+        self.auto_paths.pack(side="left", padx=(8, 0))
+        self.info = label(left, "")
+        self._show_paths()
         self.recheck = tk.BooleanVar(self, app.tor_recheck)
         self.retry = ttk.Checkbutton(
             left,
@@ -515,6 +665,9 @@ class ScopeDialog(EditorDialog):
         self.add.pack(side="left")
         self.review = ttk.Button(list_tools, text="Проверить списки…", command=self._review)
         self.review.pack(side="left", padx=(8, 0))
+        ttk.Button(list_tools, text="Сравнить…", command=lambda: ComparisonDialog(self)).pack(
+            side="left", padx=(8, 0)
+        )
         label(
             right,
             "Домены, IP и сети · например, example.org или 192.0.2.0/24",
@@ -575,9 +728,20 @@ class ScopeDialog(EditorDialog):
         self.note.configure(text="Блокировка TOR снята. Проверьте подключение.")
 
     def _paths(self) -> None:
-        self.changed = True
-        choice = self.app.video.with_paths(self.multiple.get())
-        self.info.configure(text=choice.paths_label + " · применяется при следующем подключении.")
+        self.path_mode = "1" if self.multiple.get() else "0"
+        self._show_paths()
+
+    def _auto(self) -> None:
+        self.multiple.set(False)
+        self.path_mode = "auto"
+        self._show_paths()
+
+    def _video(self) -> TorVideo:
+        return replace(self.app.video, conflux=self.path_mode)
+
+    def _show_paths(self) -> None:
+        self.auto_paths.configure(state="disabled" if self.path_mode == "auto" else "normal")
+        self.info.configure(text=self._video().paths_label + " · число цепочек определяет Tor.")
 
     def _capture(self) -> None:
         if self.shown in self.drafts:
@@ -652,9 +816,7 @@ class ScopeDialog(EditorDialog):
     def save(self) -> None:
         """Commit both routing lists, recovery and the shared Conflux preference together."""
         value = self._draft()
-        video = self.app.video
-        if self.changed:
-            video = video.with_paths(self.multiple.get())
+        video = self._video()
         try:
             value.validate()
             if value.mode == "exclude" and value.ru_ips:
@@ -678,4 +840,8 @@ class ScopeDialog(EditorDialog):
         self.app.scope_error = ""
         self.app.video = video
         self.app._mode_changed()
-        self.note.configure(text="Сохранено. Параметры применятся при следующем подключении TOR.")
+        self.note.configure(
+            text="Сохранено для следующего подключения. Текущий сеанс не изменён. Нажмите «Сравнить…»."
+            if "tor" in self.app.pending
+            else "Сохранено. Параметры применятся при следующем подключении TOR."
+        )

@@ -240,6 +240,13 @@ internal static class Program
             await Until(() => SiteRules().SelectedText == "192.0.2.7");
             Check(true, "TOR audit selects the correct token in a multiline list");
             Check(SiteRules().Text.Replace("\r\n","\n") == sample, "TOR cleanup undo restores the draft");
+            Click(AuditAction("Сравнить…"));
+            await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0 && Mentions("База РФ"));
+            Check(Children<TextBox>(window.EditorBody).Any(b => b.IsReadOnly && b.Text.Contains("portal.example.ru")),
+                "TOR comparison displays a read-only copy of unsaved rules");
+            Capture(window,folder,"tor-comparison");
+            Click(AuditAction("К спискам"));
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
             SiteRules().Text = "";
             Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Маршруты Windows…" }));
             await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
@@ -261,14 +268,32 @@ internal static class Program
             Check(Children<TextBlock>(window.EditorBody).Any(b => b.Text.Contains("Напрямую · виден ваш IP")),
                 "offline TOR rule preview in nested editor");
             Capture(window,folder,"tor-preview");
+            example.Text = "example.test";
+            var addressField = Children<TextBox>(window.EditorBody)
+                .Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "IP сайта · IPv4 или IPv6");
+            var ruList = Path.Combine(workspace, "src", "route_manager", "assets", "tor-ru.txt");
+            addressField.Text = File.ReadLines(ruList).First(line => !line.StartsWith('#')).Split('/')[0];
+            Click(AuditAction("Рассчитать маршрут"));
+            const string omitIps = "Отключить сети РФ в черновике";
+            await Until(() => Mentions("Сети РФ · ") && AuditAction(omitIps).IsEnabled);
+            Capture(window,folder,"tor-ru-warning");
+            Click(AuditAction(omitIps));
+            await Until(() => Mentions("Сети РФ выключены в черновике"));
+            Check(!AuditAction(omitIps).IsEnabled, "TOR preview rechecks the draft without the RU network list");
             Click(window.EditorBack);
             await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
             Check(Children<ComboBox>(window.EditorBody).Single().SelectedIndex == 3, "TOR draft restored after preview");
+            SiteRules().Text = "saved.example.test";
+            Click(AuditAction("Сохранить"));
+            await Until(() => state.TorScope == "Всё, кроме исключений" && Mentions("Сохранено."));
             Click(window.EditorBack);
             await Until(() => window.Home.IsVisible && state.Editor == null);
             window.MultiPath.IsChecked = false;
             await Until(() => !state.MultiPath && state.Paths == "Один путь");
             Check(true, "TOR scope and Conflux preference");
+            Click(window.AutoPaths);
+            await Until(() => state.AutoPaths && state.Paths == "Пути · авто" && !window.AutoPaths.IsEnabled);
+            Check(!state.MultiPath, "Restore automatic TOR path selection on the dashboard");
             Click(window.CoreButton);
             await Until(() => window.CoreOverlay.IsVisible && model.CanExport && window.MovingBlocks == 0);
             Check(window.Home.IsVisible && window.CoreSteps.Items.Count == 4 && window.Run.IsEnabled &&
@@ -472,10 +497,18 @@ internal static class Program
             Check(!snapshot!.Simple && snapshot.Motion == "reduced" && snapshot.Region == "Германия" &&
                 snapshot.Route == "Zapret-FLURUX + Tor" && snapshot.Services == "Только YouTube",
                 "preferences survive immediate close and process restart");
-            restored.Send("open","log");
-            await Until(() => snapshot.Editor?.Key == "log");
+
             static bool Includes(EditorNode node, string text) =>
                 node.Text.Contains(text) || node.Items.Any(child => Includes(child, text));
+            Check(snapshot.AutoPaths && !snapshot.MultiPath && snapshot.TorScope == "Всё, кроме исключений",
+                "TOR scope and automatic path selection persist after restart");
+            restored.Send("tor-scope","");
+            await Until(() => snapshot.Editor?.Key == "dialog1");
+            Check(Includes(snapshot.Editor!.Content, "saved.example.test"), "TOR saved exclusion survives restart");
+            restored.Send("back","");
+            await Until(() => snapshot.Editor == null);
+            restored.Send("open","log");
+            await Until(() => snapshot.Editor?.Key == "log");
             var journal = snapshot.Editor!.Content;
             Check(Includes(journal, "только в памяти") ||
                 (Includes(journal, "Сеанс завершён") && Includes(journal, "Текущий сеанс")),

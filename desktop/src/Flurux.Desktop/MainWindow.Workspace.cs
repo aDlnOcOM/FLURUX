@@ -141,6 +141,7 @@ public partial class MainWindow
             TorRouting.Visibility = ShowIf(onlyTor);
             TorScope.Content = "Область · " + state.TorScope + "…";
             MultiPath.IsEnabled = !state.Active;
+            AutoPaths.IsEnabled = !state.Active && !state.AutoPaths;
             TorPaths.Text = state.Paths;
             Route.IsEnabled = Bridge.IsEnabled = DualBridge.IsEnabled = Services.IsEnabled =
                 Profile.IsEnabled = Flags.IsEnabled = !state.Active;

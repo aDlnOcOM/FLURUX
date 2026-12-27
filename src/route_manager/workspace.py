@@ -423,10 +423,14 @@ class Workspace:
         elif (
             op == "tor-paths"
             and not active
-            and value in ("on", "off")
+            and value in ("on", "off", "auto")
             and panel.options().route == "tor"
         ):
-            video = app.video.with_paths(value == "on")
+            video = (
+                replace(app.video, conflux="auto")
+                if value == "auto"
+                else app.video.with_paths(value == "on")
+            )
             save_settings(
                 app.settings_path,
                 replace(load_settings(app.settings_path), tor_video=video.encode()),
@@ -508,6 +512,7 @@ class Workspace:
             "tor": app.tor_ready,
             "tor_scope": SCOPES[scope.mode],
             "multi_path": video.conflux == "1",
+            "auto_paths": video.conflux == "auto",
             "paths": channels or video.paths_label,
             "rotate": app.tor_ready and not p.rotate.instate(["disabled"]),
             "youtube": bool(test and policy and policy.youtube),

@@ -562,12 +562,27 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(field("Ваш домен · site.test"))
         edit("Домен без https://", "else.test")
         self.assertFalse(any(n.get("text") == "Напрямую · виден ваш IP" for n in self.fields()))
+        from route_manager.tor_scope import ru_networks
+
+        prefix_ru = ru_networks()[0]
+        sample_ip = prefix_ru.split("/")[0]
+        edit("IP сайта · IPv4 или IPv6", sample_ip)
+        press("Рассчитать маршрут")
+        self.assertTrue(field("Сети РФ · " + prefix_ru))
+        press("Отключить сети РФ в черновике")
+        self.assertTrue(self.app.scope.ru_ips)
+        edit("Домен без https://", "site.ru")
+        press("Рассчитать маршрут")
+        self.assertTrue(field("Домены РФ · ru"))
         press("К спискам")
         self.assertEqual(field("Сайты и сети TOR")["text"], "site.test")
         self.assertEqual(self.app.scope.mode, "local")
         press("Сохранить")
         saved = load_settings(self.app.settings_path)
         self.assertNotIn("private.site.test", saved.tor_scope)
+        self.assertNotIn(sample_ip, saved.tor_scope)
+        self.assertFalse(self.app.scope.ru_ips)
+        self.assertTrue(self.app.scope.ru_domains)
         self.assertIn("site.test", saved.tor_scope)
         self.assertEqual(saved.tor_recheck, "off")
         self.assertEqual(self.app._settings_snapshot().tor_recheck, "off")
@@ -618,6 +633,86 @@ class DashboardTests(unittest.TestCase):
         press("Маршрутизация TOR…")
         self.assertTrue(any(n.get("text") == "example.org" for n in self.fields()))
         self.view.execute("back", "")
+
+        self.app.video = replace(self.app.video, priority="latency", maximum=True)
+        for action in ("on", "off", "on", "auto"):
+            self.view.execute("tor-paths", action)
+            saved = load_settings(self.app.settings_path)
+            video = TorVideo.read(saved.tor_video)
+            self.assertEqual(video.priority, "latency")
+            self.assertTrue(video.maximum)
+            self.assertEqual(saved.tor_scope, scope.encode())
+        self.assertTrue(self.view.snapshot()["auto_paths"])
+        video = TorVideo.read(load_settings(self.app.settings_path).tor_video)
+        self.assertEqual((video.conflux, video.priority), ("auto", "latency"))
+
+    def test_tor_compare_active_saved_and_draft(self) -> None:
+        """Check equal-length edits and keep the running policy unchanged on save."""
+        from route_manager.tor_scope import Targets, TorScope
+        from route_manager.tor_video import TorVideo
+
+        self.view.execute("route", "TOR")
+        app = self.app
+        session = Session(app.data, app.entry, app.events)
+        session.scope = TorScope("exclude", exclude=Targets(sites="one.test"))
+        app.session = session
+        app.pending = {"tor"}
+        app.running_settings = replace(app._settings_snapshot(), tor_scope=session.scope.encode())
+        app.scope = TorScope("exclude", exclude=Targets(sites="two.test"))
+        app.video = TorVideo(conflux="1", priority="latency")
+        self.view.execute("tor-scope", "")
+        self.root.update()
+
+        def field(label: str) -> Node:
+            return next(n for n in self.fields() if label in (n.get("name"), n.get("text")))
+
+        def press(label: str) -> None:
+            self.view.execute("press", str(field(label)["id"]))
+            self.root.update()
+
+        self.view.execute("edit", f"{field('Сайты и сети TOR')['id']}:new.test")
+        self.root.update()
+        press("Авто")
+        press("Сравнить…")
+        for index, (left, right) in enumerate([("one", "two"), ("one", "new"), ("two", "new")]):
+            self.view.execute("pick", f"{field('Сравнить настройки')['id']}:{index}")
+            self.root.update()
+            self.assertIn(left + ".test", field("Правила слева")["text"])
+            self.assertIn(right + ".test", field("Правила справа")["text"])
+            self.assertTrue(
+                any(
+                    "Сайты и сети" in n.get("text", "")
+                    and n.get("text", "").startswith("Отличаются")
+                    for n in self.fields()
+                )
+            )
+        press("К спискам")
+        press("Сохранить")
+        self.assertEqual(session.scope.exclude.sites, "one.test")
+        self.assertEqual(app.scope.exclude.sites, "new.test")
+        self.assertEqual(app.video, TorVideo(priority="latency"))
+        self.assertEqual(TorVideo.read(app.running_settings.tor_video), TorVideo())
+        self.view.execute("back", "")
+        with self.assertRaisesRegex(ValueError, "unavailable command"):
+            self.view.execute("tor-paths", "off")
+        self.assertEqual(app.video.conflux, "auto")
+        session.stop.set()
+        app.pending.clear()
+        app.session = None
+        app.running_settings = None
+        saved = replace(load_settings(app.settings_path), mode="tor", tor="tor.exe")
+        with (
+            patch("route_manager.gui.tun_preflight") as preflight,
+            patch("route_manager.gui.prepare_tor", return_value=Mock(port=19050)),
+            patch.object(Session, "start") as start,
+        ):
+            app.start(saved, simple=True)
+        preflight.assert_called_once_with(app.entry)
+        start.assert_called_once()
+        assert app.session is not None and app.running_settings is not None
+        self.assertIsNot(app.session, session)
+        self.assertEqual(app.session.scope.exclude.sites, "new.test")
+        self.assertEqual(TorVideo.read(app.running_settings.tor_video), app.video)
 
     def test_tor_performance_shared_editor(self) -> None:
         """Configure video through the same WPF protocol on both pages."""

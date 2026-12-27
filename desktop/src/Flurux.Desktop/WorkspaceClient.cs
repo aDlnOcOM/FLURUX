@@ -10,7 +10,7 @@ namespace Flurux.Desktop;
 internal sealed record RouteState(
     string Status, string Hint, string Action, bool Enabled, bool Active, bool Simple,
     string CurrentRoute, string Route, string Services, string Profile, string Region, string Bridge,
-    bool Voice, bool Quic, bool Watch, bool Remember, string Motion, bool Tor, string TorScope, bool MultiPath, string Paths, bool Rotate,
+    bool Voice, bool Quic, bool Watch, bool Remember, string Motion, bool Tor, string TorScope, bool MultiPath, bool AutoPaths, string Paths, bool Rotate,
     bool Youtube, bool Discord, string Exit, string Recovery, string Reserve, bool Inspecting, string Notice,
     bool FailureAvailable, string[][] Saved, int Revision, EditorPage? Editor, string Fault, Dictionary<string,string[]>? Choices = null);
 
