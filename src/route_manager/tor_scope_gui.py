@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 
 from route_manager.accessibility import named
 from route_manager.config import load_settings, save_settings
-from route_manager.editor_view import EditorDialog
+from route_manager.editor_view import EditorDialog, EditorList
 from route_manager.security import unlock_network
-from route_manager.theme import BG
+from route_manager.theme import ACCENT, BG, INK, INPUT, TEXT
+from route_manager.tor_audit import Audit, Finding, audit
 from route_manager.tor_bundle import packaged_tor
 from route_manager.tor_preview import preview
 from route_manager.tor_scope import SCOPES, Targets, TorScope, ru_networks
@@ -29,11 +30,12 @@ _HINTS = {
 
 
 class ScopeChild(EditorDialog):
-    """Open a read-only view over the current scope editor."""
+    """Open a nested view over the current scope editor."""
 
     def __init__(self, owner: "ScopeDialog", title: str) -> None:
         super().__init__(owner.app.root, background=BG)
         self.owner = owner
+        owner.requested_selection = None
         self.title(f"FLURUX · {title}")
         self.transient(owner)
         self.bind("<Escape>", lambda _: self.destroy())
@@ -233,6 +235,214 @@ class PreviewDialog(ScopeChild):
         )
 
 
+class AuditDialog(ScopeChild):
+    """Inspect one draft and optionally remove repeated tokens before saving."""
+
+    PAGE = 30
+
+    def __init__(self, owner: "ScopeDialog", scope: TorScope, result: Audit) -> None:
+        super().__init__(owner, "Проверка списков TOR")
+        self.scope = scope
+        self.original = result
+        self.result = result
+        self.page = 0
+        self.rows: list[Finding] = []
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure((0, 1), weight=1, uniform="audit")
+        body.rowconfigure(0, weight=1)
+        left = owner.app._card(body, "Проверка списков", padding=(0, 0, 5, 0))
+        right = owner.app._card(body, "Разбор записи", column=1, padding=(5, 0, 0, 0))
+
+        def label(parent: ttk.Frame, style: str = "CardMuted.TLabel") -> ttk.Label:
+            item = ttk.Label(parent, style=style, wraplength=338)
+            item.pack(fill="x", anchor="w", pady=(4, 4))
+            return item
+
+        self.summary = label(left, "Card.TLabel")
+        self.category = named(
+            ttk.Combobox(
+                left,
+                state="readonly",
+                values=("Все замечания", "Ошибки", "Охват", "Перекрытия", "Повторы"),
+            ),
+            "Фильтр проверки списков",
+        )
+        self.category.current(0)
+        self.category.pack(fill="x", pady=(0, 6))
+        self.category.bind("<<ComboboxSelected>>", lambda _: self._show(0))
+        box = ttk.Frame(left, style="Card.TFrame")
+        box.pack(fill="both", expand=True)
+        self.listing = named(
+            EditorList(
+                box,
+                command=self._details,
+                exportselection=False,
+                width=42,
+                height=10,
+                background=INPUT,
+                foreground=TEXT,
+                selectbackground=ACCENT,
+                selectforeground=INK,
+                font=("Segoe UI", 10),
+                relief="flat",
+                highlightcolor=ACCENT,
+                highlightbackground=INPUT,
+            ),
+            "Замечания по списку",
+        )
+        scroll = ttk.Scrollbar(box, command=self.listing.yview)
+        scroll.pack(side="right", fill="y")
+        self.listing.configure(yscrollcommand=scroll.set)
+        self.listing.pack(fill="both", expand=True)
+        nav = ttk.Frame(left, style="Card.TFrame")
+        nav.pack(fill="x", pady=(5, 0))
+        self.prev = ttk.Button(nav, text="Назад", command=lambda: self._show(self.page - 1))
+        self.prev.pack(side="left")
+        self.counter = ttk.Label(nav, style="CardMuted.TLabel")
+        self.counter.pack(side="left", padx=8)
+        self.next = ttk.Button(nav, text="Далее", command=lambda: self._show(self.page + 1))
+        self.next.pack(side="left")
+        self.title_row = label(right, "Card.TLabel")
+        self.location = label(right)
+        self.value = label(right, "Card.TLabel")
+        self.explain = label(right)
+        ttk.Separator(right).pack(fill="x", pady=7)
+        direction = (
+            "Напрямую при совпадении программы или адреса."
+            if scope.mode == "exclude"
+            else "При совпадении TCP идёт через Tor. UDP блокируется."
+        )
+        label(right, "Card.TLabel").configure(text=SCOPES[scope.mode])
+        label(right).configure(text=direction)
+        label(right).configure(
+            text="Очистка оставит первую запись. Перекрытия и встроенные правила сохранятся."
+        )
+        self.note = ttk.Label(body, style="Meta.TLabel", wraplength=740)
+        self.note.grid(row=1, column=0, columnspan=2, sticky="w", pady=8)
+        actions = ttk.Frame(body)
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.clean = ttk.Button(
+            actions, text="Убрать повторы", command=self._clean, style="Primary.TButton"
+        )
+        self.clean.pack(side="left")
+        self.undo = ttk.Button(actions, text="Отменить очистку", command=self._undo)
+        self.undo.pack(side="left", padx=8)
+        self.jump = ttk.Button(actions, text="Перейти к записи", command=self._jump)
+        self.jump.pack(side="left")
+        ttk.Button(actions, text="К спискам", command=self.destroy).pack(side="right")
+        self._render(
+            "Проверен текущий черновик. Изменения вступят в силу только после сохранения и нового подключения."
+        )
+        self.grab_set()
+        self.category.focus_set()
+
+    def _render(self, message: str) -> None:
+        errors = sum(f.category == "Ошибки" for f in self.result.findings)
+        repeats = sum(f.category == "Повторы" for f in self.result.findings)
+        self.summary.configure(
+            text=f"Записей {self.result.count}   ·   Ошибок {errors}   ·   Повторов {repeats}"
+        )
+        self.clean.configure(state="normal" if repeats else "disabled")
+        self.undo.configure(state="disabled" if self.result is self.original else "normal")
+        self.note.configure(text=message)
+        self.category.current(0)
+        self._show(0)
+
+    def _show(self, page: int) -> None:
+        selected = self.category.get() if self.category.current() > 0 else ""
+        items = [f for f in self.result.findings if not selected or f.category == selected]
+        pages = max(1, (len(items) + self.PAGE - 1) // self.PAGE)
+        self.page = min(max(0, page), pages - 1)
+        self.rows = items[self.page * self.PAGE : (self.page + 1) * self.PAGE]
+        self.listing.delete(0, "end")
+        if self.rows:
+            self.listing.insert("end", *(row.caption for row in self.rows))
+            self.listing.selection_set(0)
+            self.listing.activate(0)
+            self.listing.see(0)
+        self.prev.configure(state="normal" if self.page else "disabled")
+        self.next.configure(state="normal" if self.page + 1 < pages else "disabled")
+        self.counter.configure(text=f"{self.page + 1} / {pages}   ·   Всего {len(items)}")
+        self._details()
+
+    def _details(self) -> None:
+        picks = self.listing.curselection()  # type: ignore[no-untyped-call]
+        self.jump.configure(state="normal" if picks and picks[0] < len(self.rows) else "disabled")
+        if picks and picks[0] < len(self.rows):
+            finding = self.rows[picks[0]]
+            self.title_row.configure(text=f"{finding.category} · {finding.title}")
+            self.location.configure(text=finding.rule.location)
+            raw = finding.rule.raw if finding.rule.value else ""
+            self.value.configure(text=raw if len(raw) <= 112 else raw[:52] + "…" + raw[-52:])
+            self.explain.configure(text=finding.explanation)
+        else:
+            self.title_row.configure(
+                text="По фильтру нет замечаний" if self.result.findings else "Замечаний нет"
+            )
+            self.location.configure(text="")
+            self.value.configure(text="")
+            self.explain.configure(
+                text="Для конкретного подключения выберите «Проверить правило…» в окне маршрутизации."
+            )
+
+    def _jump(self) -> None:
+        picks = self.listing.curselection()  # type: ignore[no-untyped-call]
+        if not picks or picks[0] >= len(self.rows):
+            return
+        rule = self.rows[picks[0]].rule
+        field = self.owner.programs if rule.kind == "program" else self.owner.sites
+        text = field.get("1.0", "end-1c")
+        start = sum(map(len, text.splitlines(keepends=True)[: rule.line - 1])) + rule.column - 1
+        size = len(rule.raw)
+        if text[start : start + size] != rule.raw:
+            self.note.configure(text="Список изменился. Повторите проверку.")
+            return
+        self.owner.requested_selection = (field, start, size)
+        self.destroy()
+        if not self.inline:
+            first = f"1.0 + {start} chars"
+            field.focus_set()
+            field.tag_remove("sel", "1.0", "end")
+            field.tag_add("sel", first, f"{first} + {size} chars")
+            field.mark_set("insert", first)
+            field.see(first)
+
+    def _replace(self, target: Targets) -> None:
+        for box, text in ((self.owner.programs, target.programs), (self.owner.sites, target.sites)):
+            box.delete("1.0", "end")
+            box.insert("1.0", text)
+        self.owner._capture()
+        self.owner.note.configure(
+            text="Списки в черновике. Нажмите «Сохранить», чтобы применить их при следующем подключении."
+        )
+
+    def _clean(self) -> None:
+        if self.result is not self.original:
+            return
+        target = self.original.cleaned()
+        try:
+            draft = (
+                replace(self.scope, exclude=target)
+                if self.scope.mode == "exclude"
+                else replace(self.scope, include=target)
+            )
+            result = audit(draft)
+        except (OSError, ValueError) as exc:
+            self.note.configure(text=str(exc)[:200])
+            return
+        self._replace(target)
+        self.result = result
+        self._render(
+            f"Повторов убрано · {self.original.count - result.count}. Черновик изменён. Можно отменить очистку до возврата к спискам."
+        )
+
+    def _undo(self) -> None:
+        self._replace(self.original.source)
+        self.result = self.original
+        self._render("Исходный черновик восстановлен. Настройки на диске не изменились.")
+
+
 class ScopeDialog(EditorDialog):
     """Keep include and exclude drafts separate while changing the selected scope."""
 
@@ -299,8 +509,12 @@ class ScopeDialog(EditorDialog):
         label(right, "Программы · имя.exe или полный путь, по одной на строку")
         self.programs = named(app._text(right, 3), "Программы TOR")
         self.programs.pack(fill="both", expand=True)
-        self.add = ttk.Button(right, text="Добавить EXE…", command=self._file)
-        self.add.pack(anchor="w", pady=(5, 0))
+        list_tools = ttk.Frame(right, style="Card.TFrame")
+        list_tools.pack(fill="x", pady=(5, 0))
+        self.add = ttk.Button(list_tools, text="Добавить EXE…", command=self._file)
+        self.add.pack(side="left")
+        self.review = ttk.Button(list_tools, text="Проверить списки…", command=self._review)
+        self.review.pack(side="left", padx=(8, 0))
         label(
             right,
             "Домены, IP и сети · например, example.org или 192.0.2.0/24",
@@ -372,6 +586,7 @@ class ScopeDialog(EditorDialog):
             )
 
     def _switch(self, event: "tk.Event[tk.Misc] | None" = None) -> None:
+        self.requested_selection = None
         self._capture()
         self.shown = tuple(SCOPES)[self.selection.current()]
         editable = self.shown in self.drafts
@@ -383,6 +598,7 @@ class ScopeDialog(EditorDialog):
             if not editable:
                 box.configure(state="disabled")
         self.add.configure(state="normal" if editable else "disabled")
+        self.review.configure(state="normal" if editable else "disabled")
         self.retry.configure(state="disabled" if self.shown == "local" else "normal")
         for check in self.ru:
             check.configure(state="normal" if self.shown == "exclude" else "disabled")
@@ -404,6 +620,15 @@ class ScopeDialog(EditorDialog):
                 ("\n" if previous and not previous.endswith("\n") else "")
                 + path.replace("/", "\\"),
             )
+
+    def _review(self) -> None:
+        draft = self._draft()
+        try:
+            result = audit(draft)
+        except (OSError, ValueError) as exc:
+            self.note.configure(text=str(exc)[:240])
+            return
+        AuditDialog(self, draft, result)
 
     def _preview(self) -> None:
         try:

@@ -214,6 +214,33 @@ internal static class Program
             await Until(() => Children<TextBox>(window.EditorBody).Count(box => box.IsEnabled && !box.IsReadOnly) >= 2);
             await Task.Delay(250);
             Capture(window,folder,"tor-scope");
+            TextBox SiteRules() => Children<TextBox>(window.EditorBody)
+                .Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Сайты и сети TOR");
+            Button AuditAction(string text) => Children<Button>(window.EditorBody)
+                .Single(b => b.Content is TextBlock label && label.Text == text);
+            bool Mentions(string text) => Children<TextBlock>(window.EditorBody).Any(b => b.Text.Contains(text));
+            const string sample = "example.test, EXAMPLE.test\nshop.example.test\nportal.example.ru\n192.0.2.0/24 192.0.2.7";
+            SiteRules().Text = sample;
+            Click(AuditAction("Проверить списки…"));
+            await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0 && Mentions("Повторов 1"));
+            var findings = Children<ListBox>(window.EditorBody).Single();
+            Check(findings.Items.Count == 4, "TOR list overlap count");
+            findings.SelectedIndex = 1;
+            await Until(() => Mentions("Перекрытия · Входит в домены РФ"));
+            Capture(window,folder,"tor-audit");
+            Click(AuditAction("Убрать повторы"));
+            await Until(() => Mentions("Повторов убрано · 1"));
+            Check(!AuditAction("Убрать повторы").IsEnabled, "TOR duplicate removal only once");
+            Click(AuditAction("Отменить очистку"));
+            await Until(() => Mentions("Исходный черновик восстановлен"));
+            Children<ListBox>(window.EditorBody).Single().SelectedIndex = 2;
+            await Until(() => Mentions("Перекрытия · Входит в другую сеть"));
+            Click(AuditAction("Перейти к записи"));
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            await Until(() => SiteRules().SelectedText == "192.0.2.7");
+            Check(true, "TOR audit selects the correct token in a multiline list");
+            Check(SiteRules().Text.Replace("\r\n","\n") == sample, "TOR cleanup undo restores the draft");
+            SiteRules().Text = "";
             Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Маршруты Windows…" }));
             await Until(() => state.Editor?.Key == "dialog2" && window.MovingBlocks == 0);
             Click(Children<Button>(window.EditorBody).Single(b => b.Content is TextBlock { Text: "Обновить снимок" }));

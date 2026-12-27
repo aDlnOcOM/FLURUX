@@ -108,6 +108,24 @@ internal sealed class EditorSurface(StackPanel host, WorkspaceClient client)
         finally { applying = false; }
     }
 
+    public void RevealSelection(EditorPage next)
+    {
+        // Only navigate once. Subsequent status updates must preserve typing and focus.
+        var node = Flatten(next.Content).FirstOrDefault(n => n.Kind == "text" && n.SelectStart >= 0);
+        if (node == null || !controls.TryGetValue(node.Id, out var view) || view is not TextBox box) return;
+        host.Dispatcher.InvokeAsync(() =>
+        {
+            if (!box.IsVisible || box.IsReadOnly || box.Text != node.Text ||
+                node.SelectStart > box.Text.Length || node.SelectLength < 0 ||
+                node.SelectLength > box.Text.Length - node.SelectStart) return;
+            box.Focus();
+            box.Select(node.SelectStart, node.SelectLength);
+            box.BringIntoView();
+            int line = box.GetLineIndexFromCharacterIndex(node.SelectStart);
+            if (line >= 0) box.ScrollToLine(line);
+        }, DispatcherPriority.Loaded);
+    }
+
     private static IEnumerable<EditorNode> Flatten(EditorNode n)
     {
         yield return n;

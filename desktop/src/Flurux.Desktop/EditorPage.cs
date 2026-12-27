@@ -17,6 +17,8 @@ internal sealed class EditorNode
     public bool Readonly { get; init; }
     public bool Filled { get; init; }
     public int Index { get; init; } = -1;
+    public int SelectStart { get; init; } = -1;
+    public int SelectLength { get; init; }
     public string[] Choices { get; init; } = [];
     public string[][] Rows { get; init; } = [];
     public EditorNode[] Items { get; init; } = [];

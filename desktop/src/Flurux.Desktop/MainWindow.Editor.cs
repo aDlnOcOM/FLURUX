@@ -88,6 +88,7 @@ public partial class MainWindow
             EditorScroll.ScrollToHome();
             if (index < 0) EditorBack.Focus();
             else ((Button)EditorNav.Children[index]).Focus();
+            editorSurface.RevealSelection(page);
             AnimatePage(editorSurface.Blocks);
         }
     }

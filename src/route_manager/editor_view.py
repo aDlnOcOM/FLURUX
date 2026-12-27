@@ -13,11 +13,21 @@ type Node = dict[str, Any]
 MAX_TEXT = 131072
 
 
+class EditorList(tk.Listbox):
+    """Deliver selection changes even when the host keeps Tk withdrawn."""
+
+    def __init__(self, parent: tk.Misc, *, command: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(parent, **kwargs)
+        self.command = command
+        self.bind("<<ListboxSelect>>", lambda _: command())
+
+
 class EditorDialog(tk.Toplevel):
     """Keep the dialog controller invisible when its content is hosted in WPF."""
 
     def __init__(self, parent: tk.Misc, **kwargs: Any) -> None:
         super().__init__(parent, **kwargs)
+        self.requested_selection: tuple[tk.Text, int, int] | None = None
         self.inline = bool(getattr(parent.winfo_toplevel(), "inline", False))
         if self.inline:
             self.withdraw()
@@ -164,6 +174,15 @@ class EditorView:
         if isinstance(field, tk.Text):
             node = self._control(field, "text")
             text = field.get("1.0", "end-1c")
+            dialog = field.winfo_toplevel()
+            if isinstance(dialog, EditorDialog) and dialog.requested_selection:
+                target, start, length = dialog.requested_selection
+                if target is field and start + length <= len(text):
+                    # TextBox selection counts UTF-16 code units, not Python characters.
+                    node.update(
+                        select_start=len(text[:start].encode("utf-16-le")) // 2,
+                        select_length=len(text[start : start + length].encode("utf-16-le")) // 2,
+                    )
             node.update(
                 text=text[-MAX_TEXT:],
                 readonly=str(field.cget("state")) == "disabled" or len(text) > MAX_TEXT,
@@ -316,7 +335,9 @@ class EditorView:
             field.see(index)
             # The WPF host keeps Tk withdrawn. Virtual events can be dropped
             # there, so commit the selected row before taking the next snapshot.
-            if action := self.list_actions.get(field):
+            if isinstance(field, EditorList):
+                field.command()
+            elif action := self.list_actions.get(field):
                 action()
             else:
                 field.event_generate("<<ListboxSelect>>")

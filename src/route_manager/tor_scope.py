@@ -4,11 +4,12 @@ import hashlib
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from functools import cache
 from pathlib import Path, PureWindowsPath
 
-from route_manager.zapret_lists import domain_name, entries
+from route_manager.zapret_lists import domain_name
 
 SCOPES = {
     "local": "Только SOCKS5 и окно Edge",
@@ -88,7 +89,34 @@ def _target(item: str) -> str:
         pass
     if re.fullmatch("[0-9.]+", item):
         raise ValueError("Проверьте IP-адрес.")
-    return domain_name(item.removeprefix("*."))
+    host = domain_name(item.removeprefix("*."))
+    if re.fullmatch("[0-9.]+", host):
+        raise ValueError("Проверьте IP-адрес.")
+    return host
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """A normalized selector or an invalid draft token with its original position."""
+
+    kind: str
+    line: int
+    column: int
+    raw: str
+    value: str
+
+    @property
+    def location(self) -> str:
+        """Return an editor location without exposing the typed value."""
+        field = "Программы" if self.kind == "program" else "Сайты и сети"
+        return f"{field} · строка {self.line}, позиция {self.column}"
+
+    @property
+    def error(self) -> str:
+        """Describe how to repair a malformed entry."""
+        if self.kind == "program":
+            return "Укажите имя файла .exe или полный путь Windows. Одна программа на строку."
+        return "Укажите домен без URL и порта, IP или сеть CIDR. Проверьте границы сети и маску."
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,22 +126,47 @@ class Targets:
     programs: str = ""
     sites: str = ""
 
+    def rules(self) -> Iterator[Rule]:
+        """Parse the same tokens for the editor, rule checker and TUN compiler."""
+        for number, line in enumerate(self.programs.splitlines(), 1):
+            name = line.strip()
+            if name:
+                try:
+                    value = program_name(name)
+                except ValueError:
+                    value = ""
+                yield Rule("program", number, line.index(name) + 1, name, value)
+        for number, line in enumerate(self.sites.splitlines(), 1):
+            body = line.partition("#")[0]
+            start = len(body) - len(body.lstrip("\ufeff")) if number == 1 else 0
+            for match in re.compile(r"[^\s,;]+").finditer(body, start):
+                item = match.group()
+                try:
+                    value = _target(item)
+                except ValueError:
+                    value = ""
+                yield Rule(
+                    "network" if "/" in value else "domain", number, match.start() + 1, item, value
+                )
+
     def selectors(self) -> list[dict[str, list[str]]]:
         """Return independent matchers. A matching program OR destination selects the route."""
         fields: dict[str, list[str]] = {}
-        for row in self.programs.splitlines():
-            if row.strip():
-                path = program_name(row.strip())
+        for rule in self.rules():
+            if not rule.value:
+                raise ValueError(f"{rule.location}. {rule.error}")
+            if rule.kind == "program":
+                path = rule.value
                 # sing-box compares literal paths case-sensitively, unlike Windows.
                 # Quote all user text. Only the generated basename boundary can vary.
                 start = "^" if "\\" in path else r"(?:^|\\)"
                 literal = "".join(("\\" + c) if c in r"\.+*?()|[]{}^$" else c for c in path)
                 fields.setdefault("process_path_regex", []).append("(?i)" + start + literal + "$")
+            else:
+                key = "ip_cidr" if rule.kind == "network" else "domain_suffix"
+                fields.setdefault(key, []).append(rule.value)
         if len(fields.get("process_path_regex", [])) > 256:
             raise ValueError("Укажите не более 256 программ в одном списке.")
-        for item in entries(self.sites):
-            value = _target(item)
-            fields.setdefault("ip_cidr" if "/" in value else "domain_suffix", []).append(value)
         return [{k: list(dict.fromkeys(v))} for k, v in fields.items()]
 
 
@@ -142,8 +195,14 @@ class TorScope:
             raise ValueError("Проверьте правила маршрутизации Tor.")
         if len(self.encode().encode()) > MAX_POLICY:
             raise ValueError("Сократите списки маршрутизации Tor до 48 КБ.")
-        chosen = self.include.selectors()
-        self.exclude.selectors()
+        try:
+            chosen = self.include.selectors()
+        except ValueError as exc:
+            raise ValueError(f"«{SCOPES['include']}». {exc}") from exc
+        try:
+            self.exclude.selectors()
+        except ValueError as exc:
+            raise ValueError(f"«{SCOPES['exclude']}». {exc}") from exc
         if self.mode == "include" and not chosen:
             raise ValueError("Добавьте хотя бы одну программу, сайт или IP-адрес.")
 
