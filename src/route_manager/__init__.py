@@ -4,7 +4,7 @@ import os
 
 from route_manager.operation_detail import BUILD, BUILD_ID
 
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 FOLDER = "FLURUX"
 
 

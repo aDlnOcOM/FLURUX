@@ -57,9 +57,9 @@ class PerformanceDialog(EditorDialog):
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
         body.columnconfigure((0, 1), weight=1, uniform="panels")
-        body.rowconfigure(0, weight=1)
-        controls = app._card(body, "Tor   /   Производительность", padding=(0, 0, 5, 0))
-        status = app._card(body, "Наблюдение", column=1, padding=(5, 0, 0, 0))
+        body.rowconfigure(2, weight=1)
+        controls = app._card(body, "Tor   /   Производительность", row=2, padding=(0, 0, 5, 0))
+        status = app._card(body, "Наблюдение", row=2, column=1, padding=(5, 0, 0, 0))
         prefs = app.video
 
         def choice(title: str, values: dict[str, str], key: str) -> ttk.Combobox:
@@ -143,7 +143,7 @@ class PerformanceDialog(EditorDialog):
         )
         self.note.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 5))
         actions = ttk.Frame(body)
-        actions.grid(row=2, column=0, columnspan=2, sticky="ew")
+        actions.grid(row=0, column=0, columnspan=2, sticky="ew")
         ttk.Button(actions, text="Сохранить", style="Primary.TButton", command=self.save).pack(
             side="left"
         )
@@ -151,8 +151,12 @@ class PerformanceDialog(EditorDialog):
         self.test.pack(side="left", padx=5)
         self.check = ttk.Button(actions, text="Замер скорости", command=self._measure)
         self.check.pack(side="left")
+        ttk.Button(actions, text="Длительный тест TOR", command=self._trial).pack(
+            side="left", padx=5
+        )
         ttk.Button(actions, text="Резерв YouTube…", command=self._backup).pack(side="left", padx=5)
         ttk.Button(actions, text="Закрыть", command=self.destroy).pack(side="right")
+        self.saved = self._selection()
         self._poll()
         self.grab_set()
         self.profile.focus_set()
@@ -184,8 +188,7 @@ class PerformanceDialog(EditorDialog):
             )
         )
 
-    def save(self) -> bool:
-        """Persist settings together and keep the existing route alive."""
+    def _selection(self) -> tuple[TorVideo, str]:
         target = tuple(GOALS)[self.quality.current()]
         prefs = TorVideo(
             tuple(PROFILES)[self.profile.current()],
@@ -196,7 +199,11 @@ class PerformanceDialog(EditorDialog):
             self.stable.get(),
             self.stable.get() and self.allow.get(),
         )
-        quality = "0" if prefs.maximum else target
+        return prefs, "0" if prefs.maximum else target
+
+    def save(self) -> bool:
+        """Persist settings together and keep the existing route alive."""
+        prefs, quality = self._selection()
         try:
             path = self.app.settings_path
             saved = load_settings(path)
@@ -204,6 +211,7 @@ class PerformanceDialog(EditorDialog):
         except (OSError, ValueError):
             self.note.configure(text="Не удалось сохранить настройки. Проверьте доступ к профилю.")
             return False
+        self.saved = (prefs, quality)
         self.app.video = prefs
         self.app._mode_changed()
         self.app.backup.set_target(quality)
@@ -211,6 +219,21 @@ class PerformanceDialog(EditorDialog):
             text="Сохранено. Для изменения параметров Tor переподключитесь после просмотра."
         )
         return True
+
+    def _trial(self) -> None:
+        if self._selection() != self.saved:
+            self.note.configure(
+                text="Сначала сохраните изменения. Тест использует параметры активного подключения."
+            )
+            return
+        if self.probing or (self.observer and self.app.backup.run is self.observer):
+            self.note.configure(text="Завершите текущий замер перед длительным тестом.")
+            return
+        if self.app.diagnostics.busy or self.app.services.busy or self.app.check_running:
+            self.note.configure(text="Дождитесь завершения другой проверки.")
+            return
+        self.destroy()
+        self.app.services.long.open_tor()
 
     def _backup(self) -> None:
         self.destroy()

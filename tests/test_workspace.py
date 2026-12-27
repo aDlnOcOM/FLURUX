@@ -488,6 +488,111 @@ class DashboardTests(unittest.TestCase):
                 self.view.execute("back", "")
                 self.assertIsNone(self.view.snapshot()["editor"])
 
+    def test_tor_trial_stays_local_and_returns_to_settings(self) -> None:
+        """Exercise the hosted performance dialog without opening an external connection."""
+        app = self.app
+        app.session = Session(app.data, app.entry, app.events)
+        app.pending = {"tor"}
+        app.ready_engines = {"tor"}
+        app.tor_ready = True
+        app.running_settings = replace(load_settings(app.settings_path), mode="tor")
+        self.view.execute("open", "simple")
+        self.root.update()
+
+        def press(name: str) -> None:
+            """Press a visible button through the same command used by WPF."""
+            button = next(
+                n for n in self.fields() if n["kind"] == "button" and n.get("text") == name
+            )
+            self.view.execute("press", str(button["id"]))
+            self.root.update()
+
+        press("Производительность Tor…")
+        press("Длительный тест TOR")
+        fields = [n.get("text") for n in self.fields()]
+        self.assertIn("Сравнение Conflux", fields)
+        self.assertNotIn("Сервер UDP · STUN", fields)
+        panel = app.services.long
+        panel.target.set("720p")
+        panel.compare.current(1)
+        press("Начать")
+        self.assertIsNone(panel.monitor)
+        panel.compare.current(0)
+        with (
+            patch("route_manager.stability_run.service_home") as site,
+            patch("route_manager.stability_run.service_datagrams") as udp,
+        ):
+            press("Начать")
+            self.assertEqual(panel.run.plan.tasks, ("video",))
+            self.assertEqual(panel.run.plan.target, 720)
+            press("Остановить")
+            panel.poll()
+            self.assertTrue(panel.run.cancelled)
+            self.assertFalse(app.session.stop.is_set())
+            site.assert_not_called()
+            udp.assert_not_called()
+        self.view.execute("back", "")
+        self.assertEqual(self.view.snapshot()["editor"]["key"], "simple")
+        self.view.execute("back", "")
+        self.assertIsNone(self.view.snapshot()["editor"])
+
+    def test_tor_series_survives_reconnects(self) -> None:
+        """Complete four controlled trials with a simulated player and no network."""
+        from route_manager.browser_bridge import BrowserStatus
+        from route_manager.playback import Playback
+        from route_manager.tor_video import TorVideo
+        from route_manager.youtube_backup import BackupRun
+
+        app = self.app
+        app.backup.opening = "profile"
+        app.backup.pair = "test-pair"
+        panel = app.services.long
+        for i, mode in enumerate("0110"):
+            app.session = Session(app.data, app.entry, app.events)
+            app.pending = {"tor"}
+            app.ready_engines = {"tor"}
+            app.tor_ready = True
+            app.running_settings = replace(
+                load_settings(app.settings_path),
+                mode="tor",
+                tor_video=TorVideo(conflux=mode).encode(),
+            )
+            player = BackupRun(app.data, app.running_settings, player_only=True)
+            app.backup.run = player
+            panel.open_tor()
+            panel.configure_plan()
+            panel.compare.current(1)
+            panel.target.set("720p")
+            with patch("route_manager.stability_gui.monotonic", return_value=100.0) as now:
+                panel.start()
+                self.assertIsNotNone(panel.monitor, panel.notice.get())
+                for t in range(0, 601, 4):
+                    now.return_value = 100.0 + t
+                    player.last_player = BrowserStatus(
+                        "firefox",
+                        "watch",
+                        720,
+                        now.return_value,
+                        Playback(
+                            720,
+                            1280,
+                            first_ms=200,
+                            frames=1 + t * 25,
+                            stream="s12345678",
+                            state="playing",
+                        ),
+                    )
+                    panel.poll()
+                self.assertIsNone(panel.monitor)
+                self.assertEqual(len(panel.series.results), i + 1, panel.run.series_note)
+                self.assertFalse(player.stop.is_set())
+                self.assertFalse(app.session.stop.is_set())
+                self.assertNotIn("test-pair", panel.path.read_text(encoding="utf-8-sig"))
+            panel.leave()
+            app.backup.run = None
+        self.assertIn("Устойчивого преимущества нет", panel.run.report())
+        self.assertNotIn("s12345678", panel.run.report())
+
     def test_service_editor(self) -> None:
         """Display service diagnostics without opening a connection or running probes."""
         self.app.running_settings = load_settings(self.app.settings_path)

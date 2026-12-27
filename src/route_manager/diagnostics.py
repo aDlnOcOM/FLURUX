@@ -391,6 +391,25 @@ def stun(
     family: str = "both",
 ) -> tuple[float | None, float | None, float]:
     """Measure four STUN Binding round trips, through the SOCKS association when supplied."""
+    samples = stun_samples(targets, stop, socks=socks, fixed=fixed, family=family)
+    return (
+        statistics.median(samples) if samples else None,
+        statistics.mean(abs(b - a) for a, b in zip(samples, samples[1:]))
+        if len(samples) > 1
+        else None,
+        (4 - len(samples)) * 25.0,
+    )
+
+
+def stun_samples(
+    targets: Targets,
+    stop: threading.Event,
+    *,
+    socks: int | None = None,
+    fixed: int | None = None,
+    family: str = "both",
+) -> tuple[float, ...]:
+    """Return individual successful RTTs in milliseconds for four binding requests."""
     samples = []
     with ExitStack() as stack:
         peer = (
@@ -446,13 +465,8 @@ def stun(
                     samples.append((monotonic() - started) * 1000)
                     break
             stop.wait(0.06)
-    return (
-        statistics.median(samples) if samples else None,
-        statistics.mean(abs(b - a) for a, b in zip(samples, samples[1:]))
-        if len(samples) > 1
-        else None,
-        (4 - len(samples)) * 25.0,
-    )
+    cancelled(stop)
+    return tuple(samples)
 
 
 def icmp(hostname: str) -> float | None:

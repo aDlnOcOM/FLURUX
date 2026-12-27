@@ -9,6 +9,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from route_manager.playback import LEVELS, Playback
+from route_manager.stability_metrics import (
+    CircuitMetrics,
+    DatagramMetrics,
+    VideoMetrics,
+    VideoResult,
+)
 from route_manager.theme import VERSION
 
 TASKS = {
@@ -24,12 +30,16 @@ TASKS = {
     "quality": "Смена качества",
     "reconnect": "Возврат в звонок",
     "simulation": "Учебный сбой",
+    "udp": "UDP · STUN",
+    "game": "Связь в игре",
+    "chat": "Игровой чат",
 }
 SITES = ("youtube", "discord")
 PLAYER = ("video", "stable", "seek", "quality")
 CALL = ("listen", "speak")
-HUMAN = (*CALL, "messages", "screen", "reconnect")
-PRESETS = {"10": tuple(TASKS)[:6], "30": tuple(TASKS)[:9], "60": tuple(TASKS)}
+CONTINUOUS = (*CALL, "game", "chat")
+HUMAN = (*CONTINUOUS, "messages", "screen", "reconnect")
+PRESETS = {"10": tuple(TASKS)[:6], "30": tuple(TASKS)[:9], "60": tuple(TASKS)[:12]}
 NETWORKS = ("Не указано", "Wi-Fi", "Ethernet", "Мобильная сеть", "VPN", "Другое")
 BROWSERS = (
     "Не указан",
@@ -53,6 +63,8 @@ def clock(seconds: float) -> str:
 
 def source(task: str) -> str:
     """Identify how a task can be confirmed."""
+    if task == "udp":
+        return "STUN"
     if task in SITES:
         return "HTTPS"
     if task in PLAYER:
@@ -71,8 +83,11 @@ class Plan:
     network: str = NETWORKS[0]
     browser: str = BROWSERS[0]
     browser_version: str = ""
+    target: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.target) is not int or self.target not in (0, *LEVELS):
+            raise ValueError("Выберите качество для сравнения.")
         if type(self.minutes) is not int or not 1 <= self.minutes <= 240:
             raise ValueError("Укажите от 1 до 240 минут.")
         if self.preset != "custom" and (
@@ -115,6 +130,7 @@ class Probe:
     family: str = ""
     ms: float | None = None
     stage: str = ""
+    datagrams: tuple[float, ...] | None = None
 
 
 @dataclass(slots=True)
@@ -127,6 +143,7 @@ class Evidence:
     outage: float | None = None
     done: bool = False
     note: str = "Нет данных"
+    recovery_seconds: list[float] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -164,6 +181,13 @@ class Stability:
         self.tasks = {name: Evidence() for name in plan.tasks}
         self.events: list[tuple[float, str, str]] = []
         self.video = _Video()
+        self.metrics = VideoMetrics()
+        self.udp = DatagramMetrics()
+        self.circuits = CircuitMetrics()
+        self.paths = ""
+        self.series_note = ""
+        self.route_changed = False
+        self.protected_restart = False
         self.sim_start: float | None = None
         self.rejoin: float | None = None
         self.backup_active = False
@@ -225,6 +249,7 @@ class Stability:
         entry = self.tasks[task]
         if entry.outage is not None:
             seconds = at - entry.outage
+            entry.recovery_seconds.append(seconds)
             self._event(at, task, f"Восстановление через {seconds:.1f} с")
             entry.observed += seconds if task == "simulation" else 0
             entry.outage = None
@@ -263,7 +288,7 @@ class Stability:
                     entry.done = True
                     self._event(at, task, f"Возврат подтверждён через {entry.observed:.1f} с")
                 return
-            if task in CALL:
+            if task in CONTINUOUS:
                 entry.observed = at
                 entry.done = self.ended
             else:
@@ -282,13 +307,24 @@ class Stability:
         if (
             self.ended
             or task not in self.tasks
-            or task not in SITES
+            or task not in (*SITES, "udp")
             or not 0 <= reading.start <= reading.end <= self.plan.seconds
         ):
             return
         entry = self.tasks[task]
         slot = int(reading.start // self.plan.interval)
         if slot in entry.slots or reading.start >= self.plan.seconds:
+            return
+        if task == "udp":
+            if not self.udp.add(reading.datagrams):
+                self._event(reading.end, task, "Нет измерения UDP")
+                return
+            entry.slots.add(slot)
+            self._event(reading.end, task, f"Ответы STUN · {len(reading.datagrams or ())}/4")
+            if reading.datagrams:
+                self._restore(task, reading.end)
+            else:
+                self._fail(task, reading.end)
             return
         valid = reading.status in ("ok", "failed")
         if valid:
@@ -322,6 +358,7 @@ class Stability:
     def route(self, backup: bool) -> None:
         """Distinguish local checks from playback in the reserve browser."""
         if not self.ended and backup != self.backup_active:
+            self.route_changed = True
             self.backup_active = backup
             self._event(self.elapsed, "route", "Резерв включён" if backup else "Резерв отключён")
 
@@ -338,6 +375,17 @@ class Stability:
             "Основной профиль снова готов"
             if ready
             else "Проверка приостановлена · основной профиль не готов",
+        )
+
+    def restart(self) -> None:
+        """Record an observed engine restart separately from a reported call failure."""
+        if self.ended or not any(k in self.tasks for k in CALL) or not self.protect:
+            return
+        self.protected_restart = True
+        self._event(
+            self.elapsed,
+            "route",
+            "Повторный подбор стратегии в режиме «Беречь Discord». Сохранение звонка не подтверждено.",
         )
 
     def _missing_player(self, at: float) -> None:
@@ -392,6 +440,7 @@ class Stability:
             v.stable_since = at
             v.stable_frames = v.stable_drops = 0
         if not same:
+            self.metrics.changed_stream |= previous is not None
             v.pending_seek = False
         if v.first is None and p.first_ms is not None:
             v.first = p.first_ms
@@ -407,7 +456,11 @@ class Stability:
             v.stable_since = at
             v.stable_frames = v.stable_drops = 0
             route = (
-                "резерв" if backup else "основной профиль" if p.stream else "маршрут не подтверждён"
+                "резерв"
+                if backup
+                else "основной профиль"
+                if p.stream and not self.paths
+                else "маршрут не подтверждён"
             )
             self._event(at, "video", f"{v.width} × {v.height} · {route}")
         if not same or not previous:
@@ -417,10 +470,15 @@ class Stability:
         dropped = max(0, (p.dropped or 0) - (old.dropped or 0))
         waits = p.waits - old.waits
         delay = p.waiting_ms - old.waiting_ms
-        v.drops += dropped
-        v.stalls += waits
-        v.waiting += delay
-        if waits:
+        before = self.metrics.seconds
+        if not gap:
+            self.metrics.add(at - last, old, p, level)
+            if self.metrics.seconds > before:
+                v.drops += dropped
+                v.stalls += waits
+                v.waiting += delay
+        observed = self.metrics.seconds > before
+        if waits and observed:
             self._event(at, "video", f"Остановки · +{waits}")
         if p.seeks > old.seeks:
             v.seek_count += p.seeks - old.seeks
@@ -434,13 +492,13 @@ class Stability:
                 self._event(at, "seek", f"После перемотки · {p.seek_ms} мс")
         if gap:
             return
-        if not frames or waits or delay or p.seeks != old.seeks:
+        if not observed or not frames or waits or delay:
             v.stable_since = at
             v.stable_frames = v.stable_drops = 0
         elif v.stable_since < at:
             v.stable_frames += frames
             v.stable_drops += dropped
-        if frames or delay:
+        if observed:
             for name in ("video", "stable"):
                 if name in self.tasks:
                     self.tasks[name].observed += at - last
@@ -461,7 +519,7 @@ class Stability:
         entry = self.tasks[key]
         if entry.outage is not None:
             return False
-        if key in SITES:
+        if key in (*SITES, "udp"):
             return len(entry.slots) == self.plan.seconds // self.plan.interval
         if key in ("video", "stable"):
             covered = (
@@ -482,7 +540,7 @@ class Stability:
             return "Остановлено · неполный отчёт"
         if not self.ended:
             return "Проверка идёт"
-        failures = any(entry.failures for entry in self.tasks.values())
+        failures = self.protected_restart or any(entry.failures for entry in self.tasks.values())
         if self.gap or not all(self.complete(key) for key in self.tasks):
             return "Не завершено · есть сбои" if failures else "Не завершено"
         if failures:
@@ -491,6 +549,8 @@ class Stability:
             return "Только имитация"
         if self.video.stalls or self.video.waiting:
             return "Были остановки видео"
+        if self.udp.sent > len(self.udp.replies):
+            return "Есть потери UDP"
         return "Пройдено"
 
     def row(self, key: str) -> tuple[str, str, str, str]:
@@ -501,13 +561,36 @@ class Stability:
             state = f"Сбоев · {entry.failures}"
         if key in SITES:
             facts = f"{len(entry.slots)}/{self.plan.seconds // self.plan.interval} проб · {entry.observed:.1f} с"
-        elif key in (*CALL, "video", "stable"):
+        elif key == "udp":
+            facts = f"{len(self.udp.replies)}/{self.udp.sent} ответов" if self.udp.sent else "—"
+        elif key in (*CONTINUOUS, "video", "stable"):
             facts = f"{clock(entry.observed)} / {clock(self.plan.seconds)}"
         elif key in ("messages", "screen", "quality"):
             facts = f"{int(entry.done)}/1"
         else:
             facts = f"{entry.observed:.1f} с" if entry.done else "—"
         return TASKS[key], source(key), state, facts
+
+    def video_result(self) -> VideoResult | None:
+        """Only compare a complete run with real playback at a fixed target."""
+        share = self.metrics.share(self.plan.target)
+        if (
+            not self.ended
+            or self.cancelled
+            or self.gap
+            or self.route_changed
+            or self.metrics.changed_stream
+            or self.video.first is None
+            or share is None
+            or "video" not in self.tasks
+            or not self.complete("video")
+            or self.plan.seconds - self.metrics.seconds > min(15, self.plan.seconds * 0.1)
+        ):
+            return None
+        rate = 600 / self.metrics.seconds
+        return VideoResult(
+            self.video.first, self.video.stalls * rate, self.video.waiting * rate / 1000, share
+        )
 
     def report(self) -> str:
         """Create a reproducible, local, address-free report for display and export."""
@@ -523,8 +606,9 @@ class Stability:
             "Беречь Discord · " + ("да" if self.protect else "нет"),
             "",
             "Задачи · для каждой запланировано окно " + clock(plan.seconds),
-            "Для HTTPS указаны число проб и суммарное время запросов. Разовые действия отмечены отдельно.",
         ]
+        if any(key in self.tasks for key in SITES):
+            lines.append("Для HTTPS указаны число проб и суммарное время запросов.")
         for key, entry in self.tasks.items():
             lines.append(" | ".join(self.row(key)))
             if entry.outage is not None:
@@ -537,19 +621,50 @@ class Stability:
                 [
                     "",
                     f"Первый кадр · {first}   Лучшее за 20 с · {peak}",
-                    f"Остановки · {v.stalls}   Ожидание · {v.waiting / 1000:.1f} с   Пропуски кадров · {v.drops}",
-                    f"Перемотки · {v.seek_count}"
+                    *self.metrics.describe(plan.target, v.stalls, v.waiting, v.drops),
+                    (
+                        "Перемотки · "
+                        + (str(v.seek_count) if self.metrics.seconds else "не измерено")
+                    )
                     + (f"   Последняя · {v.last_seek} мс" if v.last_seek is not None else ""),
                 ]
+            )
+        if self.paths:
+            lines.extend(
+                [
+                    "",
+                    "TOR · запрошено · " + self.paths,
+                    self.circuits.describe(),
+                    "Наблюдение за группой Tor не подтверждает маршрут плеера.",
+                ]
+            )
+        if self.route_changed:
+            lines.append("Маршрут или резерв изменился. Замер исключён из сравнения.")
+        if self.series_note:
+            lines.extend(["", self.series_note])
+        if "udp" in self.tasks:
+            lines.extend(["", *self.udp.describe()])
+        for key in CONTINUOUS:
+            if key not in self.tasks:
+                continue
+            evidence = self.tasks[key]
+            times = ", ".join(f"{v:.1f} с" for v in evidence.recovery_seconds) or "нет замера"
+            lines.append(
+                f"{TASKS[key]} · отметки обрывов {evidence.failures} · восстановление {times}"
+            )
+        if self.protected_restart:
+            lines.append(
+                "Беречь Discord · проверка не пройдена из-за повторного подбора стратегии."
             )
         lines.extend(["", "Хронология · от начала проверки"])
         for at, task, note in sorted(self.events, key=lambda e: e[0]):
             label = TASKS.get(task, "Сеанс")
             origin = source(task) if task in TASKS else "FLURUX"
             lines.append(f"{clock(at)}  [{origin}]  {label} · {note}")
-        lines.append(
-            "HTTPS проверяет основной маршрут. Данные плеера, подтверждения звонка и имитация учитываются отдельно."
-        )
+        if any(key in self.tasks for key in SITES):
+            lines.append(
+                "HTTPS проверяет основной маршрут. Данные плеера, подтверждения звонка и имитация учитываются отдельно."
+            )
         return "\n".join(lines) + "\n"
 
 

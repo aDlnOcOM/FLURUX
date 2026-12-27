@@ -129,11 +129,13 @@ def build(
             "releases/v1.0.0.md",
             "releases/v1.0.1.md",
             "releases/v1.0.2.md",
+            "releases/v1.0.3.md",
             "LICENSE",
             "docs/browser-profiles.ru.md",
             "docs/flowseal-2.0.0-issues.ru.md",
             "docs/setup-guide.ru.md",
             "docs/stability.ru.md",
+            "docs/interface-plan.ru.md",
             "docs/zapret-flurux-roadmap.ru.md",
             "docs/zapret2-measurements.ru.md",
         )

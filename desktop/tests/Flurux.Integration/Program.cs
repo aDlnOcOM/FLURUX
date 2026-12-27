@@ -119,6 +119,14 @@ internal static class Program
         await Until(() => model.Online && model.CanAct);
         Check(window.BuildLabel.Text.EndsWith("DEV", StringComparison.Ordinal) != Flurux.Desktop.App.StableBuild,
             "visible development channel");
+        Check(window.WindowStyle == WindowStyle.None &&
+            System.Windows.Shell.WindowChrome.GetWindowChrome(window) is
+                { UseAeroCaptionButtons: false, CaptionHeight: > 0 } chrome &&
+            chrome.ResizeBorderThickness.Left > 0 &&
+            new[] { window.MinimizeButton, window.Zoom, window.CloseButton }.All(b =>
+                b.IsVisible && b.Focusable && b.ToolTip != null &&
+                !string.IsNullOrWhiteSpace(System.Windows.Automation.AutomationProperties.GetName(b))),
+            "single custom title bar with named controls and resize handles");
         Check(model.Simple && !model.CanExport, "Dumb-mode");
         Click(window.CoreButton);
         await Until(() => model.Running && model.CanAct && window.MovingBlocks == 0);
@@ -140,7 +148,7 @@ internal static class Program
         Check(model.Progress == 4 && model.Result == "Код 0", "complete through UI");
         await Until(() => window.MovingBlocks == 0);
         Check(model.Checks.All(s => s.State == "ok") && window.CoreOutcome.Text == "Проверка пройдена", "success summary");
-        Capture(window, folder, "FLURUX-1.0.3");
+        Capture(window, folder, "FLURUX-1.1.0");
         var report = model.Report();
         Check(report.Contains("Код 0") && !report.Contains(core) && !report.Contains(Environment.UserName + "\\"),
             "local report");
@@ -156,7 +164,7 @@ internal static class Program
         window.Width = 800;
         window.Height = 590;
         await Task.Delay(160);
-        Capture(window, folder, "FLURUX-1.0.3-detail");
+        Capture(window, folder, "FLURUX-1.1.0-detail");
         var edge = window.CoreCard.TranslatePoint(new Point(0, window.CoreCard.ActualHeight), window.Shell);
         Check(edge.Y <= window.Shell.ActualHeight - 42 && model.Checks[2].State == "error" &&
             window.CoreOutcome.Text.Contains("этапе 3") && window.CoreOutcome.Text.Contains("42"), "failure location at 800x590");
@@ -294,6 +302,24 @@ internal static class Program
             Click(window.AutoPaths);
             await Until(() => state.AutoPaths && state.Paths == "Пути · авто" && !window.AutoPaths.IsEnabled);
             Check(!state.MultiPath, "Restore automatic TOR path selection on the dashboard");
+            backend.Send("open","simple");
+            await Until(() => state.Editor?.Key == "simple" && window.MovingBlocks == 0);
+            Click(AuditAction("Производительность Tor…"));
+            await Until(() => state.Editor?.Key == "dialog1" && window.MovingBlocks == 0);
+            var trialButton = AuditAction("Длительный тест TOR");
+            var position = trialButton.TranslatePoint(new Point(0,0),window);
+            Check(position.Y >= 60 && position.Y + trialButton.ActualHeight < window.ActualHeight - 42 &&
+                position.X >= 0 && position.X + trialButton.ActualWidth < window.ActualWidth,
+                "TOR trial action is visible without scrolling");
+            Capture(window,folder,"tor-performance");
+            Click(trialButton);
+            await Until(() => state.Editor?.Key == "services_test" && window.MovingBlocks == 0 && Mentions("Сравнение Conflux"));
+            Check(!Mentions("Сервер UDP") && !Mentions("Сайт Discord"), "TOR playback trial excludes direct tests");
+            Capture(window,folder,"tor-trial");
+            Click(window.EditorBack);
+            await Until(() => state.Editor?.Key == "simple" && window.MovingBlocks == 0);
+            Click(window.EditorBack);
+            await Until(() => state.Editor == null && window.Home.IsVisible && window.MovingBlocks == 0);
             Click(window.CoreButton);
             await Until(() => window.CoreOverlay.IsVisible && model.CanExport && window.MovingBlocks == 0);
             Check(window.Home.IsVisible && window.CoreSteps.Items.Count == 4 && window.Run.IsEnabled &&
@@ -345,7 +371,7 @@ internal static class Program
                         b.Content is TextBlock { Text: "Оборудование без названий моделей" }));
                     ((IToggleProvider)undo.GetPattern(PatternInterface.Toggle)!).Toggle();
                     await Until(() => !Files().Items.Contains("hardware.json") &&
-                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.0.3")));
+                        Children<TextBox>(window.EditorBody).Any(box => box.IsReadOnly && box.Text.Contains("FLURUX 1.1.0")));
                     Check(Files().SelectedItem is "summary.txt", "removing hardware restores the redacted summary");
                     Click(window.EditorBack);
                     await Until(() => state.Editor?.Key == "dialog1");

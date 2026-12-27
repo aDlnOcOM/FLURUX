@@ -8,11 +8,14 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from route_manager.accessibility import named
+from route_manager.diagnostics import DEFAULT_UDP, Targets
+from route_manager.flurux_policy import Policy
+from route_manager.playback import LEVELS
 from route_manager.private_files import private_directory
 from route_manager.recovery import MODES
 from route_manager.stability import (
     BROWSERS,
-    CALL,
+    CONTINUOUS,
     HUMAN,
     INTERVALS,
     NETWORKS,
@@ -24,8 +27,10 @@ from route_manager.stability import (
     clock,
     write_report,
 )
+from route_manager.stability_metrics import VideoSeries
 from route_manager.stability_run import Monitor
 from route_manager.theme import ACCENT, DANGER, EDGE, PANEL, TEXT, NeonFrame, text_navigation
+from route_manager.tor_video import TorVideo
 
 if TYPE_CHECKING:
     from route_manager.flurux_checks_gui import ServicePanel
@@ -39,6 +44,9 @@ TITLES = {
     "custom": "Свой сценарий",
 }
 HINTS = {
+    "udp": "Четыре запроса STUN за интервал. Ответы не подтверждают работу игры.",
+    "game": "Отмечайте разрывы игровой сессии. После таймера подтвердите весь период.",
+    "chat": "Проверьте игровой чат. После таймера подтвердите весь период.",
     "youtube": "Автоматическая проверка главной страницы YouTube по основному маршруту.",
     "discord": "Ответ сайта Discord не подтверждает звонок. Состояние голоса отметьте отдельно.",
     "video": "Начните воспроизведение в связанном профиле. Оставьте вкладку с роликом открытой.",
@@ -71,6 +79,13 @@ class StabilityPanel(ttk.Frame):
         self.last_player = 0.0
         self.stopping: float | None = None
         self.hidden: list[tk.Widget] = []
+        self.tor_only = False
+        self.series = VideoSeries()
+        self.comparing = False
+        self.conditions: tuple[object, ...] = ()
+        self.preference = ""
+        self.last_circuit = -1
+        self.initial_exit: object = None
         self.minutes = tk.StringVar(value="10")
         self.notice = tk.StringVar()
         self.caption = tk.StringVar()
@@ -82,7 +97,8 @@ class StabilityPanel(ttk.Frame):
         header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         self.back = ttk.Button(header, text="← Назад", command=self.leave)
         self.back.pack(side="left")
-        ttk.Label(header, text="Стабильность", style="Section.TLabel").pack(side="left", padx=10)
+        self.heading = ttk.Label(header, text="Стабильность", style="Section.TLabel")
+        self.heading.pack(side="left", padx=10)
         self.begin = ttk.Button(header, text="Начать", style="Primary.TButton", command=self.start)
         self.abort = ttk.Button(header, text="Остановить", command=self.cancel)
         self.export = ttk.Button(header, text="Сохранить…", command=self.save_as)
@@ -98,7 +114,7 @@ class StabilityPanel(ttk.Frame):
         self.preset = self._choice(options, 0, "Сценарий", tuple(TITLES.values()))
         self.duration = self._entry(options, 1, "Минуты", self.minutes, 6)
         self.interval = self._choice(
-            options, 2, "Интервал HTTPS", tuple(f"{n} с" for n in INTERVALS)
+            options, 2, "Интервал проб", tuple(f"{n} с" for n in INTERVALS)
         )
         self.interval.current(1)
         self.preset.bind("<<ComboboxSelected>>", self._preset)
@@ -128,6 +144,27 @@ class StabilityPanel(ttk.Frame):
             )
             btn.grid(row=i // 3, column=i % 3, sticky="w", pady=1)
             self.boxes[key] = btn
+        self.checks = checks
+        self.extra = ttk.Frame(body, style="Card.TFrame")
+        self.extra.grid(row=3, column=0, sticky="ew")
+        self.extra.columnconfigure((0, 1), weight=1)
+        self.target = self._choice(
+            self.extra, 0, "Цель замера", ("Без цели", *(f"{n}p" for n in LEVELS))
+        )
+        self.server = tk.StringVar(value=DEFAULT_UDP)
+        self.server_box = self._entry(self.extra, 1, "Сервер UDP · STUN", self.server, 24)
+        self.tor_tools = ttk.Frame(body, style="Card.TFrame")
+        self.tor_tools.columnconfigure(0, weight=1)
+        self.compare = self._choice(
+            self.tor_tools, 0, "Сравнение Conflux", ("Один замер", "Серия A/B и B/A")
+        )
+        self.compare.bind("<<ComboboxSelected>>", lambda _: self._explain())
+        self.clear = ttk.Button(self.tor_tools, text="Сбросить серию", command=self._reset_series)
+        self.clear.grid(row=1, column=1, sticky="w")
+        self.series_label = ttk.Label(self.tor_tools, style="CardMuted.TLabel", wraplength=645)
+        self.series_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        self.instructions = ttk.Label(self.tor_tools, style="CardMuted.TLabel", wraplength=645)
+        self.instructions.grid(row=3, column=0, columnspan=2, sticky="w")
         self.live = ttk.Frame(self)
         self.live.columnconfigure(0, weight=1)
         self.live.rowconfigure(1, weight=1)
@@ -256,7 +293,7 @@ class StabilityPanel(ttk.Frame):
         self.minutes.set(key)
         self.duration.configure(state="readonly")
         for name, flag in self.flags.items():
-            flag.set(name in PRESETS[key])
+            flag.set(name == "video" if self.tor_only else name in PRESETS[key])
         self._explain()
 
     def custom(self) -> None:
@@ -265,7 +302,27 @@ class StabilityPanel(ttk.Frame):
         self.duration.configure(state="normal")
         self._explain()
 
+    def _reset_series(self) -> None:
+        if not self.monitor:
+            self.series = VideoSeries()
+            self._explain()
+
     def _explain(self) -> None:
+        self.server_box.configure(state="normal" if self.flags["udp"].get() else "disabled")
+        if self.compare.current() == 1:
+            self.clear.grid()
+            self.series_label.grid()
+            self.instructions.configure(
+                text="Используйте один ролик и одинаковые условия. Откройте видео заново после старта каждого замера. Проверьте маршрут вкладки отдельно."
+            )
+        else:
+            self.clear.grid_remove()
+            self.series_label.grid_remove()
+            self.instructions.configure(
+                text="После старта таймера откройте видео в связанном браузере. Проверьте маршрут вкладки отдельно."
+            )
+        self.series_label.configure(text=self.series.hint)
+        self.clear.configure(state="normal" if self.series.results else "disabled")
         player = any(self.flags[k].get() for k in PLAYER)
         paired = self.app.backup.pair and self.app.backup.opening == "profile"
         self.notice.set(
@@ -277,12 +334,67 @@ class StabilityPanel(ttk.Frame):
             if player
             else "Отметьте нужные действия. Длительность своего сценария от 1 до 240 минут."
         )
-        self.caption.set("Звонок проверяется вручную · Отчёт сохранится на компьютере")
+        if self.tor_only:
+            self.caption.set("Только плеер и группа Tor · без запросов HTTPS и UDP")
+            if not self._ready():
+                self.notice.set("Для старта подключите TOR. Режим Conflux выберите до подключения.")
+        else:
+            self.caption.set("Звонок и игра проверяются вручную · Отчёт сохранится на компьютере")
+            if self.flags["udp"].get():
+                self.notice.set(
+                    "STUN отправит 4 запроса за интервал на указанный сервер. Для теста нужен включённый голос в профиле."
+                )
 
-    def open(self) -> None:
+    def _ready(self) -> bool:
+        if not self.tor_only:
+            return self.panel.available()
+        app = self.app
+        return bool(
+            app.session
+            and not app.session.stop.is_set()
+            and app.tor_ready
+            and "tor" in app.pending
+            and app.running_settings
+            and app.running_settings.mode == "tor"
+            and not app.admin
+            and not app.closing
+        )
+
+    def open_tor(self) -> None:
+        """Show player-only trials without direct site probes."""
+        app = self.app
+        if self.panel.busy or app.diagnostics.busy or app.closing or app.admin:
+            return
+        self.panel.cfg = app.running_settings
+        app.simple.pack_forget()
+        app.help.tabs.pack_forget()
+        self.panel.pack(fill="both", expand=True)
+        self.open(tor=True)
+
+    def open(self, *, tor: bool = False) -> None:
         """Reuse the diagnostic workspace, keeping short-test results in memory."""
         if self.panel.busy or self.winfo_manager() or self.app.diagnostics.busy:
             return
+        if self.tor_only != tor:
+            self.run = None
+            self.tor_only = tor
+            self.preset.configure(
+                values=("10 мин · Видео", "30 мин · Видео", "60 мин · Видео", "Свой сценарий")
+                if tor
+                else tuple(TITLES.values())
+            )
+            self.preset.current(0)
+        self.heading.configure(text="Видео через TOR" if tor else "Стабильность")
+        if tor:
+            self.checks.grid_remove()
+            self.tor_tools.grid(row=4, column=0, sticky="ew", pady=6)
+            for control in self.extra.grid_slaves(column=1):
+                control.grid_remove()
+        else:
+            self.checks.grid()
+            self.tor_tools.grid_remove()
+            for child in self.extra.winfo_children():
+                child.grid()
         self.hidden = [
             widget for widget in self.panel.grid_slaves() if isinstance(widget, tk.Widget)
         ]
@@ -305,7 +417,12 @@ class StabilityPanel(ttk.Frame):
         for widget in self.hidden:
             widget.grid()
         self.hidden = []
-        self.panel.long_button.focus_set()
+        if self.tor_only:
+            self.panel.cfg = None
+            self.panel.pack_forget()
+            self.app._show_mode()
+        else:
+            self.panel.long_button.focus_set()
 
     def _page(self, page: tk.Misc) -> None:
         for view in (self.form, self.live, self.reader):
@@ -340,12 +457,14 @@ class StabilityPanel(ttk.Frame):
             self.monitor
             or app.diagnostics.busy
             or app.check_running
-            or not self.panel.available()
+            or not self._ready()
             or cfg is not app.running_settings
             or cfg is None
         ):
             self.notice.set(
-                "Дождитесь активного подключения Zapret-FLURUX и завершения других проверок."
+                "Подключите TOR и завершите другие проверки."
+                if self.tor_only
+                else "Дождитесь активного подключения Zapret-FLURUX и завершения других проверок."
             )
             return
         try:
@@ -356,14 +475,48 @@ class StabilityPanel(ttk.Frame):
             ):
                 raise ValueError("Укажите от 1 до 240 минут.")
             plan = Plan(
-                tuple(TITLES)[self.preset.current()],
+                "custom" if self.tor_only else tuple(TITLES)[self.preset.current()],
                 int(self.minutes.get()),
-                tuple(k for k, v in self.flags.items() if v.get()),
+                ("video",) if self.tor_only else tuple(k for k, v in self.flags.items() if v.get()),
                 INTERVALS[self.interval.current()],
                 self.network.get(),
                 self.browser.get(),
                 self.build.get().strip(),
+                (0, *LEVELS)[self.target.current()],
             )
+            server = self.server.get().strip() if "udp" in plan.tasks else ""
+            if "udp" in plan.tasks:
+                if not Policy.read(cfg.flurux_options).voice:
+                    raise ValueError("Для проверки STUN включите голос в профиле Zapret-FLURUX.")
+                if not Targets.parse("example.org", "", server).udp_host:
+                    raise ValueError("Укажите сервер STUN в виде имя:порт.")
+            prefs = TorVideo.read(cfg.tor_video)
+            self.comparing = self.tor_only and self.compare.current() == 1
+            self.conditions = ()
+            self.preference = prefs.conflux
+            if self.comparing:
+                if not plan.target or plan.minutes not in (10, 30, 60):
+                    raise ValueError("Выберите цель замера и длительность 10, 30 или 60 минут.")
+                if not app.backup.pair or app.backup.opening != "profile":
+                    raise ValueError("Для серии свяжите расширение с профилем браузера.")
+                if app.backup.run and app.backup.run.windows:
+                    raise ValueError("Закройте резерв YouTube перед сравнением.")
+                self.conditions = (
+                    plan,
+                    cfg.exit_country,
+                    cfg.transport,
+                    prefs.priority,
+                    prefs.profile,
+                    prefs.maximum,
+                    prefs.adaptive,
+                    prefs.stable,
+                    prefs.allow_change,
+                    app.backup.quality,
+                    app.video.adaptive,
+                    app.video.maximum,
+                    app.session.scope if app.session else None,
+                )
+                self.series.check(self.preference, self.conditions)
         except ValueError as error:
             self.notice.set(str(error))
             return
@@ -373,7 +526,15 @@ class StabilityPanel(ttk.Frame):
             backup_off=backup.mode == "off",
             protect=app.recovery_mode.get() == MODES["protect"],
         )
-        self.monitor = Monitor(plan, cfg, self.run, monotonic())
+        if self.tor_only:
+            self.run.paths = prefs.paths_label
+            self.initial_exit = (
+                app.session.exits.current if app.session and app.session.exits else None
+            )
+            if self.comparing:
+                self.run.series_note = self.series.summary()
+        self.last_circuit = -1
+        self.monitor = Monitor(plan, cfg, self.run, monotonic(), server=server)
         self.last_player = self.last_save = 0
         self.last_draw = -1
         self.stopping = None
@@ -484,7 +645,7 @@ class StabilityPanel(ttk.Frame):
             key in HUMAN
             and not current.done
             and current.outage is None
-            and (active or (self.run.ended and not self.run.cancelled and key in CALL))
+            and (active or (self.run.ended and not self.run.cancelled and key in CONTINUOUS))
         )
         label = "Подтвердить"
         if key == "simulation":
@@ -492,7 +653,7 @@ class StabilityPanel(ttk.Frame):
             confirm = active and self.run.sim_start is None and not current.done
         elif key == "reconnect":
             label = "Я вернулся" if self.run.rejoin is not None else "Начать возврат"
-        elif key in CALL and self.run.ended:
+        elif key in CONTINUOUS and self.run.ended:
             label = "Весь период"
         self.confirm.configure(text=label, state="normal" if confirm else "disabled")
         self.incident.configure(
@@ -538,7 +699,8 @@ class StabilityPanel(ttk.Frame):
             or app.running_settings is not job.cfg
             or not app.session
             or app.session.stop.is_set()
-            or app.session.zapret_finished.is_set()
+            or (not self.tor_only and app.session.zapret_finished.is_set())
+            or (self.tor_only and "tor" not in app.pending)
         ):
             self.cancel()
         now = monotonic()
@@ -546,7 +708,13 @@ class StabilityPanel(ttk.Frame):
         run.tick(at)
         backup = app.backup.run
         active = bool(backup and backup.windows)
-        ready = self.panel.available()
+        ready = self._ready()
+        if self.tor_only and app.session and self.stopping is None and self.last_circuit != int(at):
+            self.last_circuit = int(at)
+            if app.session.exits and app.session.exits.current != self.initial_exit:
+                run.route_changed = True
+            if ready and app.session.channels and self.preference != "0":
+                run.circuits.add(app.session.channels.snapshot())
         if self.stopping is None:
             run.engine(ready)
             run.route(active)
@@ -560,6 +728,18 @@ class StabilityPanel(ttk.Frame):
         if job.poll(at, ready=ready):
             run.finish(at, cancelled=self.stopping is not None)
             self.monitor = None
+            self.initial_exit = None
+            if self.comparing:
+                result = run.video_result()
+                prefix = ""
+                if result is None:
+                    prefix = (
+                        "Замер не включён в серию. Проверьте полноту наблюдения, поток и маршрут.\n"
+                    )
+                else:
+                    self.series.add(self.preference, self.conditions, result)
+                run.series_note = prefix + self.series.summary()
+            self.conditions = ()
             if self.owned:
                 self.owned.stop.set()
                 self.owned = None
@@ -595,18 +775,29 @@ class StabilityPanel(ttk.Frame):
             note = "Завершаем запросы и сохраняем частичный отчёт…"
         elif self.write_error:
             note = "Автосохранение недоступно. Сохраните отчёт вручную."
+        elif not run.ended and self.tor_only:
+            note = (
+                "Откройте ролик в связанном профиле браузера. Ожидаем данные плеера."
+                if not run.video.last
+                else "Оставьте видео открытым. Нажмите «Отчёт» для просмотра замеров."
+            )
         elif not run.ended and not run.engine_ready:
             note = "Основной профиль не готов. До восстановления подключения запросы к сайтам приостановлены."
         elif (
             run.ended
             and not run.cancelled
             and any(
-                k in run.tasks and not run.complete(k) and run.tasks[k].outage is None for k in CALL
+                k in run.tasks and not run.complete(k) and run.tasks[k].outage is None
+                for k in CONTINUOUS
             )
         ):
-            note = "Если проверяли звонок всё время, выберите каждое направление и нажмите «Весь период»."
+            note = "Для звонка, игры и чата выберите каждую проверенную задачу и нажмите «Весь период»."
         elif run.ended:
-            note = "Отчёт сохранён в %LOCALAPPDATA%\\FLURUX\\stability. Для копии нажмите «Сохранить…»."
+            note = (
+                self.series.hint
+                if self.comparing
+                else "Отчёт сохранён в папке stability текущего профиля. Для копии нажмите «Сохранить…»."
+            )
         elif self.reader.winfo_manager():
             note = "Тест продолжается. F5 обновит отчёт. Копирование и сохранение используют показанный снимок."
         else:

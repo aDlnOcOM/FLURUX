@@ -1,6 +1,6 @@
 [project]
 name = "flurux"
-version = "1.0.3"
+version = "1.1.0"
 description = "FLURUX — VPN, Tor, прокси и Mesh для Windows"
 requires-python = ">=3.12"
 dependencies = []

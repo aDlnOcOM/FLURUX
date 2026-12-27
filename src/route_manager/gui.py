@@ -1717,6 +1717,16 @@ class App:
                     event.ready and self.session and self.session.stop.is_set()
                 ):
                     continue
+                trial = self.services.long.run
+                if (
+                    event.engine == "zapret"
+                    and event.engine in self.ready_engines
+                    and event.reselecting
+                    and self.services.long.monitor
+                    and trial
+                    and not self.services.long.tor_only
+                ):
+                    trial.restart()
                 if self.services.busy and event.engine == "zapret" and not event.ready:
                     self.diagnostics.cancel.set()
                 if event.ready:
@@ -1770,10 +1780,11 @@ class App:
                 if event.engine not in self.pending:
                     continue
                 self.session_log.record("stop", event.engine)
-                # Service probes and long-running service tests rely only on Zapret.
+                # A service trial only depends on its own engine.
+                long_test = self.services.long
                 if self.diagnostics.uses_active and not (
                     event.engine == "tor"
-                    and (self.services.busy or self.services.long.monitor is not None)
+                    and (self.services.busy or (long_test.monitor and not long_test.tor_only))
                 ):
                     self.diagnostics.cancel.set()
                 if event.engine == "zapret" and self.restart_zapret is None:

@@ -21,6 +21,7 @@ from route_manager.diagnostics import (
     http_sample,
     site_types,
     stun,
+    stun_samples,
 )
 from route_manager.flurux_policy import MODE, VOICE_PORTS, Policy
 from route_manager.probe_scope import DNS_TIMEOUT, ProbeCache, covered_addresses, stun_addresses
@@ -337,6 +338,25 @@ def voice_port(port: int) -> bool:
         if int(lo) <= port <= int(hi):
             return True
     return False
+
+
+def service_datagrams(
+    cfg: Settings, server: str, stop: threading.Event
+) -> tuple[float, ...] | None:
+    """Collect one opt-in series on the selected, permitted STUN control only."""
+    if cfg.mode not in ("zapret", "both") or cfg.flow_profile != MODE:
+        return None
+    target = Targets.parse("example.org", "", server)
+    if not target.udp_host:
+        return None
+    reason, addresses = stun_addresses(target.udp_host, target.udp_port, cfg, stop, ProbeCache())
+    if reason or not addresses:
+        return None
+    cancelled(stop)
+    address = addresses[0]
+    before = _route(address)
+    samples = stun_samples(replace(target, udp_host=address), stop, family=cfg.ip_family)
+    return samples if before == _route(address) else None
 
 
 def _voice(options: Checks, cfg: Settings, stop: threading.Event, cache: ProbeCache) -> Reading:

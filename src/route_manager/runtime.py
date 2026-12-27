@@ -117,6 +117,7 @@ class Update:
     review: SelectionReport | None = None
     scope: ReviewScope | None = None
     tor_step: tuple[int, str] | None = None
+    reselecting: bool = False
 
     @classmethod
     def performance(cls, reading: EngineReading) -> "Update":
@@ -213,6 +214,7 @@ class Session:
         *,
         ready: bool = False,
         tor_step: tuple[int, str] | None = None,
+        reselecting: bool = False,
     ) -> None:
         """Queue an update for the window."""
         if ready and kind == "status":
@@ -228,7 +230,15 @@ class Session:
         if tor_step is not None:
             route_trace.tor_progress(*tor_step)
         self.events.put(
-            Update(engine, kind, message, ready, operation=operation, tor_step=tor_step)
+            Update(
+                engine,
+                kind,
+                message,
+                ready,
+                operation=operation,
+                tor_step=tor_step,
+                reselecting=reselecting,
+            )
         )
 
     def _run(self, engine: str, action: Callable[[], None]) -> None:
@@ -280,7 +290,7 @@ class Session:
             def changing() -> None:
                 self.review_scope = None
                 self.zapret_ready.clear()
-                self.emit("zapret", "status", "Подбор TLS")
+                self.emit("zapret", "status", "Подбор TLS", reselecting=started)
 
             def bind_review(networks: tuple[bytes, ...]) -> None:
                 self.review_scope = ReviewScope.for_networks(networks)

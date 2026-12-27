@@ -40,7 +40,9 @@ public partial class MainWindow : Window
             if (WindowState == WindowState.Minimized) transition.Stop();
             bool maximized = WindowState == WindowState.Maximized;
             Zoom.Content = maximized ? "\uE923" : "\uE922";
-            AutomationProperties.SetName(Zoom, maximized ? "Восстановить размер" : "Развернуть");
+            string label = maximized ? "Восстановить размер" : "Развернуть";
+            Zoom.ToolTip = label;
+            AutomationProperties.SetName(Zoom, label);
             Shell.Margin = maximized ? SystemParameters.WindowResizeBorderThickness : new Thickness();
         };
     }
