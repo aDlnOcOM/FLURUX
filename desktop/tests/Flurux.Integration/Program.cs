@@ -499,7 +499,13 @@ internal static class Program
             await Until(() => state.Services == "Только YouTube" && !window.Voice.IsEnabled);
             var toggle = new CheckBoxAutomationPeer(window.ModeToggle);
             ((IToggleProvider)toggle.GetPattern(PatternInterface.Toggle)!).Toggle();
-            await Until(() => !state.Simple && window.Sidebar.IsVisible);
+            // The ScrollViewer creates its content presenter on the first layout after the mode switch.
+            await Until(() => !state.Simple && window.Sidebar.IsVisible && window.Sidebar.IsArrangeValid &&
+                window.EditorNav.IsLoaded && window.EditorNav.ActualHeight > 0 &&
+                Children<Button>(window.Sidebar).Any(button => button.Tag as string == "home" && button.IsVisible));
+            var pageKeys = Children<Button>(window.Sidebar).Select(button => button.Tag).OfType<string>().ToArray();
+            Check(pageKeys.Length == 13 && pageKeys.Distinct().Count() == 13,
+                "all 13 navigation sections are present exactly once after layout");
             Button Section(string key) => Children<Button>(window.Sidebar).Single(b => b.Tag as string == key);
             bool Active(string key) => System.Windows.Automation.AutomationProperties.GetItemStatus(Section(key)) == "Открыто";
             Check(Active("home") && window.PinnedNav.IsVisible && window.Sidebar.ActualWidth > 150 &&
@@ -641,7 +647,8 @@ internal static class Program
             await Until(() => window.Dual.IsVisible);
             window.Width = 800;
             window.Height = 590;
-            await Task.Delay(150);
+            await Until(() => window.Sidebar.ActualWidth < 80 && window.Sidebar.IsArrangeValid &&
+                window.Connect.IsArrangeValid && window.Components.IsArrangeValid);
             Check(window.Sidebar.ActualWidth < 80 && window.PinnedNav.IsVisible && window.FindLabel.Visibility == Visibility.Collapsed &&
                 window.Connect.TranslatePoint(new Point(0,0),window).Y + window.Connect.ActualHeight < window.ActualHeight - 42,
                 "800x590 keeps compact navigation and Connect in view");
